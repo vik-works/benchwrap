@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Runs under prek (https://github.com/j178/prek) or pre-commit:
+#   prek install      # once per clone
+#   prek run -a       # everything, e.g. before a release
+#
+# Third-party files reused as they came (the Vite template, licence texts) are
+# left exactly as they are: no fixer touches them.
+exclude: |
+  (?x)^(
+    LICENSE|
+    LICENSES/.*|
+    app/frontend/\.gitignore|
+    app/frontend/eslint\.config\.js|
+    app/frontend/tsconfig(\.app|\.node)?\.json|
+    app/frontend/src/main\.tsx|
+    app/frontend/src/vite-env\.d\.ts
+  )$
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        exclude: (^|/)(uv\.lock|package-lock\.json)$
+      - id: detect-private-key
+
+  # REUSE compliance: every file carries an SPDX copyright + licence, ours or theirs.
+  - repo: https://github.com/fsfe/reuse-tool
+    rev: v6.2.0
+    hooks:
+      - id: reuse
+
+  - repo: local
+    hooks:
+      # No redistribution (Capella, models, jars, archives), and no SPDX header of ours on reused files.
+      - id: third-party
+        name: third-party content stays out (or marked as theirs)
+        language: system
+        entry: python3 scripts/check_third_party.py
+      # The web app's type check. Uses the checkout's own node_modules (never installs anything).
+      - id: frontend-typecheck
+        name: frontend typecheck (tsc)
+        language: system
+        entry: bash -c 'cd app/frontend && if [ ! -d node_modules ]; then echo "app/frontend/node_modules missing, skipping"; exit 0; fi; npx --no-install tsc --noEmit -p tsconfig.app.json'
+        files: ^app/frontend/
+        pass_filenames: false

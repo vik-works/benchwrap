@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Spike 2b: drive real Capella palette tools headlessly on the IFE PAB and report what happened at each step.
 
 usage: scripts/mutate.py <base_url> <aird_workspace_path> <out_dir>

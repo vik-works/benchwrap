@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 # Start a puppet container on a fresh scratch copy of the IFE model. usage: scripts/fresh.sh <name> <port> <mode>
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

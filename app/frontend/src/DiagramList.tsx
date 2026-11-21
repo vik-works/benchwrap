@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { useMemo, useState } from 'react'
 import type { DiagramInfo } from './api'
 import { Icon } from './Icon'

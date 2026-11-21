@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 # (Re)start the backend on :8710, making sure no older instance survives (two historians would commit twice).
 # Matches are anchored to the start of the command line, so the shell running this script is never matched.
 cd "$(dirname "$0")"

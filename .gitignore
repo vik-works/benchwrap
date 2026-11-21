@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 vendor/
 build/
 out/
@@ -11,3 +15,4 @@ __pycache__/
 *.log
 # third-party sample model (ships with Capella): not part of this work; scripts/fresh.sh expects a copy here
 models/
+dist/

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Edge routing around fixed boxes: libavoid (via libavoid-js) in a long-lived node process, line protocol.
 
 "No manual edge routing": people place, pin, and size boxes; edges are computed. After a gesture only the edges

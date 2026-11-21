@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Mutation soak: N cycles of create node -> link nested components -> render -> Capella-delete both -> render.
 usage: scripts/soak_mutate.py <base_url> <container> <cycles>"""
 import json, subprocess, sys, time, urllib.parse, urllib.request

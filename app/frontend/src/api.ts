@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 export type TreeItem = {
   kind: 'object' | 'representation' | 'group'
   id: string

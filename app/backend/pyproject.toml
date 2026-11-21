@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 [project]
 name = "capella-app"
 version = "0.1.0"

@@ -1,0 +1,11 @@
+benchwrap
+Copyright 2026 vikworks UG (haftungsbeschränkt) — https://vik.works
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+A few files of the web frontend's build configuration come from the Vite project
+template (create-vite) and stay under the MIT License; REUSE.toml names them.
+
+benchwrap works with modelling tools it does not contain: Eclipse Capella (EPL-2.0)
+and other Eclipse-based tools are installed by the user and are not part of this
+repository or of any release of it.

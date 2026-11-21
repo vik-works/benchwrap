@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # agentic-capella: Capella as a headless RPC puppet
 
 Spike: run Capella with no human screen (Xvfb only, no xpra/desktop), drive it over HTTP, get diagrams back as SVG.
@@ -715,3 +721,25 @@ the table editor's own path, `buildCreateCellFromTool` on an empty cell or `buil
 with "X" / "" — in Capella's traceability matrices "X" creates the trace link and "" deletes it (odesign direct edit).
 One undoable step, summarised in the history ("Set “X” in cell “line” × “column” of table …").
 Edition tables (feature columns) are read-only in the browser for now.
+
+## Licence, third-party content and releases
+
+benchwrap is licensed under the Apache License 2.0 (`LICENSE`, `NOTICE`); every file says who holds it and under
+which licence, following [REUSE](https://reuse.software) (`reuse lint`). A handful of the web frontend's build
+configuration files come from the Vite project template and stay under MIT with their own copyright: `REUSE.toml`
+lists them, and they never get our header.
+
+The repository contains no third-party software and no models: Eclipse Capella (`vendor/`) and the sample model
+(`models/`) are installed locally and ignored by git. The pre-commit guard (`scripts/check_third_party.py`) refuses
+those directories, jars and archives, Capella/Sirius model files, and a new file that carries our SPDX header next to
+someone else's copyright or licence notice (reused files are listed in `REUSE.toml` instead).
+
+    prek install          # once per clone (or: pre-commit install)
+    prek run -a           # all hooks over all files, e.g. before a release
+
+A release is source only, so it redistributes nothing. `scripts/sbom.py <version>` writes its bill of materials to
+`dist/sbom/<version>/`: an SPDX document with every file's copyright and licence (`reuse spdx`), and a CycloneDX
+document with what benchwrap needs at run time (npm and PyPI packages from their registries, Eclipse bundles from
+the user's Capella installation), each marked as not distributed. Built artefacts would change that: a bundled web UI
+carries its libraries and needs their notices beside it, and the puppet's container image contains Capella itself,
+so it is built locally and never published.

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Smoke + timing test against a running puppet.
 
 usage: scripts/smoke.py [base_url] [model_dir_in_container] [svg_out_dir]

@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, StickyNote } from 'lucide-react'
 import type { Palette as PaletteData, PaletteTool } from './api'

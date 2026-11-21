@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Check, Copy, ListOrdered, TriangleAlert } from 'lucide-react'
 import { api, type ScenarioLifeline, type ScenarioOutline as Outline, type ScenarioRow } from './api'

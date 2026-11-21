@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useRef, useState } from 'react'
 import { Filter, Layers } from 'lucide-react'
 import { api, type DiagramFilterState } from './api'

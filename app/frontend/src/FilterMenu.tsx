@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, ListFilter, RotateCcw } from 'lucide-react'
 import type { TreeFilter } from './api'

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 set -euo pipefail
 export DISPLAY=:99
 # A container restart keeps /tmp: drop the stale lock or Xvfb refuses to start ("server already active").

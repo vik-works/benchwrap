@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 // Orthogonal edge routing around fixed boxes with libavoid (the router ELK uses for "keep the nodes, route the edges").
 // Line protocol: one JSON request per stdin line, one JSON response per stdout line.
 //   request:  {nodes: [{id, box: [x, y, w, h], border: bool, parent}], edges: [{id, source, target}], only?: [edgeId]}

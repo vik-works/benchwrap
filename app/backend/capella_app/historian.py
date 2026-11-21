@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Multiplayer M4: git as the historian.
 
 The puppet's change feed delivers one entry per operation (who, what, old -> new). The historian groups consecutive

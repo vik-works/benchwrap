@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useRef, useState } from 'react'
 import { Check, LocateFixed, Pencil, Replace } from 'lucide-react'
 import { api, clientId, type BrowseResult, type Conflict, type Lock, type ObjectProps, type Ref } from './api'

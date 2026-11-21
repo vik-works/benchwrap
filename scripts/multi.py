@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Per-model memory cost and leak soak in a single puppet JVM.
 
 usage: scripts/multi.py <base_url> <container_name> <model_dir_in_container>... [--soak N]

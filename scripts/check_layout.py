@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Compare a requested /layout body with what the Sirius figures actually show (/notation after apply).
 usage: check_layout.py <layout.json> <notation-after.json> [apply-response.json]"""
 import json, sys

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Simulate work done OUTSIDE the live session (as on a desktop, or by a script): clone the shared remote, branch,
 edit the model with capellambse, commit as another person, push. Feeds the M5 import.
 

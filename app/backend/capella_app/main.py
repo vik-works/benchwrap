@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Backend for the puppet UI.
 
 Thin over the puppet for browsing (tree, object, diagrams, svg, hit-test map), thick where the puppet should not be:

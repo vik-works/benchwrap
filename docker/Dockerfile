@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 # Capella RPC puppet: Capella + Xvfb + the puppet bundle. No xpra, no window manager, no desktop.
 #   docker build -f docker/Dockerfile -t capella-puppet .
 #   docker run --rm -p 8642:8642 -v $PWD/models:/models capella-puppet

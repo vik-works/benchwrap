@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 # Restart a puppet container on its EXISTING scratch model (keeps the model, its git history and origin).
 # Use after rebuilding the image. usage: scripts/restart-puppet.sh <name> <port> <mode>
 set -euo pipefail

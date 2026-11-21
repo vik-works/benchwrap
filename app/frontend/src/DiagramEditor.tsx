@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { useEffect, useRef, useState } from 'react'
 import { Check, CheckCheck, EyeOff, ListOrdered, Palette as PaletteIcon, Trash2, X } from 'lucide-react'
 import { api, type DialogItem, type Interaction, type MapElement, type Palette as PaletteData, type PaletteTool, type ToolResult } from './api'

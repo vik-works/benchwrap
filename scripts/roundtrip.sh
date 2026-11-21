@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 # Spike 3 exit test, automated part: ELK layout -> save -> NEW JVM -> open the real Sirius editor -> save -> diff.
 # usage: scripts/roundtrip.sh [diagram-uid]
 set -euo pipefail

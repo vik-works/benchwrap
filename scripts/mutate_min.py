@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Minimal 2b mutation set for the spike-3 round trip: new Node PC, deployed Behaviour PC inside it, and a physical
 link between two nested node PCs (ports auto-created). usage: mutate_min.py <base-url> <diagram-uid>"""
 import json, sys, urllib.parse, urllib.request

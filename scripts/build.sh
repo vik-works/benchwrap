@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 # Build the puppet bundle against an unpacked Capella, no Tycho/Maven.
 # Output: build/modelspaces.capella.puppet_0.1.0.jar
 set -euo pipefail

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
 """Run contextdiagrams' auto_layout pipeline on a Sirius diagram; dump ELK input + output JSON.
 
 usage: elk_pab.py [aird] [diagram name] [outdir]

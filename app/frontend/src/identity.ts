@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 /** Display identity (until real auth arrives via the collab manager): a name chosen once per browser. */
 export function getUser(): string | null {
   try {

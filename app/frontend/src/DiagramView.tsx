@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { File as SheetIcon, Hand, Pencil, Pin, PinOff, Scan, SquareDashedMousePointer, StickyNote, X } from 'lucide-react'
 import { api, type MapElement, type SvgMap } from './api'

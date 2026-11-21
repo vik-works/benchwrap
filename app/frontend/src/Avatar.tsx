@@ -1,3 +1,7 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
 import { colorFor, initials } from './identity'
 
 export function Avatar({ name, size = 22, title, onClick }: { name: string; size?: number; title?: string; onClick?: () => void }) {
