@@ -1,0 +1,544 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Eye, GitCommitHorizontal, History as HistoryIcon, House, ListTree, LogIn, Route, SlidersHorizontal, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
+import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ObjectProps, type TreeFilter } from './api'
+import { FilterMenu } from './FilterMenu'
+import { History } from './History'
+import { Avatar } from './Avatar'
+import { getUser, setUser as storeUser } from './identity'
+import type { Lock, Peer } from './api'
+import type { PeerCursor } from './DiagramView'
+import { DiagramList } from './DiagramList'
+import { DiagramEditor } from './DiagramEditor'
+import { Home, rememberRecent } from './Home'
+import { ModelTree, type Refresh, type Reveal } from './ModelTree'
+import { Properties } from './Properties'
+import { Splitter, useStoredWidth } from './Splitter'
+
+const LEFT_W = 340
+const RIGHT_W = 380
+
+export default function App() {
+  const [status, setStatus] = useState<{ ok: boolean; puppet: string; aird?: string; error?: string } | null>(null)
+  const [tab, setTab] = useState<'model' | 'diagrams' | 'history'>('model')
+  const [diagrams, setDiagrams] = useState<DiagramInfo[]>([])
+  const [diagram, setDiagram] = useState<string | null>(null)
+  const [version, setVersion] = useState(0)
+  const [propsVersion, setPropsVersion] = useState(0)
+  const [treeRefresh, setTreeRefresh] = useState<Refresh>(null)
+  const [live, setLive] = useState<{ ok: boolean; last: ChangeEvent | null }>({ ok: false, last: null })
+  const diagramIds = useRef<Set<string>>(new Set())
+  const [user, setUserState] = useState<string | null>(getUser())
+  const [peers, setPeers] = useState<Peer[]>([])
+  const [locks, setLocks] = useState<Lock[]>([])
+  const [historyVersion, setHistoryVersion] = useState(0)
+  const [lastCommit, setLastCommit] = useState<string | null>(null)
+  const [cursors, setCursors] = useState<Record<string, { diagram: string | null; x: number; y: number; t: number }>>({})
+  const lastCursor = useRef(0)
+  const rerender = useRef<number | undefined>(undefined)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [obj, setObj] = useState<ObjectProps | null>(null)
+  const [objLoading, setObjLoading] = useState(false)
+  const [objError, setObjError] = useState<string | null>(null)
+  const [reveal, setReveal] = useState<Reveal>(null)
+  const [browse, setBrowse] = useState<{ data: BrowseResult | null; loading: boolean; error: string | null }>({
+    data: null,
+    loading: false,
+    error: null,
+  })
+  const [busy, setBusy] = useState<string | null>(null)
+  const [log, setLog] = useState<string>('')
+  const revealToken = useRef(0)
+  const [filterDefs, setFilterDefs] = useState<TreeFilter[]>([])
+  // null = Capella's defaults (not stored); a set = the user's explicit choice (stored per browser)
+  const [userFilters, setUserFilters] = useState<Set<string> | null>(() => {
+    try {
+      const v = localStorage.getItem('puppet.treeFilters')
+      return v ? new Set(JSON.parse(v) as string[]) : null
+    } catch {
+      return null
+    }
+  })
+  const [hiddenNotice, setHiddenNotice] = useState<{ name: string; filterIds: string[]; internal: boolean; ids: string[] } | null>(null)
+  const filtersCsv = userFilters ? [...userFilters].sort().join(',') : undefined
+  const filtersCsvRef = useRef(filtersCsv)
+  filtersCsvRef.current = filtersCsv
+  const activeFilters = userFilters ?? new Set(filterDefs.filter((f) => f.activeByDefault).map((f) => f.id))
+  const setFilters = useCallback(
+    (s: Set<string>) => {
+      const defaults = filterDefs.filter((f) => f.activeByDefault).map((f) => f.id)
+      const isDefault = s.size === defaults.length && defaults.every((id) => s.has(id))
+      setUserFilters(isDefault ? null : s)
+      try {
+        if (isDefault) localStorage.removeItem('puppet.treeFilters')
+        else localStorage.setItem('puppet.treeFilters', JSON.stringify([...s]))
+      } catch {
+        /* ignore */
+      }
+    },
+    [filterDefs],
+  )
+  const [leftW, setLeftW] = useStoredWidth('puppet.leftWidth', LEFT_W)
+  const [rightW, setRightW] = useStoredWidth('puppet.rightWidth', RIGHT_W)
+
+  useEffect(() => {
+    api.status().then(setStatus).catch((e) => setStatus({ ok: false, puppet: '?', error: String(e) }))
+    api.treeFilters().then(setFilterDefs).catch((e) => setLog(String(e)))
+    api
+      .diagrams()
+      .then((ds) => {
+        setDiagrams(ds)
+        // the app starts on Home (Capella's activity explorer as an index); recent diagrams are listed there
+      })
+      .catch((e) => setLog(String(e)))
+  }, [])
+
+  useEffect(() => {
+    if (diagram) rememberRecent(diagram)
+  }, [diagram])
+
+  // selection -> properties (the latest selection wins)
+  useEffect(() => {
+    if (!selectedId) {
+      setObj(null)
+      return
+    }
+    let cancelled = false
+    setObjLoading(true)
+    setObjError(null)
+    api
+      .object(selectedId)
+      .then((o) => !cancelled && setObj(o))
+      .catch((e) => !cancelled && setObjError(String(e)))
+      .finally(() => !cancelled && setObjLoading(false))
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId, propsVersion])
+
+  // selection -> semantic browser, in parallel with the properties (it is the slower of the two)
+  useEffect(() => {
+    if (!selectedId) {
+      setBrowse({ data: null, loading: false, error: null })
+      return
+    }
+    let cancelled = false
+    setBrowse((b) => ({ ...b, loading: true, error: null }))
+    api
+      .browse(selectedId)
+      .then((d) => !cancelled && setBrowse({ data: d, loading: false, error: null }))
+      .catch((e) => !cancelled && setBrowse({ data: null, loading: false, error: String(e) }))
+    return () => {
+      cancelled = true
+    }
+  }, [selectedId, propsVersion])
+
+  // multiplayer M1: the puppet's change feed. Every committed operation (from any tab or user) arrives here once;
+  // re-render the open diagram if it is affected, refresh properties of a touched selection, reload tree levels.
+  const diagramRef = useRef(diagram)
+  diagramRef.current = diagram
+  const selectedRef = useRef(selectedId)
+  selectedRef.current = selectedId
+  useEffect(() => {
+    const es = new EventSource(`/api/events?client=${clientId}`)
+    es.onopen = () => setLive((l) => ({ ...l, ok: true }))
+    es.onerror = () => setLive((l) => ({ ...l, ok: false }))
+    es.onmessage = (m) => {
+      const e = JSON.parse(m.data) as ChangeEvent
+      if (e.type === 'presence') {
+        setPeers(e.peers.filter((p) => p.client !== clientId))
+        return
+      }
+      if (e.type === 'commit') {
+        setHistoryVersion((v) => v + 1)
+        setLastCommit(`committed ${e.hash.slice(0, 7)} · ${e.author} · ${e.ms} ms`)
+        return
+      }
+      if (e.type === 'push') {
+        setHistoryVersion((v) => v + 1)
+        if (!e.ok) setLastCommit(`push failed: ${e.error}`)
+        return
+      }
+      if (e.type === 'commit-error') {
+        setLastCommit(`commit failed: ${e.error}`)
+        return
+      }
+      if (e.type === 'locks') {
+        setLocks(e.locks)
+        return
+      }
+      if (e.type === 'cursor') {
+        if (e.client === clientId) return
+        setCursors((c) => {
+          const n = { ...c }
+          if (e.x === null || e.y === null) delete n[e.client]
+          else n[e.client] = { diagram: e.diagram, x: e.x, y: e.y, t: Date.now() }
+          return n
+        })
+        return
+      }
+      setLive({ ok: true, last: e })
+      if (e.type === 'reset') {
+        setVersion((v) => v + 1)
+        setPropsVersion((v) => v + 1)
+        setTreeRefresh((r) => ({ ids: null, token: (r?.token ?? 0) + 1 }))
+        return
+      }
+      if (e.route === '/createDiagram' || e.route === '/delete') api.diagrams().then(setDiagrams).catch(() => {})
+      const touched = Object.keys(e.objects)
+      const d = diagramRef.current
+      const ownDiagramOp = e.client === clientId // our own ELK/undo already re-render after the response
+      if (d && !ownDiagramOp && (e.diagrams.includes(d) || touched.some((id) => diagramIds.current.has(id)))) {
+        window.clearTimeout(rerender.current)
+        rerender.current = window.setTimeout(() => setVersion((v) => v + 1), 120)
+      }
+      if (selectedRef.current && touched.includes(selectedRef.current)) setPropsVersion((v) => v + 1)
+      if (e.treeParents.length) setTreeRefresh((r) => ({ ids: e.treeParents, token: (r?.token ?? 0) + 1 }))
+    }
+    return () => es.close()
+  }, [])
+
+  // presence: tell the others where we are (on every move) and that we are still here (heartbeat)
+  useEffect(() => {
+    if (!user) return
+    const send = () => api.presence({ diagram, selection: selectedId, selectionName: obj?.id === selectedId ? (obj?.name ?? null) : null }).catch(() => {})
+    send()
+    const t = window.setInterval(send, 10000)
+    return () => window.clearInterval(t)
+  }, [user, diagram, selectedId, obj])
+
+  // drop pointers that went quiet
+  useEffect(() => {
+    const t = window.setInterval(() => setCursors((c) => Object.fromEntries(Object.entries(c).filter(([, v]) => Date.now() - v.t < 8000))), 2000)
+    return () => window.clearInterval(t)
+  }, [])
+
+  const sendCursor = useCallback(
+    (x: number | null, y: number | null) => {
+      if (!diagram || !user) return
+      const now = Date.now()
+      if (x !== null && now - lastCursor.current < 80) return // ~12 updates/s
+      lastCursor.current = now
+      api.cursor({ diagram, x, y }).catch(() => {})
+    },
+    [diagram, user],
+  )
+
+  const peersHere = peers.filter((p) => p.diagram === diagram)
+  const peerCursors: PeerCursor[] = Object.entries(cursors)
+    .filter(([c, v]) => v.diagram === diagram && peers.some((p) => p.client === c))
+    .map(([c, v]) => ({ client: c, user: peers.find((p) => p.client === c)!.user, x: v.x, y: v.y }))
+  const marks = new Map<string, string[]>()
+  for (const p of peers) {
+    for (const id of [p.selection, p.diagram]) {
+      if (id) marks.set(id, [...new Set([...(marks.get(id) ?? []), p.user])])
+    }
+  }
+  const follow = (p: Peer) => {
+    if (p.diagram) setDiagram(p.diagram)
+    if (p.selection) selectAndReveal(p.selection)
+  }
+
+  /**
+   * Select an object and reveal it in the model tree (diagram click, reference chip, breadcrumb, "Show in tree").
+   * If explorer filters hide it (or an ancestor), reveal the nearest visible ancestor and offer to lift those filters,
+   * like Capella's "Show in Project Explorer".
+   */
+  const selectAndReveal = useCallback(async (id: string) => {
+    setSelectedId(id)
+    setTab('model')
+    try {
+      const o = await api.object(id, filtersCsvRef.current)
+      const steps = o.treePath.steps
+      const firstHidden = steps.findIndex((s) => s.hiddenBy?.length)
+      const visible = firstHidden < 0 ? steps : steps.slice(0, firstHidden)
+      revealToken.current += 1
+      setReveal({ ids: visible.map((s) => s.id), token: revealToken.current })
+      if (firstHidden >= 0) {
+        const by = [...new Set(steps.flatMap((s) => s.hiddenBy ?? []))]
+        setHiddenNotice({
+          name: o.name ?? o.type,
+          filterIds: by.filter((f) => !f.startsWith('internal:')),
+          internal: by.some((f) => f.startsWith('internal:')),
+          ids: steps.map((s) => s.id),
+        })
+      } else {
+        setHiddenNotice(o.treePath.complete ? null : { name: o.name ?? o.type, filterIds: [], internal: true, ids: [] })
+      }
+    } catch (e) {
+      setLog(String(e))
+    }
+  }, [])
+
+  const liftFilters = () => {
+    if (!hiddenNotice) return
+    const n = new Set(activeFilters)
+    hiddenNotice.filterIds.forEach((f) => n.delete(f))
+    setFilters(n)
+    revealToken.current += 1
+    setReveal({ ids: hiddenNotice.ids, token: revealToken.current })
+    setHiddenNotice(null)
+  }
+  const filterName = (id: string) => filterDefs.find((f) => f.id === id)?.name ?? id
+
+  const onPick = useCallback(
+    (el: MapElement | null) => {
+      if (!el) {
+        setSelectedId(null)
+        return
+      }
+      if (el.semanticId) selectAndReveal(el.semanticId)
+      else setSelectedId(null) // a note: no model element behind it
+    },
+    [selectAndReveal],
+  )
+
+  const current = diagrams.find((d) => d.uid === diagram)
+  const elkAllowed = !!current && !/scenario|sequence/i.test(current.kind ?? '')
+
+  const run = async (label: string, f: () => Promise<string>) => {
+    setBusy(label)
+    try {
+      setLog(await f())
+      setVersion((v) => v + 1)
+    } catch (e) {
+      setLog(`${label} failed: ${e}`)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // diagram actions, shown in the diagram's own toolbar
+  const layoutActions = (
+    <>
+      <button
+        disabled={!elkAllowed || !!busy}
+        title={elkAllowed ? 'Lay out this diagram with ELK and write it back into the Sirius notation' : 'not for sequence diagrams'}
+        onClick={() =>
+          run('ELK layout', async () => {
+            const r = await api.elk(diagram!)
+            const t = r.timings
+            const k = r.pinnedKept
+            const kept = k ? ` · ${k.kept} boxes kept in place (pinned, or holding pinned ones), ${k.moved} moved, ${k.rerouted} edges routed around them` : ''
+            return `ELK layout: ${r.nodes} nodes/ports, ${r.edges} edges, ${r.labelsMoved} labels${kept} · elk ${t.elkMs} ms, apply ${t.applyMs} ms`
+          })
+        }
+      >
+        <WandSparkles size={15} /> {busy === 'ELK layout' ? 'Laying out…' : 'Auto layout'}
+      </button>
+      <button
+        disabled={!elkAllowed || !!busy}
+        title="Re-route every edge around the boxes as they are (libavoid); boxes do not move"
+        onClick={() =>
+          run('Route edges', async () => {
+            const r = await api.route(diagram!)
+            return `routed ${r.edges} edges in ${r.routerMs} ms (${r.ms} ms in all)`
+          })
+        }
+      >
+        <Route size={15} /> {busy === 'Route edges' ? 'Routing…' : 'Route edges'}
+      </button>
+    </>
+  )
+
+  return (
+    <div className="app" style={{ gridTemplateColumns: `${leftW}px 1fr ${rightW}px` }}>
+      <header>
+        <div className="brand">
+          Capella <span className="dim">puppet</span>
+        </div>
+        <button className={'home-btn' + (diagram ? '' : ' on')} onClick={() => setDiagram(null)} title="Home: Capella's activities per layer, and every diagram">
+          <House size={15} />
+        </button>
+        <div className="title">{current ? current.name : diagram ? '…' : 'Home'}</div>
+        <div className="actions">
+          <button
+            disabled={!!busy}
+            onClick={() =>
+              run('Undo', async () => {
+                const r = await api.undo()
+                return r.undone ? `undid your change #${r.seq} (${r.how === 'stack' ? 'it was the latest' : 'exact inverse'})` : `can't undo: ${r.reason}`
+              })
+            }
+            title="Undo your own latest change (refused if someone has changed the same elements since)"
+            className="icon-btn"
+          >
+            <Undo2 size={15} /> Undo
+          </button>
+        </div>
+        <div className="peers">
+          {peers.map((p) => (
+            <Avatar
+              key={p.client}
+              name={p.user}
+              title={`${p.user}${p.diagram ? ` · ${diagrams.find((d) => d.uid === p.diagram)?.name ?? 'a diagram'}` : ''}${p.selectionName ? ` · ${p.selectionName}` : ''} — click to follow`}
+              onClick={() => follow(p)}
+            />
+          ))}
+          {user && <Avatar name={user} title={`you: ${user} (click to rename)`} onClick={() => setUserState(null)} />}
+        </div>
+        <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.aird}>
+          ● {status ? (status.ok ? 'puppet' : 'puppet down') : '…'}
+        </div>
+      </header>
+
+      <aside className="left">
+        <Splitter edge="right" width={leftW} min={200} max={700} initial={LEFT_W} onChange={setLeftW} />
+        <div className="tabs">
+          <button className={tab === 'model' ? 'on' : ''} onClick={() => setTab('model')}>
+            <ListTree size={14} /> Model
+          </button>
+          <button className={tab === 'diagrams' ? 'on' : ''} onClick={() => setTab('diagrams')}>
+            <Workflow size={14} /> Diagrams <span className="count">{diagrams.length}</span>
+          </button>
+          <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>
+            <HistoryIcon size={14} /> History
+          </button>
+          <span className="spacer" />
+          {tab === 'model' && filterDefs.length > 0 && <FilterMenu filters={filterDefs} active={activeFilters} onChange={setFilters} />}
+        </div>
+        {tab === 'model' && hiddenNotice && (
+          <div className="notice">
+            <div>
+              <b>{hiddenNotice.name}</b>{' '}
+              {hiddenNotice.filterIds.length > 0 ? (
+                <>is hidden in the tree by {hiddenNotice.filterIds.length > 1 ? 'filters' : 'the filter'} {hiddenNotice.filterIds.map(filterName).join(', ')}.</>
+              ) : (
+                <>is not shown in the Project Explorer tree.</>
+              )}
+            </div>
+            <div className="notice-actions">
+              {hiddenNotice.filterIds.length > 0 && <button onClick={liftFilters}><Eye size={13} /> Show it (disable {hiddenNotice.filterIds.length > 1 ? 'filters' : 'filter'})</button>}
+              <button onClick={() => setHiddenNotice(null)}><X size={13} /> Dismiss</button>
+            </div>
+          </div>
+        )}
+        <div style={{ display: tab === 'model' ? 'contents' : 'none' }}>
+          <ModelTree
+            selectedId={selectedId}
+            openDiagramUid={diagram}
+            reveal={reveal}
+            filters={filtersCsv}
+            refresh={treeRefresh}
+            marks={marks}
+            onSelect={(it) => {
+              setSelectedId(it.id)
+              setHiddenNotice(null)
+            }}
+            onOpenRepresentation={setDiagram}
+          />
+        </div>
+        {tab === 'history' && (
+          <History
+            version={historyVersion}
+            diagramIds={new Set(diagrams.map((d) => d.uid))}
+            onSelect={selectAndReveal}
+            onOpenDiagram={setDiagram}
+          />
+        )}
+        {tab === 'diagrams' && <DiagramList diagrams={diagrams} openUid={diagram} onOpen={setDiagram} marks={marks} />}
+      </aside>
+
+      <main>
+        {diagram ? (
+          <DiagramEditor
+            uid={diagram}
+            actions={elkAllowed ? layoutActions : undefined}
+            editable={!!current}
+            sequence={!!current && /scenario|sequence/i.test(current.kind ?? '')}
+            onChanged={(msg) => {
+              setLog(msg)
+              setVersion((v) => v + 1)
+            }}
+            onSelect={selectAndReveal}
+            version={version}
+            selectedId={selectedId}
+            onPick={onPick}
+            peers={peersHere.map((p) => ({ client: p.client, user: p.user, selection: p.selection }))}
+            cursors={peerCursors}
+            onCursor={sendCursor}
+            onLoaded={({ ms, elements, ids }) => (diagramIds.current = ids) && setLog((l) => (l && !l.startsWith('rendered') ? l : `rendered in ${ms} ms · ${elements} elements`))}
+          />
+        ) : (
+          <Home
+            diagrams={diagrams}
+            peers={peers.filter((p) => p.client !== clientId)}
+            version={version}
+            onOpen={setDiagram}
+            onMessage={setLog}
+            onCreated={(uid, name) => {
+              setLog(`created diagram “${name}”`)
+              api.diagrams().then(setDiagrams).catch(() => {})
+              setDiagram(uid)
+            }}
+          />
+        )}
+      </main>
+
+      <aside className="right">
+        <Splitter edge="left" width={rightW} min={260} max={1100} initial={RIGHT_W} onChange={setRightW} />
+        <div className="tabs">
+          <button className="on"><SlidersHorizontal size={14} /> Properties</button>
+        </div>
+        <Properties
+          obj={obj}
+          loading={objLoading}
+          error={objError}
+          browse={browse}
+          onReveal={selectAndReveal}
+          lock={locks.find((l) => l.id === selectedId)}
+          alsoHere={peers.filter((p) => p.selection && p.selection === selectedId).map((p) => p.user)}
+          onSelect={selectAndReveal}
+          onOpenRepresentation={setDiagram}
+          onCreatedDiagram={(uid, name, owner) => {
+            setLog(`created diagram “${name}”`)
+            api.diagrams().then(setDiagrams).catch(() => {})
+            setDiagram(uid)
+            setPropsVersion((v) => v + 1)
+            setTreeRefresh((r) => ({ ids: [owner], token: (r?.token ?? 0) + 1 }))
+          }}
+        />
+      </aside>
+
+      {!user && <NameDialog onDone={(n) => {
+        storeUser(n)
+        setUserState(n)
+      }} />}
+      <footer>
+        <span className={`live ${live.ok ? 'on' : 'off'}`} title={live.ok ? 'live: connected to the change feed' : 'live: disconnected'}>
+          ● live
+        </span>
+        {live.last?.type === 'change' && (
+          <span className="last-change" title={JSON.stringify(live.last, null, 1)}>
+            #{live.last.seq} {live.last.route?.replace('/', '')} by {live.last.user ?? (live.last.client === clientId ? 'this tab' : `tab ${live.last.client ?? '?'}`)} ·{' '}
+            {Object.keys(live.last.objects).length} objects, {live.last.diagrams.length} diagrams
+          </span>
+        )}
+        {lastCommit && <span className="last-commit" title="git history (Historian)"><GitCommitHorizontal size={13} /> {lastCommit}</span>}
+        <span style={{ flex: 1 }}>{log}</span>
+        <span className="dim">{status?.aird}</span>
+      </footer>
+    </div>
+  )
+}
+
+function NameDialog({ onDone }: { onDone: (name: string) => void }) {
+  const [name, setName] = useState('')
+  return (
+    <div className="modal-back">
+      <form
+        className="modal"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (name.trim()) onDone(name.trim())
+        }}
+      >
+        <h3>Who are you?</h3>
+        <p className="muted small">Shown to others working on this model, and used to attribute your changes.</p>
+        <input autoFocus className="filter" placeholder="Your name" value={name} onChange={(e) => setName(e.target.value)} />
+        <button type="submit" disabled={!name.trim()}>
+          <LogIn size={14} /> Join
+        </button>
+      </form>
+    </div>
+  )
+}

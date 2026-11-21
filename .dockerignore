@@ -1,0 +1,5 @@
+vendor/*.tar.gz
+vendor/src-ref
+vendor/samples
+models
+build/classes

@@ -1,0 +1,324 @@
+export type TreeItem = {
+  kind: 'object' | 'representation' | 'group'
+  id: string
+  name: string | null
+  type: string | null
+  childCount?: number
+  icon?: string | null
+}
+
+export type TreePage = { parent: string | null; offset: number; total: number; hidden?: number; items: TreeItem[] }
+
+export type TreeFilter = { id: string; name: string; description: string | null; activeByDefault: boolean }
+
+export type TreeStep = Ref & { hiddenBy?: string[] }
+
+export type Ref = { id: string; name: string | null; type: string; icon?: string | null }
+
+export type Link = { kind: 'object' | 'representation' | 'missing'; id: string; name?: string | null; type?: string | null; icon?: string | null }
+
+export type ObjectProps = {
+  id: string
+  name: string | null
+  type: string
+  icon?: string | null
+  package: string
+  containingFeature: string | null
+  path: Ref[]
+  version: number
+  attributes: {
+    name: string
+    value: string | null
+    type: string
+    kind: 'string' | 'boolean' | 'integer' | 'number' | 'enum' | 'reference' | 'other'
+    editable: boolean
+    literals?: string[]
+  }[]
+  references: { name: string; derived: boolean; many: boolean; count: number; targets: Ref[] }[]
+  representations: { id: string; name: string; type: string | null; icon?: string | null }[]
+  links: Record<string, Link>
+  treePath: { steps: TreeStep[]; complete: boolean }
+  childCount: number
+}
+
+export type BrowseItem =
+  | { category: string; items: BrowseItem[]; total: number }
+  | { kind: 'object' | 'representation' | 'value'; id?: string; name: string | null; type?: string | null; icon?: string | null }
+
+export type BrowseResult = {
+  id: string
+  element: Ref
+  referencing: BrowseItem[]
+  current: BrowseItem[]
+  referenced: BrowseItem[]
+  ms: number
+}
+
+export type DiagramInfo = { uid: string; name: string; kind: string | null; targetId: string | null; icon?: string | null }
+
+export type MapElement = {
+  uid: string
+  name: string
+  targetId: string | null
+  semanticId: string | null
+  type: string | null
+  icon?: string | null
+  depth: number
+  parent?: string | null
+  kind: 'node' | 'port' | 'edge' | 'note'
+  /** notes / texts: their full text */
+  text?: string | null
+  /** Sirius pin (KEEP_LOCATION + KEEP_SIZE + KEEP_RATIO): automatic layouts leave it where it is */
+  pinned?: boolean
+  /** edges: their end views */
+  source?: string | null
+  target?: string | null
+  box?: [number, number, number, number]
+  points?: [number, number][]
+}
+
+export type PaletteTool = {
+  name: string
+  label: string
+  kind: 'node' | 'container' | 'edge' | 'tool' | 'note'
+  group: string | null
+  enabled: boolean
+  icon?: string | null
+  doc?: string | null
+}
+export type PaletteSection = { id: string; label: string; icon?: string | null; tools: PaletteTool[] }
+export type Palette = { diagram: string; sections: PaletteSection[] }
+export type ToolTargets = { tool: string; kind: string; source: string | null; targets: string[]; ms: number }
+
+export type DialogItem = { id: string; name: string | null; type: string; icon?: string | null }
+export type Interaction =
+  | { type: 'dialog'; dialog: string; title: string; available: DialogItem[]; shown: DialogItem[]; action: string; moved?: string[] }
+  | { type: 'callback' | 'capella-confirm'; question: string; detail: string | null; answer: unknown }
+
+export type ToolResult = {
+  op: string
+  executed: boolean
+  noop?: boolean
+  ms: number
+  added: { uid: string; kind: string; name: string | null; targetId: string | null; parent: string | null }[]
+  removed: string[]
+  semanticDelta: number
+  placed?: string
+  interactions: Interaction[]
+}
+
+export type RouteInfo = { edges: number; routerMs?: number; ms?: number; error?: string } | null
+
+export type DiagramKind = { name: string; label: string; diagram: boolean }
+
+export type SvgMap = { width: number; height: number; origin: [number, number]; elements: MapElement[] }
+
+/** Identifies this browser tab in the change feed (so a tab can tell its own changes from others'). */
+export const clientId: string = (() => {
+  try {
+    let id = sessionStorage.getItem('puppet.clientId')
+    if (!id) {
+      id = Math.random().toString(36).slice(2, 8)
+      sessionStorage.setItem('puppet.clientId', id)
+    }
+    return id
+  } catch {
+    return Math.random().toString(36).slice(2, 8)
+  }
+})()
+import { getUser } from './identity'
+
+/** Who is acting: tab id + display name (percent-encoded: HTTP headers are latin-1). */
+function who(): Record<string, string> {
+  const u = getUser()
+  return { 'X-Client-Id': clientId, ...(u ? { 'X-User': encodeURIComponent(u) } : {}) }
+}
+const mutating = () => ({ method: 'POST', headers: who() })
+
+export type RemoteStatus = { remote: string | null; branch: string; ahead?: number | null; behind?: number | null }
+export type HistoryInfo = { enabled: boolean; dir: string; commits: Commit[]; remote: RemoteStatus | null; push: { ok?: boolean; error?: string | null } }
+
+export type Branch = { branch: string; commits: number; author: string; subject: string; time: number }
+export type ImportDiff = { index: number; op: string; id: string; name: string | null; type: string; feature?: string; value?: string | null; parent?: string | null; conflict: boolean }
+export type ImportPreview = { token: string; branch: string; differences: ImportDiff[]; incoming: number; liveOnly: number; ms: number; base: string; commits: string[] }
+
+export type Commit = { hash: string; author: string; time: number; subject: string; body: string; stat?: string }
+
+export type Lock = { id: string; client: string; user: string; feature: string | null; since: number }
+
+export type Conflict = { id: string; feature: string; baseVersion: number; version: number; value: string | null; by: string | null }
+
+export type SetResult =
+  | { ok: true; value: string | null; version: number }
+  | { ok: false; conflict?: Conflict; holder?: Lock; error?: string }
+
+export type Peer = { client: string; user: string; diagram: string | null; selection: string | null; selectionName: string | null; since: number }
+
+export type ChangeEvent =
+  | { type: 'reset' }
+  | { type: 'presence'; peers: Peer[] }
+  | { type: 'locks'; locks: Lock[] }
+  | { type: 'commit'; hash: string; author: string; subject: string; seqs: number[]; ms: number; stat: string }
+  | { type: 'commit-error'; error: string }
+  | { type: 'push'; ok: boolean; remote: string | null; branch: string; ahead: number | null; behind: number | null; error: string | null; ms: number }
+  | { type: 'cursor'; client: string; diagram: string | null; x: number | null; y: number | null }
+  | {
+      type: 'change'
+      seq: number
+      time: number
+      route: string | null
+      user: string | null
+      client: string | null
+      objects: Record<string, string[]>
+      treeParents: string[]
+      diagrams: string[]
+    }
+
+/** Capella's home screen (Activity Explorer): layers, method steps, activities, existing representations. */
+export type HomeRep = { uid: string; name: string; kind: string | null; diagram: boolean; targetId: string | null; target: string | null }
+export type HomeActivity = { id: string; label: string; doc: string | null; kind: 'new' | 'action'; representations?: string[]; existing?: HomeRep[] }
+export type HomeData = {
+  pages: { id: string; label: string; title: string; layer: string; short: string; doc: string | null; sections: { id: string; label: string; doc: string | null; activities: HomeActivity[] }[] }[]
+  other: Record<string, HomeRep[]>
+}
+
+/** A scenario as Capella orders it: lifelines (instance roles, left to right) and rows (interaction fragments, in time). */
+type SRef = { id: string; name: string | null; type: string } | null
+export type ScenarioLifeline = { index: number; id: string; name: string | null; instance: SRef; type: SRef; views: string[] | null }
+export type ScenarioRow =
+  | {
+      k: 'message'; id: string; name: string | null; kind: 'call' | 'async' | 'reply' | 'create' | 'delete' | 'timer' | 'unset'
+      from: number | null; to: number | null; exchange: SRef; items: SRef[]; depth: number; views: string[] | null
+      opens?: { execution: string; lifeline: number | null }[]; closes?: { execution: string; lifeline: number | null }[]
+      returnsTo?: string; arrivesAfter?: number
+    }
+  | { k: 'state'; id: string; kind: string | null; what: SRef; lifeline: number | null; depth: number; views: string[] | null }
+  | { k: 'start' | 'end'; id: string; lifeline: number | null; depth: number }
+  | { k: 'open'; id: string; op: string; name: string | null; covers: number[]; depth: number; views: string[] | null }
+  | { k: 'operand'; id: string; of: string | null; guard: string | null; depth: number }
+  | { k: 'close'; id: string; depth: number }
+  | { k: 'ref'; id: string; name: string | null; scenario: SRef; covers: number[]; depth: number }
+export type ScenarioOutline = {
+  id: string; name: string; kind: string; diagram: string | null; precondition: string | null; postcondition: string | null
+  lifelines: ScenarioLifeline[]; rows: ScenarioRow[]; messages: number; unmapped: { id: string; what: string; name: string | null }[]
+}
+
+async function json<T>(r: Response): Promise<T> {
+  if (!r.ok) {
+    let detail = r.statusText
+    try {
+      detail = (await r.json()).detail ?? detail
+    } catch {
+      /* not json */
+    }
+    throw new Error(`${r.status}: ${detail}`)
+  }
+  return r.json() as Promise<T>
+}
+
+async function post<T>(url: string, body: unknown): Promise<T> {
+  const r = await fetch(url, { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  if (r.status === 423) {
+    const d = await r.json()
+    throw new Error(`${d.holder?.user ?? 'someone'} is editing this element right now`)
+  }
+  return json<T>(r)
+}
+
+export const api = {
+  status: () => fetch('/api/status').then(json<{ ok: boolean; puppet: string; aird?: string; error?: string }>),
+  tree: (id: string | null, offset = 0, limit = 200, filters?: string) =>
+    fetch(
+      `/api/tree?${new URLSearchParams({ ...(id ? { id } : {}), offset: String(offset), limit: String(limit), ...(filters !== undefined ? { filters } : {}) })}`,
+    ).then(json<TreePage>),
+  treeFilters: () => fetch('/api/treeFilters').then(json<TreeFilter[]>),
+  object: (id: string, filters?: string) =>
+    fetch(`/api/object/${encodeURIComponent(id)}${filters !== undefined ? `?${new URLSearchParams({ filters })}` : ''}`).then(
+      json<ObjectProps>,
+    ),
+  browse: (id: string) => fetch(`/api/browse/${encodeURIComponent(id)}`).then(json<BrowseResult>),
+  diagrams: () => fetch('/api/diagrams').then(json<DiagramInfo[]>),
+  svg: async (uid: string) => {
+    const r = await fetch(`/api/diagram/${encodeURIComponent(uid)}/svg`)
+    if (!r.ok) throw new Error(`${r.status}: ${(await r.text()).slice(0, 300)}`)
+    return { blob: await r.blob(), ms: r.headers.get('X-Puppet-Ms') }
+  },
+  map: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/map`).then(json<SvgMap>),
+  scenario: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/scenario`).then(json<ScenarioOutline>),
+  elk: (uid: string) =>
+    fetch(`/api/diagram/${encodeURIComponent(uid)}/elk`, mutating()).then(
+      json<{ nodes: number; edges: number; labelsMoved: number; pinnedKept?: { pinned: number; kept: number; moved: number; rerouted: number } | null; timings: Record<string, number> }>,
+    ),
+  undo: () => fetch('/api/undo', mutating()).then(json<{ undone: boolean; seq?: number; how?: string; reason?: string; label?: string | null }>),
+  set: async (body: { id: string; feature: string; value: unknown; baseVersion: number }): Promise<SetResult> => {
+    const r = await fetch('/api/set', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const d = await r.json()
+    if (r.ok) return { ok: true, value: d.value, version: d.version }
+    if (r.status === 409) return { ok: false, conflict: d.conflict }
+    if (r.status === 423) return { ok: false, holder: d.holder }
+    return { ok: false, error: d.detail ?? d.error ?? r.statusText }
+  },
+  lock: async (id: string, feature: string): Promise<{ locked: boolean; holder?: Lock }> => {
+    const r = await fetch('/api/lock', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ id, feature }) })
+    return r.json()
+  },
+  unlock: (id: string) =>
+    fetch('/api/unlock', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }),
+  history: () => fetch('/api/history').then(json<HistoryInfo>),
+  branches: () => fetch('/api/branches').then(json<Branch[]>),
+  importPreview: (branch: string) =>
+    fetch('/api/import/preview', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ branch }) }).then(json<ImportPreview>),
+  importMerge: (token: string, indices: number[]) =>
+    fetch('/api/import/merge', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ token, indices }) }).then(
+      json<{ merged: number; chosen: number; branch: string; ms: number }>,
+    ),
+  palette: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/palette`).then(json<Palette>),
+  targets: (uid: string, tool: string, source?: string | null) =>
+    fetch(`/api/diagram/${encodeURIComponent(uid)}/targets?${new URLSearchParams({ tool, ...(source ? { source } : {}) })}`).then(
+      json<ToolTargets>,
+    ),
+  tool: (
+    uid: string,
+    body: { tool: string; container?: string; source?: string; target?: string; element?: string; x?: number; y?: number; show?: string[]; hide?: string[] },
+  ) => post<ToolResult>(`/api/diagram/${encodeURIComponent(uid)}/tool`, body),
+  move: (uid: string, nodes: Record<string, { x: number; y: number; w?: number; h?: number }>) =>
+    post<{ nodes: number; portsSnapped: number }>(`/api/diagram/${encodeURIComponent(uid)}/move`, { nodes }),
+  rename: (uid: string, element: string, targetId: string | null, text: string) =>
+    post<ToolResult>(`/api/diagram/${encodeURIComponent(uid)}/rename`, { element, targetId, text }),
+  remove: (uid: string, element: string, targetId: string | null, fromModel: boolean) =>
+    post<ToolResult>(`/api/diagram/${encodeURIComponent(uid)}/delete`, { element, targetId, fromModel }),
+  dropTargets: (uid: string, q: { element?: string; id?: string }) =>
+    fetch(`/api/diagram/${encodeURIComponent(uid)}/dropTargets?${new URLSearchParams(q as Record<string, string>)}`)
+      .then(json<{ targets: string[]; ms: number }>)
+      .then((r) => r.targets),
+  drop: (uid: string, body: { element?: string; id?: string; target: string; x: number; y: number }) =>
+    post<ToolResult & { route?: RouteInfo }>(`/api/diagram/${encodeURIComponent(uid)}/drop`, body),
+  reconnectTargets: (uid: string, edge: string, end: 'source' | 'target') =>
+    fetch(`/api/diagram/${encodeURIComponent(uid)}/reconnectTargets?${new URLSearchParams({ edge, end })}`)
+      .then(json<{ targets: string[] }>)
+      .then((r) => r.targets),
+  reconnect: (uid: string, edge: string, end: 'source' | 'target', to: string) =>
+    post<ToolResult & { route?: RouteInfo }>(`/api/diagram/${encodeURIComponent(uid)}/reconnect`, { edge, end, to }),
+  pin: (uid: string, elements: string[], pinned: boolean) =>
+    post<{ changed: number; pinned: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/pin`, { elements, pinned }),
+  route: (uid: string) => post<{ edges: number; routerMs: number; ms: number }>(`/api/diagram/${encodeURIComponent(uid)}/route`, {}),
+  noteCreate: (uid: string, x: number, y: number, text = '') =>
+    post<{ uid: string }>(`/api/diagram/${encodeURIComponent(uid)}/note`, { x, y, text }),
+  noteText: (uid: string, view: string, text: string) => post<{ ok: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/note/text`, { view, text }),
+  noteMove: (uid: string, view: string, x: number, y: number, w?: number, h?: number) =>
+    post<{ ok: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/note/move`, { view, x, y, w, h }),
+  noteDelete: (uid: string, view: string) => post<{ ok: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/note/delete`, { view }),
+  kinds: (id: string) => fetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
+  home: () => fetch('/api/home').then(json<HomeData>),
+  createFromActivity: (activity: string, id?: string) =>
+    post<{ uid: string; name: string; kind: string } | { needsTarget: true; kind: string; what?: string; candidates: { id: string; name: string | null; type: string; path: string }[] }>(
+      '/api/diagrams',
+      { activity, id },
+    ),
+  createDiagram: (id: string, kind: string, name?: string) =>
+    post<{ uid: string; name: string; kind: string; ms: number; elements: number | null }>('/api/diagrams', { id, kind, name }),
+  presence: (body: { diagram: string | null; selection: string | null; selectionName: string | null }) =>
+    fetch('/api/presence', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+  cursor: (body: { diagram: string; x: number | null; y: number | null }) =>
+    fetch('/api/cursor', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+}

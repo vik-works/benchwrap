@@ -1,0 +1,13 @@
+vendor/
+build/
+out/
+.venv/
+app/frontend/node_modules/
+app/frontend/dist/
+app/backend/.venv/
+app/router/node_modules/
+__pycache__/
+*.pyc
+*.log
+# third-party sample model (ships with Capella): not part of this work; scripts/fresh.sh expects a copy here
+models/

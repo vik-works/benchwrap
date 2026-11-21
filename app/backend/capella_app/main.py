@@ -1,0 +1,785 @@
+"""Backend for the puppet UI.
+
+Thin over the puppet for browsing (tree, object, diagrams, svg, hit-test map), thick where the puppet should not be:
+ELK runs here (warm elkjs process, graph built 1:1 from the puppet's notation dump). Later: pool routing.
+
+run: uv run uvicorn capella_app.main:app --port 8000
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import sys
+import threading
+import time
+import urllib.parse
+import warnings
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+warnings.filterwarnings("ignore")
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+import elk_layout  # noqa: E402  (the same builder scripts/roundtrip.sh uses)
+from capellambse_context_diagrams import _elkjs  # noqa: E402
+
+from .historian import Historian  # noqa: E402
+from .router import affected_edges, router, router_input, subtree  # noqa: E402
+
+PUPPET = os.environ.get("PUPPET_URL", "http://localhost:8642")
+AIRD = os.environ.get("PUPPET_AIRD", "/In-Flight Entertainment System/In-Flight Entertainment System.aird")
+PROJECT = os.environ.get("PUPPET_PROJECT", "/models/IFE")
+# host path of the model's git working tree (the directory mounted into the puppet container); M4 history lives there
+MODEL_DIR = os.environ.get("PUPPET_MODEL_DIR", "/tmp/claude-1000/pm-app/IFE")
+
+app = FastAPI(title="Capella puppet UI backend")
+client = httpx.Client(base_url=PUPPET, timeout=120)
+elk_lock = threading.Lock()  # one elkjs subprocess, line protocol: serialize
+
+
+def puppet(method: str, route: str, *, content: bytes | None = None, raw: bool = False, client_id: str | None = None,
+           user: str | None = None, **params):
+    headers = {"X-Puppet-Client": client_id} if client_id else {}
+    if user:
+        headers["X-Puppet-User"] = user  # already percent-encoded by the browser (HTTP headers are latin-1)
+    r = client.request(method, route, params={"aird": AIRD, **params}, content=content, headers=headers)
+    if r.status_code >= 400:
+        try:
+            detail = r.json().get("error", r.text)
+        except ValueError:
+            detail = r.text
+        raise HTTPException(r.status_code, detail)
+    return r if raw else r.json()
+
+
+@app.on_event("startup")
+def ensure_open() -> None:
+    try:
+        models = client.get("/models").json()
+        if not any(m["aird"] == AIRD and m["open"] for m in models):
+            if not any(m["aird"] == AIRD for m in models):
+                client.post("/import", params={"path": PROJECT})
+            client.post("/open", params={"aird": AIRD})
+    except httpx.HTTPError as e:  # puppet not up yet: the UI shows the status
+        print("puppet not reachable at startup:", e)
+
+
+@app.get("/api/status")
+def status():
+    try:
+        health = client.get("/health").json()
+        models = client.get("/models").json()
+    except httpx.HTTPError as e:
+        return {"puppet": PUPPET, "ok": False, "error": str(e)}
+    return {"puppet": PUPPET, "ok": True, "mode": health.get("mode"), "aird": AIRD, "models": models}
+
+
+@app.get("/api/treeFilters")
+def tree_filters():
+    """Capella Project Explorer filters (user-facing ones), with their defaults."""
+    return puppet("GET", "/treeFilters")
+
+
+def _filters(filters: str | None) -> dict:
+    # absent = Capella's defaults; present (even empty) = exactly these active filter ids
+    return {} if filters is None else {"filters": filters}
+
+
+@app.get("/api/tree")
+def tree(id: str | None = None, offset: int = 0, limit: int = 200, filters: str | None = None):
+    params = {"offset": offset, "limit": limit, **_filters(filters)}
+    if id:
+        params["id"] = id
+    return puppet("GET", "/tree", **params)
+
+
+@app.get("/api/object/{id}")
+def obj(id: str, filters: str | None = None):
+    return puppet("GET", "/object", id=id, **_filters(filters))
+
+
+@app.get("/api/browse/{id}")
+def browse(id: str):
+    """Capella's Semantic Browser for an element: referencing / current / referenced, by Capella category."""
+    return puppet("GET", "/browse", id=id)
+
+
+@app.get("/api/diagrams")
+def diagrams():
+    return [d for d in puppet("GET", "/diagrams") if d["diagram"]]
+
+
+@app.get("/api/diagram/{uid}/svg")
+def svg(uid: str):
+    r = puppet("GET", "/svg", raw=True, uid=uid)
+    return Response(r.content, media_type="image/svg+xml",
+                    headers={"X-Puppet-Ms": r.headers.get("X-Puppet-Total-Ms", "")})
+
+
+@app.get("/api/icon/{key}")
+def icon(key: str):
+    r = client.get("/icon", params={"key": key})
+    if r.status_code >= 400:
+        raise HTTPException(404, "unknown icon")
+    return Response(r.content, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+@app.get("/api/file")
+def project_file(path: str):
+    """Images referenced from rich-text descriptions (workspace-relative paths)."""
+    r = puppet("GET", "/file", raw=True, path=path)
+    return Response(r.content, media_type=r.headers.get("content-type", "application/octet-stream"),
+                    headers={"Cache-Control": "public, max-age=300"})
+
+
+@app.get("/api/diagram/{uid}/map")
+def svgmap(uid: str):
+    return puppet("GET", "/svgmap", uid=uid)
+
+
+@app.get("/api/diagram/{uid}/scenario")
+def scenario(uid: str):
+    """A scenario diagram as a step outline (read only): Capella's ordered semantic lists, not the picture."""
+    return puppet("GET", "/scenario", uid=uid)
+
+
+@app.post("/api/diagram/{uid}/elk")
+def elk(uid: str, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    t0 = time.perf_counter()
+    notation = puppet("GET", "/notation", uid=uid)
+    t1 = time.perf_counter()
+    graph = elk_layout.build(notation)
+    with elk_lock:
+        out = _elkjs.elk_manager.call_elkjs(_elkjs.ELKInputData.model_validate(graph)).model_dump(exclude_defaults=True)
+    layout = elk_layout.to_layout(out)
+    rerouted = keep_pinned(notation, layout)
+    t2 = time.perf_counter()
+    applied = puppet("POST", "/layout", uid=uid, content=json.dumps(layout).encode(), client_id=x_client_id,
+                     user=x_user)
+    t3 = time.perf_counter()
+    applied.pop("applied", None)
+    return {**applied, "pinnedKept": rerouted, "timings": {"notationMs": round((t1 - t0) * 1000),
+                                                           "elkMs": round((t2 - t1) * 1000),
+                                                           "applyMs": round((t3 - t2) * 1000)}}
+
+
+def keep_pinned(notation: dict, layout: dict) -> dict | None:
+    """ELK lays out the whole diagram; what people pinned stays exactly where it is. Rules:
+    - a box that contains a pinned box stays too (otherwise the pinned one would end up outside its frame);
+    - inside a box that keeps any child, all children stay (ELK's arrangement would collide with the kept ones), so
+      ELK only rearranges subtrees that are entirely unpinned (moved along with their kept container);
+    - a kept box keeps its ports where they are;
+    - unpinned top-level boxes take ELK's place, pushed clear of kept ones.
+    Edges touching kept boxes are re-routed around the final boxes with libavoid instead of keeping ELK's routes."""
+    by = {n["uid"]: n for n in notation["nodes"]}
+    boxes_only = [n for n in notation["nodes"] if not n.get("border")]
+    pinned = {n["uid"] for n in boxes_only if n.get("pinned")}
+    if not pinned:
+        return None
+    children: dict[str | None, list[str]] = {}
+    for n in boxes_only:
+        children.setdefault(n.get("parent"), []).append(n["uid"])
+    kept = set(pinned)
+    for u in pinned:
+        kept.update(ancestors(by, u))
+    changed = True
+    while changed:  # children of a container that keeps some child all stay
+        changed = False
+        for c in list(kept):
+            kids = children.get(c, [])
+            if any(k in kept for k in kids):
+                for k in kids:
+                    if k not in kept:
+                        kept.add(k)
+                        changed = True
+    nodes = layout["nodes"]
+
+    def nearest_kept(u: str) -> str | None:
+        for a in [u, *ancestors(by, u)]:
+            if a in kept:
+                return a
+        return None
+
+    delta = {u: (by[u]["abs"][0] - nodes[u]["x"], by[u]["abs"][1] - nodes[u]["y"]) for u in kept if u in nodes}
+    for u in list(nodes):
+        if u not in by:
+            continue
+        n = by[u]
+        if u in kept or (n.get("border") and n.get("parent") in kept):
+            a = n["abs"]
+            nodes[u] = {"x": round(a[0]), "y": round(a[1])} | ({} if n.get("border") else {"w": round(a[2]), "h": round(a[3])})
+            continue
+        k = nearest_kept(u)
+        if k and k in delta:  # unpinned content of a kept box: ELK's arrangement, moved along with the box
+            nodes[u]["x"] = round(nodes[u]["x"] + delta[k][0])
+            nodes[u]["y"] = round(nodes[u]["y"] + delta[k][1])
+    # top level: unpinned boxes go where ELK put them, but not on top of kept ones
+    placed = [[*by[u]["abs"]] for u in children.get(None, []) if u in kept]
+    for u in children.get(None, []):
+        if u in kept or u not in nodes:
+            continue
+        r = nodes[u]
+        x, y, w, h = r["x"], r["y"], r.get("w", by[u]["abs"][2]), r.get("h", by[u]["abs"][3])
+        y0 = y
+        for _ in range(50):
+            hit = next((b for b in placed if x < b[0] + b[2] + 20 and b[0] < x + w + 20 and y < b[1] + b[3] + 20 and b[1] < y + h + 20), None)
+            if not hit:
+                break
+            y = hit[1] + hit[3] + 20
+        if y != y0:
+            for v in subtree(notation, {u}):
+                if v in nodes:
+                    nodes[v]["y"] = round(nodes[v]["y"] + (y - y0))
+        placed.append([x, y, w, h])
+    for lid in list(layout["labels"]):
+        owner = lid.split(":")[0]
+        k = nearest_kept(owner) if owner in by else None
+        if k and k in delta:
+            layout["labels"][lid] = {"x": layout["labels"][lid]["x"] + round(delta[k][0]),
+                                     "y": layout["labels"][lid]["y"] + round(delta[k][1])}
+    boxes = {u: [n["x"], n["y"], n.get("w", by[u]["abs"][2]), n.get("h", by[u]["abs"][3])] for u, n in nodes.items()
+             if u in by}
+    ids = affected_edges(notation, kept)
+    if ids:
+        routed = router.route({**router_input(notation, boxes), "only": ids})
+        for eid, e in routed["edges"].items():
+            layout["edges"][eid] = e
+            for lid in [k for k in layout["labels"] if k.startswith(eid + ":")]:
+                del layout["labels"][lid]  # ELK placed it for its own route: leave the label where GMF puts it
+    moved = sum(1 for u in nodes if u in by and u not in kept and not by[u].get("border"))
+    return {"pinned": len(pinned), "kept": len(kept), "moved": moved, "rerouted": len(ids)}
+
+
+def ancestors(by: dict, uid: str) -> list[str]:
+    out, p = [], by[uid].get("parent")
+    while p and p in by:
+        out.append(p)
+        p = by[p].get("parent")
+    return out
+
+
+# ---------------------------------------------------------------- palette & diagram editing
+# The puppet runs Sirius' own tools (preconditions, Capella's creation rules, its dialogs); the browser only says
+# which tool, where. Everything goes through the same queue, change feed and historian as property edits.
+
+@app.get("/api/diagram/{uid}/palette")
+def palette(uid: str):
+    return puppet("GET", "/palette", uid=uid)
+
+
+@app.get("/api/diagram/{uid}/targets")
+def tool_targets(uid: str, tool: str, source: str | None = None):
+    return puppet("GET", "/toolTargets", uid=uid, tool=tool, **({"source": source} if source else {}))
+
+
+def _locked_by_other(ids: list[str | None], client: str | None) -> JSONResponse | None:
+    for i in ids:
+        other = holder(i, client) if i else None
+        if other:
+            return JSONResponse({"error": "locked", "holder": {k: v for k, v in other.items() if k != "expires"}},
+                                status_code=423)
+    return None
+
+
+@app.post("/api/diagram/{uid}/tool")
+def run_tool(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Run a palette tool: {tool, container?|source+target?|element?, x?, y? (absolute diagram coords), name?,
+    show?/hide? (answers for Capella's transfer dialog)}."""
+    params = {k: v for k, v in body.items() if k in ("tool", "container", "source", "target", "element", "x", "y",
+                                                     "name") and v is not None}
+    for k in ("show", "hide"):
+        if body.get(k):
+            params[k] = ",".join(body[k])
+    r = puppet("POST", "/tool", uid=uid, client_id=x_client_id, user=x_user, **params)
+    if r.get("executed"):
+        r["route"] = auto_route(uid, {a["uid"] for a in r.get("added", [])} | set((r.get("place") or {}).get("shifted", [])),
+                                x_client_id, x_user)
+    return r
+
+
+@app.post("/api/diagram/{uid}/move")
+def move(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    r = puppet("POST", "/move", uid=uid, content=json.dumps(body).encode(), client_id=x_client_id, user=x_user)
+    r["route"] = auto_route(uid, set(body.get("nodes", {})) | set(r.get("shifted", [])), x_client_id, x_user)
+    return r
+
+
+def auto_route(uid: str, touched: set[str], client: str | None, user: str | None) -> dict | None:
+    """After a gesture: re-route the edges attached to what it touched (libavoid, around the boxes as they are now).
+    A separate puppet request, marked auxiliary: undone together with the gesture, never on its own."""
+    if not touched:
+        return None
+    try:
+        t0 = time.perf_counter()
+        notation = puppet("GET", "/notation", uid=uid)
+        # placing a box can grow its containers, which moves their ports: re-route those edges too
+        by = {n["uid"]: n for n in notation["nodes"]}
+        hosts = {a for u in touched if u in by for a in ancestors(by, u)}
+        ports = {n["uid"] for n in notation["nodes"] if n.get("border") and n.get("parent") in hosts}
+        ids = affected_edges(notation, touched | ports)
+        if not ids:
+            return {"edges": 0}
+        routed = router.route({**router_input(notation), "only": ids})
+        if not routed["edges"]:
+            return {"edges": 0}
+        puppet("POST", "/autoRoute", uid=uid, content=json.dumps({"edges": routed["edges"]}).encode(),
+               client_id=client, user=user)
+        return {"edges": len(routed["edges"]), "routerMs": routed["ms"], "ms": round((time.perf_counter() - t0) * 1000)}
+    except Exception as ex:  # routing is a nicety: never fail the gesture over it
+        return {"error": str(ex)}
+
+
+@app.post("/api/diagram/{uid}/route")
+def route_all(uid: str, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Explicit: re-route every edge of the diagram around the boxes as they are (one undoable operation)."""
+    t0 = time.perf_counter()
+    notation = puppet("GET", "/notation", uid=uid)
+    routed = router.route(router_input(notation))
+    r = puppet("POST", "/route", uid=uid, content=json.dumps({"edges": routed["edges"]}).encode(),
+               client_id=x_client_id, user=x_user)
+    return {"edges": len(routed["edges"]), "routerMs": routed["ms"], "ms": round((time.perf_counter() - t0) * 1000),
+            "unknown": r.get("unknown")}
+
+
+@app.get("/api/diagram/{uid}/dropTargets")
+def drop_targets(uid: str, element: str | None = None, id: str | None = None):
+    return puppet("GET", "/dropTargets", uid=uid, **({"element": element} if element else {"id": id}))
+
+
+@app.post("/api/diagram/{uid}/drop")
+def drop(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Drop a view (moved into another container: re-allocation) or a model element from the tree onto the diagram,
+    with Capella's drop tools; the dropped view lands at x, y and is pinned there."""
+    params = {k: body[k] for k in ("element", "id", "target", "x", "y") if body.get(k) is not None}
+    params.setdefault("target", "")
+    r = puppet("POST", "/drop", uid=uid, client_id=x_client_id, user=x_user, **params)
+    if r.get("executed"):
+        touched = {a["uid"] for a in r.get("added", [])} | ({r["placed"]} if r.get("placed") else set()) \
+            | set((r.get("place") or {}).get("shifted", []))
+        r["route"] = auto_route(uid, touched, x_client_id, x_user)
+    return r
+
+
+@app.get("/api/diagram/{uid}/reconnectTargets")
+def reconnect_targets(uid: str, edge: str, end: str):
+    return puppet("GET", "/reconnectTargets", uid=uid, edge=edge, end=end)
+
+
+@app.post("/api/diagram/{uid}/reconnect")
+def reconnect(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    r = puppet("POST", "/reconnect", uid=uid, edge=body["edge"], end=body["end"], to=body["to"], client_id=x_client_id,
+               user=x_user)
+    if r.get("executed"):
+        touched = {a["uid"] for a in r.get("added", [])} or {body["edge"]}
+        r["route"] = auto_route(uid, touched, x_client_id, x_user)
+    return r
+
+
+@app.post("/api/diagram/{uid}/pin")
+def pin(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    return puppet("POST", "/pin", uid=uid, elements=",".join(body["elements"]),
+                  pinned="false" if body.get("pinned") is False else "true", client_id=x_client_id, user=x_user)
+
+
+@app.post("/api/diagram/{uid}/rename")
+def rename_on_diagram(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """F2 on the diagram: the mapping's direct-edit tool. Respects property-editor locks on the element."""
+    refused = _locked_by_other([body.get("targetId")], x_client_id)
+    if refused:
+        return refused
+    return puppet("POST", "/directEdit", uid=uid, element=body["element"], text=body["text"], client_id=x_client_id,
+                  user=x_user)
+
+
+@app.post("/api/diagram/{uid}/delete")
+def delete_element(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Delete from diagram (hide the view) or from the model (Capella's delete, with its cleanup of related
+    elements)."""
+    refused = _locked_by_other([body.get("targetId")], x_client_id)
+    if refused:
+        return refused
+    return puppet("POST", "/delete", uid=uid, element=body["element"],
+                  fromModel="true" if body.get("fromModel") else "false", client_id=x_client_id, user=x_user)
+
+
+# notes and texts: GMF-only views (no model element), edited on the notation
+@app.post("/api/diagram/{uid}/note")
+def note_create(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    return puppet("POST", "/noteCreate", uid=uid, x=body["x"], y=body["y"], text=body.get("text") or "",
+                  client_id=x_client_id, user=x_user)
+
+
+@app.post("/api/diagram/{uid}/note/text")
+def note_text(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    return puppet("POST", "/noteText", uid=uid, view=body["view"], content=json.dumps({"text": body["text"]}).encode(),
+                  client_id=x_client_id, user=x_user)
+
+
+@app.post("/api/diagram/{uid}/note/move")
+def note_move(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    extra = {k: body[k] for k in ("w", "h") if body.get(k) is not None}
+    return puppet("POST", "/noteMove", uid=uid, view=body["view"], x=body["x"], y=body["y"], client_id=x_client_id,
+                  user=x_user, **extra)
+
+
+@app.post("/api/diagram/{uid}/note/delete")
+def note_delete(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    return puppet("POST", "/noteDelete", uid=uid, view=body["view"], client_id=x_client_id, user=x_user)
+
+
+@app.get("/api/kinds/{id}")
+def diagram_kinds(id: str):
+    return puppet("GET", "/diagramKinds", id=id)
+
+
+@app.get("/api/home")
+def home():
+    """Capella's home screen (Activity Explorer) as data, with the existing representations per activity."""
+    return puppet("GET", "/home")
+
+
+@app.post("/api/diagrams")
+def create_diagram(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """A kind on an element ({id, kind}), or a home-screen activity ({activity, id?}): its default target, else
+    {needsTarget, candidates} for the user to choose."""
+    extra = {k: body[k] for k in ("name", "activity", "id", "kind") if body.get(k)}
+    return puppet("POST", "/createDiagram", **extra, client_id=x_client_id, user=x_user)
+
+
+@app.post("/api/undo")
+def undo(x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Per-user undo (M5): your latest change, unless someone has changed the same elements since."""
+    if not x_user:
+        return puppet("POST", "/undo", client_id=x_client_id)  # anonymous: the old global stack undo
+    r = puppet("POST", "/undoMine", client_id=x_client_id, user=x_user)
+    if r.get("reason") and "%" in r["reason"]:
+        r["reason"] = urllib.parse.unquote(r["reason"])
+    return r
+
+
+@app.post("/api/save")
+def save():
+    return puppet("POST", "/save")
+
+
+# ---------------------------------------------------------------- live change feed (multiplayer M1)
+# One upstream long-poll on the puppet's /changes, fanned out to every browser over SSE.
+
+subscribers: set[asyncio.Queue] = set()
+feed = {"seq": -1, "ok": False}
+
+
+def broadcast(event: dict) -> None:
+    for q in list(subscribers):
+        try:
+            q.put_nowait(event)
+        except asyncio.QueueFull:
+            pass  # a stuck browser loses events; it gets a reset on reconnect
+
+
+async def feed_loop() -> None:
+    async with httpx.AsyncClient(base_url=PUPPET, timeout=40) as ac:
+        since = -1
+        while True:
+            try:
+                r = await ac.get("/changes", params={"since": since, "timeoutMs": 0 if since < 0 else 25000})
+                d = r.json()
+                if d["seq"] < since:  # puppet restarted
+                    broadcast({"type": "reset"})
+                    historian.reset()
+                elif since >= 0:
+                    if d.get("reset"):
+                        broadcast({"type": "reset"})
+                    for e in d["entries"]:
+                        if e.get("user"):
+                            e["user"] = urllib.parse.unquote(e["user"])
+                        broadcast({"type": "change", **e})
+                        historian.offer({"type": "change", **e})
+                since = d["seq"]
+                feed.update(seq=since, ok=True)
+            except Exception as e:  # puppet down or restarting: retry
+                feed["ok"] = False
+                print("change feed:", e)
+                await asyncio.sleep(2)
+
+
+# ---------------------------------------------------------------- presence (multiplayer M2)
+# Who is here and where: per browser tab (client id) the user, open diagram and selection, refreshed by a heartbeat.
+# Kept in the backend only (it is not model state). Broadcast as full snapshots (small); pointers as their own events.
+
+PRESENCE_TTL = 35  # s without heartbeat -> gone
+peers: dict[str, dict] = {}
+
+
+def presence_snapshot() -> list[dict]:
+    return [{k: v for k, v in p.items() if k != "seen"} for p in peers.values()]
+
+
+def broadcast_presence() -> None:
+    broadcast({"type": "presence", "peers": presence_snapshot()})
+
+
+@app.post("/api/presence")
+async def presence(body: dict, x_client_id: str = Header(...), x_user: str | None = Header(None)):
+    user = urllib.parse.unquote(x_user) if x_user else "anonymous"
+    state = {"client": x_client_id, "user": user, "diagram": body.get("diagram"), "selection": body.get("selection"),
+             "selectionName": body.get("selectionName")}
+    old = peers.get(x_client_id)
+    peers[x_client_id] = {**state, "since": old["since"] if old else time.time(), "seen": time.time()}
+    if not old or any(old.get(k) != v for k, v in state.items()):
+        broadcast_presence()
+    return {"peers": len(peers)}
+
+
+@app.post("/api/cursor")
+async def cursor(body: dict, x_client_id: str = Header(...)):
+    # live pointer on a diagram, in SVG coordinates; not stored, just relayed (clients throttle to ~10/s)
+    broadcast({"type": "cursor", "client": x_client_id, "diagram": body.get("diagram"), "x": body.get("x"),
+               "y": body.get("y")})
+    return {}
+
+
+# ---------------------------------------------------------------- locks (multiplayer M3)
+# Element-level edit leases: whoever opens an editor on an element holds it (and says which field) for LOCK_TTL
+# seconds, renewed while editing. Others see who is editing and cannot edit that element meanwhile. Advisory in the
+# UI, enforced on /api/set. Combined with version checks in the puppet, a stale overwrite cannot happen even without one.
+
+LOCK_TTL = 30
+locks: dict[str, dict] = {}
+
+
+def locks_snapshot() -> list[dict]:
+    return [{"id": k, **{x: y for x, y in v.items() if x != "expires"}} for k, v in locks.items()]
+
+
+def broadcast_locks() -> None:
+    broadcast({"type": "locks", "locks": locks_snapshot()})
+
+
+def holder(id: str, client: str | None) -> dict | None:
+    l = locks.get(id)
+    if l and l["expires"] > time.time() and l["client"] != client:
+        return l
+    return None
+
+
+@app.post("/api/lock")
+async def lock(body: dict, x_client_id: str = Header(...), x_user: str | None = Header(None)):
+    id = body["id"]
+    other = holder(id, x_client_id)
+    if other:
+        return JSONResponse({"locked": False, "holder": {k: v for k, v in other.items() if k != "expires"}},
+                            status_code=409)
+    fresh = id not in locks or locks[id]["client"] != x_client_id or locks[id].get("feature") != body.get("feature")
+    locks[id] = {"client": x_client_id, "user": urllib.parse.unquote(x_user) if x_user else "anonymous",
+                 "feature": body.get("feature"), "since": locks.get(id, {}).get("since", time.time()),
+                 "expires": time.time() + LOCK_TTL}
+    if fresh:
+        broadcast_locks()
+    return {"locked": True, "ttl": LOCK_TTL}
+
+
+@app.post("/api/unlock")
+async def unlock(body: dict, x_client_id: str = Header(...)):
+    l = locks.get(body["id"])
+    if l and l["client"] == x_client_id:
+        del locks[body["id"]]
+        broadcast_locks()
+    return {"unlocked": True}
+
+
+@app.post("/api/set")
+def set_property(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Edit one property: refused if someone else holds the element's lease (423) or the object changed after the
+    client's baseVersion (409, with the current value and who changed it)."""
+    other = holder(body["id"], x_client_id)
+    if other:
+        return JSONResponse({"error": "locked", "holder": {k: v for k, v in other.items() if k != "expires"}},
+                            status_code=423)
+    headers = {"X-Puppet-Client": x_client_id or "", **({"X-Puppet-User": x_user} if x_user else {})}
+    r = client.post("/set", params={"aird": AIRD}, content=json.dumps(body).encode(), headers=headers)
+    d = r.json()
+    if r.status_code == 409:
+        c = d["conflict"]
+        if c.get("by"):
+            c["by"] = urllib.parse.unquote(c["by"])
+        return JSONResponse({"error": "conflict", "conflict": c}, status_code=409)
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, d.get("error", r.text))
+    return d
+
+
+async def presence_reaper() -> None:
+    while True:
+        await asyncio.sleep(5)
+        dead = [c for c, p in peers.items() if time.time() - p["seen"] > PRESENCE_TTL]
+        for c in dead:
+            peers.pop(c, None)
+        if dead:
+            broadcast_presence()
+        gone = [k for k, l in locks.items() if l["expires"] < time.time() or (l["client"] not in peers and dead)]
+        for k in gone:
+            locks.pop(k, None)
+        if gone:
+            broadcast_locks()
+
+
+# ---------------------------------------------------------------- history (multiplayer M4)
+
+_diagram_names: dict[str, str] = {}
+
+
+def diagram_name(uid: str) -> str | None:
+    if uid not in _diagram_names:
+        try:
+            _diagram_names.update({d["uid"]: d["name"] for d in client.get("/diagrams", params={"aird": AIRD}).json()})
+        except Exception:
+            pass
+    return _diagram_names.get(uid)
+
+
+def save_model() -> dict:
+    r = client.post("/save", params={"aird": AIRD})
+    r.raise_for_status()
+    return r.json()
+
+
+historian = Historian(MODEL_DIR, save_model, diagram_name, broadcast)
+
+
+# ---------------------------------------------------------------- import (multiplayer M5)
+# Work done outside the live session (desktop Capella, capellambse scripts) arrives as git branches on origin.
+# Preview = 3-way compare in the puppet (live / incoming branch / merge base) with Capella's diff/merge policies;
+# merge = one operation through the queue (attributed, committed by the historian), then the branch is recorded as
+# merged in git (-s ours: the content already came through the queue) so a later import starts from the right base.
+
+CAPELLA_FILE = Path(AIRD).stem + ".capella"
+IMPORT_HOST = Path(os.environ.get("PUPPET_IMPORT_DIR", str(Path(MODEL_DIR).parent / "import")))
+IMPORT_CONTAINER = os.environ.get("PUPPET_IMPORT_DIR_CONTAINER", "/models/import")
+
+
+def git(*args: str, check: bool = True) -> str:
+    import subprocess
+
+    r = subprocess.run(["git", "-C", MODEL_DIR, *args], capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise HTTPException(500, f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout
+
+
+@app.get("/api/branches")
+def branches():
+    git("fetch", "-q", "--prune", "origin")
+    head = git("rev-parse", "--abbrev-ref", "HEAD").strip()
+    out = []
+    for ref in git("for-each-ref", "refs/remotes/origin", "--format=%(refname:short)").split():
+        name = ref.removeprefix("origin/")
+        if name in (head, "HEAD"):
+            continue
+        new = int(git("rev-list", "--count", f"HEAD..{ref}").strip() or 0)
+        if not new:
+            continue
+        last = git("log", "-1", "--format=%an%x1f%s%x1f%at", ref).strip().split("\x1f")
+        out.append({"branch": name, "commits": new, "author": last[0], "subject": last[1], "time": int(last[2])})
+    return out
+
+
+@app.post("/api/import/preview")
+def import_preview(body: dict):
+    branch = body["branch"]
+    ref = f"origin/{branch}"
+    git("fetch", "-q", "origin")
+    base = git("merge-base", "HEAD", ref).strip()
+    IMPORT_HOST.mkdir(parents=True, exist_ok=True)
+    (IMPORT_HOST / "incoming.capella").write_text(git("show", f"{ref}:{CAPELLA_FILE}"), encoding="utf-8")
+    (IMPORT_HOST / "ancestor.capella").write_text(git("show", f"{base}:{CAPELLA_FILE}"), encoding="utf-8")
+    r = client.get("/importCompare", params={"aird": AIRD, "branch": branch,
+                                              "incoming": f"{IMPORT_CONTAINER}/incoming.capella",
+                                              "ancestor": f"{IMPORT_CONTAINER}/ancestor.capella"}, timeout=300)
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, r.json().get("error", r.text))
+    return {**r.json(), "base": base[:10], "commits": git("log", "--format=%h %an: %s", f"HEAD..{ref}").splitlines()}
+
+
+@app.post("/api/import/merge")
+async def import_merge(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    headers = {"X-Puppet-Client": x_client_id or "", **({"X-Puppet-User": x_user} if x_user else {})}
+    payload = {"token": body["token"], **({"indices": body["indices"]} if body.get("indices") is not None else {})}
+    r = await asyncio.to_thread(client.post, "/importMerge", params={"aird": AIRD},
+                                content=json.dumps(payload).encode(), headers=headers, timeout=300)
+    d = r.json()
+    if r.status_code >= 400:
+        raise HTTPException(r.status_code, d.get("error", r.text))
+    # wait for the historian to commit the import, then record the branch as merged and push
+    for _ in range(100):
+        if historian.written_seq >= d["seq"]:
+            break
+        await asyncio.sleep(0.1)
+    branch = d["branch"]
+    msg = f"Record import of {branch}\n\nThe changes came in through the live session (see the previous commit)."
+    # plumbing, not `git merge -s ours`: never touch the working tree the puppet saves into
+    def record() -> None:
+        env = {**os.environ, "GIT_AUTHOR_NAME": "Capella Puppet", "GIT_AUTHOR_EMAIL": "puppet@puppet.local",
+               "GIT_COMMITTER_NAME": "Capella Puppet", "GIT_COMMITTER_EMAIL": "puppet@puppet.local"}
+        import subprocess
+
+        new = subprocess.run(["git", "-C", MODEL_DIR, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p",
+                              f"origin/{branch}", "-m", msg], capture_output=True, text=True, env=env, check=True)
+        git("update-ref", "-m", f"record import of {branch}", "HEAD", new.stdout.strip())
+
+    await asyncio.to_thread(record)
+    await historian.push()
+    return d
+
+
+@app.get("/api/history")
+def history(limit: int = 100):
+    return {"enabled": historian.enabled, "dir": MODEL_DIR, "commits": historian.log(limit),
+            "remote": historian.remote_status() if historian.enabled else None, "push": historian.push_state}
+
+
+@app.on_event("startup")
+async def start_feed() -> None:
+    asyncio.create_task(feed_loop())
+    asyncio.create_task(historian.run())
+    asyncio.create_task(presence_reaper())
+
+
+@app.get("/api/events")
+async def events(request: Request, client: str | None = None):
+    q: asyncio.Queue = asyncio.Queue(maxsize=1000)
+    subscribers.add(q)
+    q.put_nowait({"type": "presence", "peers": presence_snapshot()})
+    q.put_nowait({"type": "locks", "locks": locks_snapshot()})
+
+    async def stream():
+        try:
+            yield "retry: 2000\n\n"
+            while not await request.is_disconnected():
+                try:
+                    e = await asyncio.wait_for(q.get(), timeout=15)
+                    yield f"data: {json.dumps(e)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+        finally:
+            subscribers.discard(q)
+            if client and peers.pop(client, None):  # tab closed: gone right away, not after the TTL
+                broadcast_presence()
+                mine = [k for k, l in locks.items() if l["client"] == client]
+                for k in mine:
+                    locks.pop(k, None)
+                if mine:
+                    broadcast_locks()
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.exception_handler(httpx.HTTPError)
+def puppet_down(_: Request, e: httpx.HTTPError):
+    return JSONResponse({"detail": f"puppet unreachable: {e}"}, status_code=502)
