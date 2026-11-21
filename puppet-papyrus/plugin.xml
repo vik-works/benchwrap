@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!--
+SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
+<?eclipse version="3.4"?>
+<plugin>
+   <extension id="app" point="org.eclipse.core.runtime.applications">
+      <application cardinality="singleton-global" thread="main" visible="true">
+         <run class="benchwrap.papyrus.puppet.PuppetApplication"/>
+      </application>
+   </extension>
+</plugin>

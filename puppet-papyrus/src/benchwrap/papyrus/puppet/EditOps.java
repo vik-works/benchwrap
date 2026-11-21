@@ -1,0 +1,358 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
+package benchwrap.papyrus.puppet;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import org.eclipse.core.resources.IFile;
+import org.eclipse.core.resources.IProject;
+import org.eclipse.core.runtime.NullProgressMonitor;
+import org.eclipse.draw2d.geometry.Point;
+import org.eclipse.emf.common.util.URI;
+import org.eclipse.emf.ecore.EObject;
+import org.eclipse.gef.EditPart;
+import org.eclipse.gef.commands.Command;
+import org.eclipse.gmf.runtime.common.core.command.ICommand;
+import org.eclipse.gmf.runtime.diagram.ui.editparts.DiagramEditPart;
+import org.eclipse.gmf.runtime.diagram.ui.editparts.IGraphicalEditPart;
+import org.eclipse.gmf.runtime.diagram.ui.editparts.ShapeCompartmentEditPart;
+import org.eclipse.gmf.runtime.diagram.ui.editparts.ShapeEditPart;
+import org.eclipse.gmf.runtime.diagram.ui.requests.CreateConnectionViewAndElementRequest;
+import org.eclipse.gmf.runtime.diagram.ui.requests.DropObjectsRequest;
+import org.eclipse.gmf.runtime.emf.type.core.ElementTypeRegistry;
+import org.eclipse.gmf.runtime.emf.type.core.IElementType;
+import org.eclipse.gmf.runtime.emf.type.core.requests.CreateElementRequest;
+import org.eclipse.gmf.runtime.notation.Diagram;
+import org.eclipse.gmf.runtime.notation.View;
+import org.eclipse.papyrus.commands.wrappers.GEFtoEMFCommandWrapper;
+import org.eclipse.papyrus.infra.architecture.ArchitectureDescriptionUtils;
+import org.eclipse.papyrus.infra.architecture.ArchitectureDomainManager;
+import org.eclipse.papyrus.infra.architecture.representation.PapyrusRepresentationKind;
+import org.eclipse.papyrus.infra.core.architecture.RepresentationKind;
+import org.eclipse.papyrus.infra.core.resource.ModelSet;
+import org.eclipse.papyrus.infra.core.services.ExtensionServicesRegistry;
+import org.eclipse.papyrus.infra.core.services.ServiceException;
+import org.eclipse.papyrus.infra.core.services.ServicesRegistry;
+import org.eclipse.papyrus.infra.emf.commands.CreateModelInModelSetCommand;
+import org.eclipse.papyrus.infra.emf.gmf.command.GMFtoEMFCommandWrapper;
+import org.eclipse.papyrus.infra.services.edit.service.ElementEditServiceUtils;
+import org.eclipse.papyrus.infra.services.edit.service.IElementEditService;
+import org.eclipse.papyrus.infra.viewpoints.policy.ViewPrototype;
+import org.eclipse.uml2.uml.AggregationKind;
+import org.eclipse.uml2.uml.Class;
+import org.eclipse.uml2.uml.Property;
+import org.eclipse.uml2.uml.UMLPackage;
+
+/**
+ * Creating things the way the Papyrus UI does: semantic elements through Papyrus element types and the edit service,
+ * diagrams through the architecture framework's {@link ViewPrototype}, views through GEF requests (drop, create
+ * connection) on an offscreen edit-part tree, every change a command on the model's editing domain.
+ */
+final class EditOps {
+
+  static final String SYSML16_CONTEXT = "org.eclipse.papyrus.sysml.architecture.SysML16";
+  static final String SYSML16_VIEWPOINT = "org.eclipse.papyrus.sysml16.standard.modeling";
+  static final String BDD = "org.eclipse.papyrus.sysml16.diagram.blockdefinition";
+  static final String IBD = "org.eclipse.papyrus.sysml16.diagram.internalblock";
+  static final String BLOCK = "org.eclipse.papyrus.SysML16.Block";
+  static final String COMPOSITION_EDGE = "org.eclipse.papyrus.umldi.AssociationCompositeDirected_Edge";
+
+  private EditOps() {
+  }
+
+  // ---------------------------------------------------------------- semantic
+
+  static EObject create(ModelService.Session s, EObject container, String typeId, String name) {
+    IElementType t = ElementTypeRegistry.getInstance().getType(typeId);
+    if (t == null) {
+      throw new IllegalArgumentException("unknown element type " + typeId);
+    }
+    CreateElementRequest req = new CreateElementRequest(s.domain, container, t);
+    IElementEditService svc = ElementEditServiceUtils.getCommandProvider(container);
+    ICommand c = svc == null ? null : svc.getEditCommand(req);
+    if (c == null || !c.canExecute()) {
+      throw new IllegalStateException("cannot create " + typeId + " in " + ModelService.id(container));
+    }
+    s.stack().execute(GMFtoEMFCommandWrapper.wrap(c));
+    EObject o = req.getNewElement();
+    if (o == null) {
+      throw new IllegalStateException("creating " + typeId + " returned nothing");
+    }
+    if (name != null) {
+      ModelService.set(s.di, ModelService.id(o), "name", name);
+    }
+    return o;
+  }
+
+  static Object createRoute(String di, String parent, String type, String name) {
+    ModelService.Session s = ModelService.session(di);
+    return ModelService.item(create(s, ModelService.find(s, parent), type, name));
+  }
+
+  // ---------------------------------------------------------------- diagrams
+
+  static Diagram createDiagram(ModelService.Session s, EObject owner, String kindId, String name) {
+    RepresentationKind kind = ArchitectureDomainManager.getInstance().getRepresentationKindById(kindId);
+    if (!(kind instanceof PapyrusRepresentationKind)) {
+      throw new IllegalArgumentException("not a Papyrus representation kind: " + kindId);
+    }
+    Set<Diagram> before = new HashSet<>(ModelService.diagramsOf(s));
+    ViewPrototype proto = ViewPrototype.get((PapyrusRepresentationKind) kind);
+    // Papyrus 7.1 reads the command result before executing the command (AbstractPapyrusGmfCreateDiagramCommandHandler
+    // .createDiagram), so the boolean is false even on success: look for the new diagram instead.
+    boolean ok = proto.instantiateOn(owner, name, false);
+    for (Diagram d : ModelService.diagramsOf(s)) {
+      if (!before.contains(d)) {
+        return d;
+      }
+    }
+    throw new IllegalStateException("could not create " + kindId + " on " + ModelService.id(owner) + " (instantiateOn="
+        + ok + ", architecture context " + new ArchitectureDescriptionUtils(s.modelSet).getArchitectureContextId() + ")");
+  }
+
+  static Object createDiagramRoute(String di, String owner, String kind, String name) {
+    ModelService.Session s = ModelService.session(di);
+    return ModelService.describe(createDiagram(s, ModelService.find(s, owner), kind, name));
+  }
+
+  // ---------------------------------------------------------------- views
+
+  /** What a drag from the model explorer does: drop semantic elements on the diagram (or into a container view). */
+  static List<View> drop(ModelService.Session s, Diagram d, String intoView, List<EObject> elements, int x, int y) {
+    return RenderOps.withEditParts(s, d, (dep, gen) -> {
+      EditPart target = dep;
+      if (intoView != null) {
+        target = compartment(editPart(dep, (View) ModelService.find(s, intoView)));
+      }
+      Set<View> before = new HashSet<>(allViews(d));
+      List<View> created = new ArrayList<>();
+      int i = 0;
+      for (EObject e : elements) {
+        DropObjectsRequest req = new DropObjectsRequest();
+        req.setObjects(List.of(e));
+        req.setLocation(new Point(x + 220 * i++, y));
+        Command c = target.getCommand(req);
+        if (c == null || !c.canExecute()) {
+          throw new IllegalStateException("drop of " + ModelService.id(e) + " not possible on " + ModelService.id(
+              target.getModel() instanceof EObject ? (EObject) target.getModel() : d));
+        }
+        s.stack().execute(GEFtoEMFCommandWrapper.wrap(c));
+        dep.getViewer().flush();
+      }
+      for (View v : allViews(d)) {
+        // the shape itself, not its labels and compartments (which reference the same element)
+        boolean sub = v.eContainer() instanceof View && ((View) v.eContainer()).getElement() == v.getElement();
+        if (!before.contains(v) && !sub && v.getElement() != null && elements.contains(v.getElement())) {
+          created.add(v);
+        }
+      }
+      return created;
+    });
+  }
+
+  static Object dropRoute(String di, String uid, String into, String elements, int x, int y) {
+    ModelService.Session s = ModelService.session(di);
+    Diagram d = ModelService.diagram(s, uid);
+    List<EObject> es = new ArrayList<>();
+    for (String id : elements.split(",")) {
+      es.add(ModelService.find(s, id.trim()));
+    }
+    List<Object> out = new ArrayList<>();
+    for (View v : drop(s, d, into, es, x, y)) {
+      out.add(Json.obj("uid", ModelService.id(v), "type", v.getType(), "element", ModelService.id(v.getElement())));
+    }
+    return out;
+  }
+
+  /** What the palette's connection tool does: create the relationship and its edge between two shapes. */
+  static void connect(ModelService.Session s, Diagram d, String typeId, EObject from, EObject to) {
+    IElementType t = ElementTypeRegistry.getInstance().getType(typeId);
+    if (t == null) {
+      throw new IllegalArgumentException("unknown element type " + typeId);
+    }
+    RenderOps.withEditParts(s, d, (dep, gen) -> {
+      EditPart src = shapeOf(dep, from);
+      EditPart tgt = shapeOf(dep, to);
+      // the connection tool's protocol: REQ_CONNECTION_START on the source, then REQ_CONNECTION_END on the target
+      CreateConnectionViewAndElementRequest req = new CreateConnectionViewAndElementRequest(t,
+          ((org.eclipse.gmf.runtime.emf.type.core.IHintedType) t).getSemanticHint(),
+          ((IGraphicalEditPart) dep).getDiagramPreferencesHint());
+      req.setType(org.eclipse.gef.RequestConstants.REQ_CONNECTION_START);
+      req.setSourceEditPart(src);
+      req.setTargetEditPart(src);
+      Command start = src.getCommand(req);
+      if (start == null) {
+        throw new IllegalStateException(typeId + ": source " + ((View) src.getModel()).getType() + " ("
+            + src.getClass().getSimpleName() + ") refuses REQ_CONNECTION_START");
+      }
+      // GMF's end step casts the start command to ICommandProxy; Papyrus' edit policies hand back a GEF compound
+      // around it (one contribution per policy): use the proxy inside, as Papyrus' own connection tool ends up doing.
+      if (start instanceof org.eclipse.gef.commands.CompoundCommand) {
+        for (Object sc : ((org.eclipse.gef.commands.CompoundCommand) start).getCommands()) {
+          if (sc instanceof org.eclipse.gmf.runtime.diagram.ui.commands.ICommandProxy) {
+            start = (Command) sc;
+            break;
+          }
+        }
+      }
+      req.setStartCommand(start);
+      req.setTargetEditPart(tgt);
+      req.setType(org.eclipse.gef.RequestConstants.REQ_CONNECTION_END);
+      Command c = tgt.getCommand(req);
+      if (c == null || !c.canExecute()) {
+        throw new IllegalStateException(typeId + " not possible between " + ModelService.id(from) + " and "
+            + ModelService.id(to) + " (end command " + c + ")");
+      }
+      s.stack().execute(GEFtoEMFCommandWrapper.wrap(c));
+      return null;
+    });
+  }
+
+  private static EditPart shapeOf(DiagramEditPart dep, EObject semantic) {
+    for (Object o : dep.getViewer().getEditPartRegistry().entrySet()) {
+      Map.Entry<?, ?> en = (Map.Entry<?, ?>) o;
+      // not Papyrus' hidden "StereotypeComment" shape, which references the same element
+      if (en.getValue() instanceof ShapeEditPart && en.getKey() instanceof View
+          && ((View) en.getKey()).getElement() == semantic && ((View) en.getKey()).isVisible()
+          && !String.valueOf(((View) en.getKey()).getType()).startsWith("StereotypeComment")) {
+        return (EditPart) en.getValue();
+      }
+    }
+    throw new IllegalArgumentException("not on the diagram: " + ModelService.id(semantic));
+  }
+
+  private static EditPart editPart(DiagramEditPart dep, View v) {
+    Object ep = dep.getViewer().getEditPartRegistry().get(v);
+    if (!(ep instanceof EditPart)) {
+      throw new IllegalArgumentException("view has no edit part: " + ModelService.id(v));
+    }
+    return (EditPart) ep;
+  }
+
+  /** The first shape compartment of a shape (where its children go), or the shape itself. */
+  private static EditPart compartment(EditPart ep) {
+    for (Object c : ep.getChildren()) {
+      if (c instanceof ShapeCompartmentEditPart) {
+        return (EditPart) c;
+      }
+    }
+    return ep;
+  }
+
+  private static List<View> allViews(Diagram d) {
+    List<View> out = new ArrayList<>();
+    d.eAllContents().forEachRemaining(o -> {
+      if (o instanceof View) {
+        out.add((View) o);
+      }
+    });
+    return out;
+  }
+
+  // ---------------------------------------------------------------- the sample
+
+  /**
+   * A small SysML 1.6 model, built the way a user would build it in Papyrus: new SysML 1.6 model (architecture
+   * context), three blocks, a BDD with the blocks and two composite associations, an IBD of the system block with its
+   * parts. Kept open afterwards. If the model exists already, it is only opened.
+   */
+  static Object sample(String dir, String name) throws Exception {
+    IProject p = ModelService.ensureProject(dir, name);
+    IFile file = p.getFile(name + ".di");
+    String di = file.getFullPath().toString();
+    if (file.exists()) {
+      return Json.obj("created", false, "open", ModelService.open(di, false));
+    }
+    long t = System.nanoTime();
+    URI uri = URI.createPlatformResourceURI(di, true);
+    ServicesRegistry reg = new ExtensionServicesRegistry(org.eclipse.papyrus.infra.core.Activator.PLUGIN_ID);
+    try {
+      reg.startServicesByClassKeys(ModelSet.class);
+    } catch (ServiceException ignored) {
+      // as in Papyrus' CreateModelWizard: some services need the models first
+    }
+    ModelSet ms = reg.getService(ModelSet.class);
+    ms.getTransactionalEditingDomain().getCommandStack().execute(new CreateModelInModelSetCommand(ms, uri));
+    try {
+      reg.startRegistry();
+    } catch (ServiceException e) {
+      PuppetApplication.log("registry started with errors (UI services in headless mode): " + e.getMessage());
+    }
+    ModelService.Session s = new ModelService.Session(di, reg, ms, null);
+    ModelService.sessions.put(di, s);
+    s.stack().execute(new ArchitectureDescriptionUtils(ms).createNewModel(SYSML16_CONTEXT,
+        new String[] { SYSML16_VIEWPOINT }));
+    EObject root = ModelService.root(s);
+    ModelService.set(di, ModelService.id(root), "name", name);
+
+    Class vehicle = (Class) create(s, root, BLOCK, "Vehicle");
+    Class engine = (Class) create(s, root, BLOCK, "Engine");
+    Class wheel = (Class) create(s, root, BLOCK, "Wheel");
+
+    Diagram bdd = createDiagram(s, root, BDD, "Vehicle Structure");
+    drop(s, bdd, null, List.of(vehicle), 200, 40);
+    drop(s, bdd, null, List.of(engine, wheel), 60, 300);
+    List<String> notes = new ArrayList<>();
+    for (Class part : List.of(engine, wheel)) {
+      try {
+        connect(s, bdd, COMPOSITION_EDGE, vehicle, part);
+      } catch (RuntimeException e) {
+        notes.add("composition " + part.getName() + ": " + e.getMessage());
+      }
+    }
+    // The palette's composite association puts the part end where Papyrus' convention wants it; make sure the system
+    // block owns composite parts typed by its components (what an IBD shows), whatever the convention.
+    for (Class part : List.of(engine, wheel)) {
+      boolean has = vehicle.getOwnedAttributes().stream()
+          .anyMatch(a -> a.getType() == part && a.getAggregation() == AggregationKind.COMPOSITE_LITERAL);
+      if (!has) {
+        Property prop = (Property) create(s, vehicle, "org.eclipse.papyrus.uml.Property", part.getName().toLowerCase());
+        setFeature(s, prop, UMLPackage.Literals.TYPED_ELEMENT__TYPE, part);
+        setFeature(s, prop, UMLPackage.Literals.PROPERTY__AGGREGATION, AggregationKind.COMPOSITE_LITERAL);
+        notes.add("part " + prop.getName() + " created directly (no composite end on " + vehicle.getName() + ")");
+      }
+    }
+
+    Diagram ibd = createDiagram(s, vehicle, IBD, "Vehicle Parts");
+    View frame = null;
+    for (Object c : ibd.getChildren()) {
+      if (c instanceof View && ((View) c).getElement() == vehicle) {
+        frame = (View) c;
+      }
+    }
+    if (frame == null) {
+      drop(s, ibd, null, List.of(vehicle), 20, 20);
+      for (Object c : ibd.getChildren()) {
+        if (c instanceof View && ((View) c).getElement() == vehicle) {
+          frame = (View) c;
+        }
+      }
+    }
+    List<EObject> parts = new ArrayList<>();
+    for (Property a : vehicle.getOwnedAttributes()) {
+      if (a.getAggregation() == AggregationKind.COMPOSITE_LITERAL) {
+        parts.add(a);
+      }
+    }
+    if (frame != null && !parts.isEmpty()) {
+      drop(s, ibd, ModelService.id(frame), parts, 40, 60);
+    }
+    ms.save(new NullProgressMonitor());
+    return Json.obj("created", true, "di", di, "ms", (System.nanoTime() - t) / 1_000_000, "notes", notes,
+        "diagrams", ModelService.diagrams(di));
+  }
+
+  private static void setFeature(ModelService.Session s, EObject o, org.eclipse.emf.ecore.EStructuralFeature f,
+      Object value) {
+    org.eclipse.gmf.runtime.emf.type.core.requests.SetRequest req =
+        new org.eclipse.gmf.runtime.emf.type.core.requests.SetRequest(s.domain, o, f, value);
+    ICommand c = ElementEditServiceUtils.getCommandProvider(o).getEditCommand(req);
+    s.stack().execute(GMFtoEMFCommandWrapper.wrap(c));
+  }
+}

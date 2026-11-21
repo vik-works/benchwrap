@@ -8,6 +8,8 @@
 !docker/
 !puppet/
 !scripts/build.sh
+!puppet-papyrus/
+!scripts/build-papyrus.sh
 !LICENSE
 !NOTICE
 !LICENSES/
