@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, Search } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ChevronDown, ChevronRight, Maximize2, Minus, Plus, Search } from 'lucide-react'
 import { api, type TableData } from './api'
 
 type Props = {
@@ -25,6 +25,99 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
   const [busy, setBusy] = useState<string | null>(null)
   const [onlyFilled, setOnlyFilled] = useState(false)
   const [hover, setHover] = useState<{ line: number; col: number } | null>(null)
+  const [zoom, setZoomState] = useState<number>(() => {
+    try {
+      const z = Number(localStorage.getItem('puppet.tableZoom'))
+      return z >= ZMIN && z <= ZMAX ? z : 1.2
+    } catch {
+      return 1.2
+    }
+  })
+  const scroller = useRef<HTMLDivElement>(null)
+  const tableEl = useRef<HTMLTableElement>(null)
+  const zoomRef = useRef(zoom)
+  zoomRef.current = zoom
+
+  /** zoom about a point of the scroll area (default: its top-left), keeping that point of the table in place */
+  const setZoom = (next: number, at?: { x: number; y: number }) => {
+    const z0 = zoomRef.current
+    const z = Math.round(Math.min(ZMAX, Math.max(ZMIN, next)) * 100) / 100
+    if (z === z0) return
+    const sc = scroller.current
+    if (sc) {
+      const p = at ?? { x: 0, y: 0 }
+      const f = z / z0
+      const left = (sc.scrollLeft + p.x) * f - p.x
+      const top = (sc.scrollTop + p.y) * f - p.y
+      requestAnimationFrame(() => sc.scrollTo(left, top))
+    }
+    zoomRef.current = z
+    setZoomState(z)
+    try {
+      localStorage.setItem('puppet.tableZoom', String(z))
+    } catch {
+      /* per-viewer convenience only */
+    }
+  }
+  const fit = () => {
+    const sc = scroller.current
+    const tb = tableEl.current
+    if (!sc || !tb) return
+    const r = tb.getBoundingClientRect()
+    const w = r.width / zoomRef.current
+    const h = r.height / zoomRef.current
+    setZoom(Math.min((sc.clientWidth - 4) / w, (sc.clientHeight - 4) / h))
+  }
+
+  // Ctrl/⌘ + wheel zooms (plain wheel scrolls, as in a spreadsheet); needs a non-passive listener to stop browser zoom
+  useEffect(() => {
+    const sc = scroller.current
+    if (!sc) return
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return
+      e.preventDefault()
+      const r = sc.getBoundingClientRect()
+      setZoom(zoomRef.current * Math.exp(-e.deltaY * 0.002), { x: e.clientX - r.left, y: e.clientY - r.top })
+    }
+    sc.addEventListener('wheel', onWheel, { passive: false })
+    return () => sc.removeEventListener('wheel', onWheel)
+  })
+
+  // drag anywhere to pan; a press that doesn't move stays a click (toggles a cell, selects a header)
+  const pan = useRef<{ x: number; y: number; l: number; t: number; moved: boolean; id: number } | null>(null)
+  const onPointerDown = (e: React.PointerEvent) => {
+    if ((e.button !== 0 && e.button !== 1) || (e.target as HTMLElement).closest('button, input')) return
+    const sc = scroller.current!
+    pan.current = { x: e.clientX, y: e.clientY, l: sc.scrollLeft, t: sc.scrollTop, moved: false, id: e.pointerId }
+    if (e.button === 1) e.preventDefault()
+  }
+  const onPointerMove = (e: React.PointerEvent) => {
+    const g = pan.current
+    if (!g) return
+    const dx = e.clientX - g.x
+    const dy = e.clientY - g.y
+    if (!g.moved && Math.hypot(dx, dy) < 5) return
+    if (!g.moved) {
+      g.moved = true
+      scroller.current!.setPointerCapture(g.id)
+      scroller.current!.classList.add('panning')
+    }
+    scroller.current!.scrollTo(g.l - dx, g.t - dy)
+  }
+  const endPan = () => {
+    const g = pan.current
+    if (g?.moved) {
+      scroller.current?.classList.remove('panning')
+      // swallow the click that ends a drag
+      const stop = (ev: MouseEvent) => {
+        ev.stopPropagation()
+        ev.preventDefault()
+      }
+      window.addEventListener('click', stop, { capture: true, once: true })
+      setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 0)
+    }
+    pan.current = null
+  }
 
   useEffect(() => {
     let cancelled = false
@@ -87,22 +180,35 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
   return (
     <div className="table-view">
       <div className="table-bar">
-        <span className="muted small">
-          {cross ? 'Matrix' : 'Table'} · {t.lines.length} lines × {t.columns.length} columns{cross ? ` · ${filled} marked` : ''}
-          {cross && editable && t.editableCells > 0 ? ' · click a cell to toggle' : ''}
+        <span className="muted small table-stats" title={`${t.lines.length} lines × ${t.columns.length} columns`}>
+          {cross ? 'Matrix' : 'Table'} {t.lines.length} × {t.columns.length}{cross ? ` · ${filled} marked` : ''}
         </span>
         {mark && <span className="table-mark small" title={h?.doc ?? undefined}>{mark}</span>}
         <span className="spacer" />
         {cross && (
           <label className="small"><input type="checkbox" checked={onlyFilled} onChange={(e) => setOnlyFilled(e.target.checked)} /> only lines with marks</label>
         )}
+        <span className="table-zoom">
+          <button className="plain" onClick={() => setZoom(zoom / 1.15)} title="Zoom out (Ctrl+wheel)"><Minus size={13} /></button>
+          <button className="plain pct" onClick={() => setZoom(1)} title="Back to 100%">{Math.round(zoom * 100)}%</button>
+          <button className="plain" onClick={() => setZoom(zoom * 1.15)} title="Zoom in (Ctrl+wheel)"><Plus size={13} /></button>
+          <button className="plain" onClick={fit} title="Fit the table to the view"><Maximize2 size={12} /></button>
+        </span>
         <label className="home-search">
           <Search size={13} />
           <input placeholder="filter lines…" value={q} onChange={(e) => setQ(e.target.value)} />
         </label>
       </div>
-      <div className="table-scroll">
-        <table className={'sirius-table' + (cross ? ' cross' : '')}>
+      <div
+        className="table-scroll"
+        ref={scroller}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={endPan}
+        onPointerCancel={endPan}
+        title={`Drag to pan · Ctrl+wheel to zoom${cross && editable && t.editableCells > 0 ? ' · click a cell to toggle it' : ''}`}
+      >
+        <table ref={tableEl} className={'sirius-table' + (cross ? ' cross' : '')} style={{ zoom }}>
           <thead>
             <tr>
               <th className="corner" style={{ minWidth: Math.max(200, Math.min(t.headerWidth || 260, 420)) }} title={h?.doc ?? h?.title}>
@@ -186,6 +292,9 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
     </div>
   )
 }
+
+const ZMIN = 0.4
+const ZMAX = 3
 
 /** "SystemComponent" → "System Component" */
 const words = (eClass: string) => eClass.replace(/([a-z])([A-Z])/g, '$1 $2')
