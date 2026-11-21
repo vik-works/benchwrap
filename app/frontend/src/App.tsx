@@ -272,7 +272,7 @@ export default function App() {
         setSelectedId(null)
         setExternal([])
         setResources(null)
-        setStatus((s) => (s ? { ...s, model: e.model, aird: e.model } : s)) // remounts the tree before the reset
+        setStatus((s) => (s ? { ...s, model: e.model } : s)) // remounts the tree before the reset
         api.status().then(setStatus).catch(() => {})
         api.diagrams().then(setDiagrams).catch(() => {})
         setResourcesVersion((v) => v + 1)
@@ -596,7 +596,7 @@ export default function App() {
           ))}
           {user && <Avatar name={user} title={`you: ${user} (click to rename)`} onClick={() => setUserState(null)} />}
         </div>
-        <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.model ?? status?.aird}>
+        <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.model}>
           ● {status ? `${status.tool ?? 'puppet'}${status.ok ? '' : ' down'}` : '…'}
         </div>
       </header>
@@ -726,7 +726,7 @@ export default function App() {
         ) : !tool.has('home') ? (
           <div className="start">
             <h3>{tool.loaded ? `${tool.name} model` : 'BenchWrap'}</h3>
-            <div className="muted small">{status?.model ?? status?.aird}</div>
+            <div className="muted small">{status?.model}</div>
             <DiagramList diagrams={diagrams} openUid={diagram} onOpen={setDiagram} marks={marks} />
           </div>
         ) : (
@@ -859,7 +859,7 @@ export default function App() {
         )}
         {lastCommit && <span className="last-commit" title="git history (Historian)"><GitCommitHorizontal size={13} /> {lastCommit}</span>}
         <span style={{ flex: 1 }}>{log}</span>
-        <span className="dim">{status?.model ?? status?.aird}</span>
+        <span className="dim">{status?.model}</span>
       </footer>
     </div>
     </ToolContext.Provider>

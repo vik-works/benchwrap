@@ -14,7 +14,7 @@ Later, apply ELK layouts (from capellambse-context-diagrams) back into the Siriu
 ```
 puppet-core/       OSGi bundle benchwrap.puppet.core: the tool-independent puppet (HTTP server, UI-thread queue, JSON,
                    change feed, per-user undo, search, properties, icon cache) and its Tool SPI
-puppet/            OSGi bundle modelspaces.capella.puppet (IApplication, the Capella routes, Sirius/Capella parts)
+puppet/            OSGi bundle benchwrap.capella.puppet (IApplication, the Capella routes, Sirius/Capella parts)
 puppet-papyrus/    OSGi bundle benchwrap.papyrus.puppet (the same for Papyrus/SysML on GMF)
 docker/            Dockerfiles (tool + Xvfb + both bundles) and entrypoints
 scripts/build.sh   compile core + Capella bundle with Capella's bundled JDK against its plugins (no Tycho)
@@ -430,7 +430,7 @@ Goal and plan: one live puppet session per model, edits serialised through one q
   would otherwise make the first save rewrite every line. Plus an initial "Import" commit. The backend runs git on the
   host path (`PUPPET_MODEL_DIR`, the directory mounted into the container). In production this belongs next to the
   puppet.
-- **Historian** (`app/backend/capella_app/historian.py`): fed by the change feed.
+- **Historian** (`app/backend/benchwrap/historian.py`): fed by the change feed.
   - **Grouping:** consecutive operations by the same person form a group, closed after `HISTORY_QUIET_S` (1.5 s)
     of quiet or when someone else's operation arrives.
   - **Commit:** for each group it asks the puppet to `/save` (only dirty resources are written), appends every

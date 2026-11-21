@@ -1,7 +1,7 @@
 Manifest-Version: 1.0
 Bundle-ManifestVersion: 2
 Bundle-Name: Capella RPC Puppet
-Bundle-SymbolicName: modelspaces.capella.puppet;singleton:=true
+Bundle-SymbolicName: benchwrap.capella.puppet;singleton:=true
 Bundle-Version: 0.1.0
 Bundle-RequiredExecutionEnvironment: JavaSE-17
 Bundle-ActivationPolicy: lazy

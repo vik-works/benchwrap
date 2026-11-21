@@ -14,7 +14,7 @@ PORT=${1:-8710}
 pids=$(ss -ltnpH "sport = :$PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u || true)
 for p in $pids; do
   parent=$(ps -o ppid= -p "$p" | tr -d ' ' || true)
-  if [ -n "$parent" ] && ps -o args= -p "$parent" | grep -q '^uv run uvicorn capella_app'; then
+  if [ -n "$parent" ] && ps -o args= -p "$parent" | grep -Eq '^uv run uvicorn (benchwrap|capella_app)'; then
     pids="$pids $parent"
   fi
 done
@@ -36,6 +36,6 @@ if [ -f "$ENV_FILE" ]; then
   done < "$ENV_FILE"
 fi
 LOG=${BACKEND_LOG:-/tmp/claude-1000/backend-$PORT.log}
-nohup uv run uvicorn capella_app.main:app --port "$PORT" > "$LOG" 2>&1 &
+nohup uv run uvicorn benchwrap.main:app --port "$PORT" > "$LOG" 2>&1 &
 for _ in $(seq 40); do curl -sf "localhost:$PORT/api/status" >/dev/null && break; sleep 0.5; done
 curl -sf "localhost:$PORT/api/status" >/dev/null && echo "backend on :$PORT (log $LOG)" || { echo "backend on :$PORT did not come up; see $LOG"; exit 1; }

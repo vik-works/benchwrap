@@ -158,7 +158,7 @@ export type Capabilities = {
   diagramListRoutes?: string[]
 }
 
-export type Status = { ok: boolean; puppet: string; tool?: string; model?: string; aird?: string; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing' }
+export type Status = { ok: boolean; puppet: string; tool?: string; model?: string; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing' }
 
 export type SvgMap = { width: number; height: number; origin: [number, number]; elements: MapElement[] }
 

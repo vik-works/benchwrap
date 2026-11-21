@@ -3,15 +3,16 @@
 
 # Puppet HTTP API: the contract a second puppet must meet
 
-Status: this describes the Capella puppet as it is (`puppet/src/modelspaces/capella/puppet/`). It is the contract
-the Papyrus/SysML (GMF, no Sirius) puppet has to meet. Since then the tool-independent parts moved into the core
-bundle (`puppet-core/src/benchwrap/puppet/core/`: `Server` = the HTTP skeleton and error format, `Ui`, `Json`,
-`ChangeFeed` = journal and undo bookkeeping, `Undo` = `/undoMine`, `Search`, `Properties`, `IconCache`, `Ids`), and
-each tool implements the `Tool` SPI (in its `PuppetServer.java`: routes, `/capabilities`, the read-only route list,
-model handle). File and line references below are to the code before that move.
+Status: this describes the Capella puppet as it is (`puppet/src/benchwrap/capella/puppet/`, formerly package
+`modelspaces.capella.puppet`). It is the contract the Papyrus/SysML (GMF, no Sirius) puppet has to meet. Since then the
+tool-independent parts moved into the core bundle (`puppet-core/src/benchwrap/puppet/core/`: `Server` = the HTTP
+skeleton and error format, `Ui`, `Json`, `ChangeFeed` = journal and undo bookkeeping, `Undo` = `/undoMine`, `Search`,
+`Properties`, `IconCache`, `Ids`), and each tool implements the `Tool` SPI (in its `PuppetServer.java`: routes,
+`/capabilities`, the read-only route list, model handle). File and line references below are to the code before that
+move.
 
-Path references are relative to `puppet/src/modelspaces/capella/puppet/` for `*.java`, to `app/backend/capella_app/`
-for `*.py` (unless the path says `scripts/`), and to `app/frontend/src/` for `*.ts(x)`.
+Path references are relative to `puppet/src/benchwrap/capella/puppet/` for `*.java`, to `app/backend/benchwrap/`
+(formerly `capella_app/`) for `*.py` (unless the path says `scripts/`), and to `app/frontend/src/` for `*.ts(x)`.
 
 ## 1. Routes
 
@@ -153,6 +154,9 @@ matching `/scenario|sequence/i` as a sequence diagram (App.tsx:390,568).
   `.aird` for Capella, `.di` for Papyrus). Rename the `/models` item field `aird` to `model` too, and the
   change-feed field `aird` likewise. Accept `aird` as an alias during the transition. Rename the env var
   `PUPPET_AIRD` to `PUPPET_MODEL`.
+- Done: both puppets take **`model`**, with `aird` and `di` as aliases (old clients keep working); the backend sends
+  `model` (only `aird` to a Capella puppet too old for `/capabilities`) and reads `PUPPET_MODEL`, `PUPPET_AIRD` still
+  honoured. The `/models` and change-feed fields are unchanged (Capella: `aird`; Papyrus: `model`, `aird`, `di`).
 
 ### 2.3 Attribution headers
 - Browser → backend: `X-Client-Id` (a per-tab random id, api.ts:121-132) and `X-User` (the display name,

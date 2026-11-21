@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Build the puppet bundles (benchwrap.puppet.core + the Capella bundle) against an unpacked Capella, no Tycho/Maven.
-# Output: build/benchwrap.puppet.core_0.1.0.jar, build/modelspaces.capella.puppet_0.1.0.jar
+# Output: build/benchwrap.puppet.core_0.1.0.jar, build/benchwrap.capella.puppet_0.1.0.jar
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CAPELLA="${CAPELLA_HOME:-$ROOT/vendor/capella}"
@@ -25,6 +25,6 @@ printf -- '-cp\n%s\n' "$OUT/core-classes:$CP" > "$OUT/javac.args"
   $(find "$ROOT/puppet/src" -name '*.java')
 
 cp "$ROOT/puppet/plugin.xml" "$OUT/classes/"
-JAR="$OUT/modelspaces.capella.puppet_0.1.0.jar"
+JAR="$OUT/benchwrap.capella.puppet_0.1.0.jar"
 "$JDK/jar" --create --file "$JAR" --manifest "$ROOT/puppet/META-INF/MANIFEST.MF" -C "$OUT/classes" .
 echo "built $JAR"

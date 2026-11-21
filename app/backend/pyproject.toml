@@ -3,9 +3,9 @@
 # SPDX-License-Identifier: Apache-2.0
 
 [project]
-name = "capella-app"
+name = "benchwrap"
 version = "0.1.0"
-description = "Interaction surface for the headless Capella puppet: model tree, properties, diagrams, ELK layout"
+description = "benchwrap backend: interaction surface for a headless modelling-tool puppet: model tree, properties, diagrams, ELK layout"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115",

@@ -12,7 +12,7 @@ for _ in $(seq 50); do [ -e /tmp/.X11-unix/X99 ] && break; sleep 0.1; done
 [ -e /tmp/.X11-unix/X99 ] || { echo "Xvfb did not start:"; cat /tmp/xvfb.log; exit 1; }
 
 exec /opt/capella/capella \
-  -application modelspaces.capella.puppet.app \
+  -application benchwrap.capella.puppet.app \
   -data /workspace \
   -nosplash -consoleLog \
   "$@"

@@ -175,7 +175,7 @@ def main() -> int:
     rev = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     components = (npm(ROOT / "app/frontend/package-lock.json", "frontend")
                   + npm(ROOT / "app/router/package-lock.json", "router")
-                  + python(ROOT / "app/backend/uv.lock", "capella-app")
+                  + python(ROOT / "app/backend/uv.lock", "benchwrap")
                   + eclipse(ROOT / "puppet-core/META-INF/MANIFEST.MF", ROOT / "puppet/META-INF/MANIFEST.MF")
                   + image_contents())
     bom = {
