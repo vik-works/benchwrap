@@ -196,6 +196,12 @@ final class PuppetServer {
       case "/object":
         result = Ui.call(() -> ModelTree.object(req(q, "aird"), req(q, "id"), q.get("filters")));
         break;
+      case "/menu":
+        result = Ui.call(() -> MenuOps.explorerMenu(req(q, "aird"), req(q, "id")));
+        break;
+      case "/diagramMenu":
+        result = Ui.call(() -> MenuOps.diagramMenu(req(q, "aird"), req(q, "uid"), q.get("element")));
+        break;
       case "/scenario":
         result = Ui.call(() -> ScenarioOps.outline(req(q, "aird"), req(q, "uid")));
         break;
