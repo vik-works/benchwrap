@@ -6,14 +6,14 @@ vendor/
 build/
 out/
 .venv/
-app/frontend/node_modules/
-app/frontend/dist/
-app/backend/.venv/
-app/router/node_modules/
+core/app/frontend/node_modules/
+core/app/frontend/dist/
+core/app/backend/.venv/
+core/app/router/node_modules/
 __pycache__/
 *.pyc
 *.log
-# third-party sample model (ships with Capella): not part of this work; scripts/fresh.sh expects a copy here
+# third-party sample model (ships with Capella): not part of this work; tools/capella/scripts/fresh.sh expects a copy here
 models/
 dist/
-app/backend/benchwrap.env
+core/app/backend/benchwrap.env

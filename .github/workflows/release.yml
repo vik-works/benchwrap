@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # A release: a tag v<version> (or a manual run) checks licensing, builds the puppet image (Capella and its add-ons,
-# downloaded and checked against the checksums in docker/capella/<version>/sources.txt), publishes it to GHCR with its
+# downloaded and checked against the checksums in tools/capella/docker/<version>/sources.txt), publishes it to GHCR with its
 # bill of materials attached, and creates the GitHub release with the SBOMs and the image's contents list.
 name: Release
 
@@ -46,7 +46,7 @@ jobs:
       - name: REUSE
         run: uvx reuse lint
       - name: No third-party content in the repository
-        run: git ls-files -z | xargs -0 python3 scripts/check_third_party.py
+        run: git ls-files -z | xargs -0 python3 core/scripts/check_third_party.py
 
       # --- puppet image ----------------------------------------------------
       - uses: docker/setup-buildx-action@v3
@@ -62,7 +62,7 @@ jobs:
           ENGINE: docker
           VERSION: ${{ steps.v.outputs.version }}
           TAG: ${{ env.IMAGE }}:${{ steps.v.outputs.tag }}
-        run: scripts/image.sh --build-arg "CAPELLA_VERSION=${CAPELLA_VERSION}"
+        run: tools/capella/scripts/image.sh --build-arg "CAPELLA_VERSION=${CAPELLA_VERSION}"
       - name: The image says what it contains
         run: |
           docker run --rm --entrypoint sh "$IMAGE:${{ steps.v.outputs.tag }}" -c '
@@ -82,7 +82,7 @@ jobs:
 
       # --- bills of materials ----------------------------------------------
       - name: SBOM (repository files and what benchwrap needs)
-        run: python3 scripts/sbom.py "${{ steps.v.outputs.version }}"
+        run: python3 core/scripts/sbom.py "${{ steps.v.outputs.version }}"
       - name: SBOM (everything in the image, OS packages included)
         uses: anchore/sbom-action@v0
         with:

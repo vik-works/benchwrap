@@ -11,38 +11,44 @@ Later, apply ELK layouts (from capellambse-context-diagrams) back into the Siriu
 
 ## Layout
 
+The repository is a shared core plus one part per modelling tool, so it can be split into `benchwrap` (core) and
+`benchwrap-<tool>` repositories (`git filter-repo --path core/ --path tools/<tool>/` plus the root files).
+
 ```
-puppet-core/       OSGi bundle benchwrap.puppet.core: the tool-independent puppet (HTTP server, UI-thread queue, JSON,
-                   change feed, per-user undo, search, properties, icon cache) and its Tool SPI
-puppet/            OSGi bundle benchwrap.capella.puppet (IApplication, the Capella routes, Sirius/Capella parts)
-puppet-papyrus/    OSGi bundle benchwrap.papyrus.puppet (the same for Papyrus/SysML on GMF)
-docker/            Dockerfiles (tool + Xvfb + both bundles) and entrypoints
-scripts/build.sh   compile core + Capella bundle with Capella's bundled JDK against its plugins (no Tycho)
-scripts/build-core.sh   compile the core bundle against a tool's plugins (called by build.sh, build-papyrus.sh)
-scripts/smoke.py   import/open a model, render one diagram per kind, timings
-scripts/multi.py   per-model memory cost in one JVM + render soak
-scripts/elk_layout.py   notation dump -> ELK graph (1:1 with Sirius) -> contextdiagrams' elkjs -> /layout body
-app/backend/       FastAPI (uv): proxies the puppet for browsing, runs ELK (warm elkjs) for the layout button
-app/frontend/      React + Vite UI: lazy model tree, diagram list, SVG with hit-test overlay, properties
-scripts/roundtrip.sh    spike-3 exit test: ELK -> save -> new JVM opens the real editor -> save -> diff
-vendor/            Capella 7.0.1 linux x86_64 (downloaded, not versioned), src-ref/ = unpacked Capella sources
-models/            IFE sample model (from Capella's samples/)
+core/puppet/                 OSGi bundle benchwrap.puppet.core: the tool-independent puppet (HTTP server, UI-thread
+                             queue, JSON, change feed, per-user undo, search, properties, icon cache) and its Tool SPI
+core/app/backend/            FastAPI (uv): proxies the puppet, runs ELK (warm elkjs); loads tools/*/adapter/*.py
+core/app/frontend/           React + Vite UI: lazy model tree, diagram list, SVG with hit-test overlay, properties
+core/app/router/             elkjs edge router helper (node)
+core/docs/puppet-api.md      the puppet HTTP contract
+core/scripts/                build-core.sh (core bundle against a tool's plugins), elk_layout.py (notation dump ->
+                             ELK graph -> /layout body), check_layout.py, sbom.py, check_third_party.py
+tools/capella/puppet/        OSGi bundle benchwrap.capella.puppet (IApplication, Capella routes, Sirius/Capella parts)
+tools/capella/adapter/       backend adapter for the Capella puppet
+tools/capella/docker/        Dockerfile (Capella + Xvfb + core and Capella bundles), entrypoint, installer, sources
+tools/capella/scripts/       build.sh, image.sh, smoke.py, fresh.sh, restart-puppet.sh, roundtrip.sh, agent_eval.py, ...
+tools/papyrus/puppet/        OSGi bundle benchwrap.papyrus.puppet (Papyrus/SysML on GMF)
+tools/papyrus/adapter/       backend adapter for the Papyrus puppet
+tools/papyrus/docker/        Dockerfile (Papyrus + SysML 1.6 + Xvfb + core and Papyrus bundles), entrypoint, installer
+tools/papyrus/scripts/       build-papyrus.sh, image-papyrus.sh, smoke_papyrus.py
+vendor/                      Capella 7.0.1 / Papyrus 7.1.0 linux x86_64 (downloaded, not versioned)
+models/                      sample models (IFE from Capella's samples/; not versioned)
 ```
 
 ## Build and run
 
 ```sh
-scripts/image.sh                                                  # -> capella-puppet:latest (TAG=…, --build-arg XMX=… XMS=… DROPINS=…)
+tools/capella/scripts/image.sh                                    # -> capella-puppet:latest (TAG=…, --build-arg XMX=… XMS=… DROPINS=…)
 docker run --rm -p 8642:8642 -e PUPPET_MODE=nowindow -v $PWD/models:/models capella-puppet
-scripts/smoke.py http://localhost:8642 "/models/In-Flight Entertainment System" out/svg
+tools/capella/scripts/smoke.py http://localhost:8642 "/models/In-Flight Entertainment System" out/svg
 ```
 
 The image build downloads Capella 7.0.1 and its common add-ons (PVMT, DiagramStyler, Filtering, Requirements,
 SubsystemTransition) from where their authors publish them, checks each against the checksum pinned in
-`docker/capella/7.0.1/sources.txt`, and compiles the puppet against that Capella. `DROPINS=none` or a comma-separated
+`tools/capella/docker/7.0.1/sources.txt`, and compiles the puppet against that Capella. `DROPINS=none` or a comma-separated
 selection narrows the add-ons. Files already in `vendor/downloads/` are used instead of downloading.
 
-For compiling outside the image (`scripts/build.sh`), unpack the same archive into `vendor/`:
+For compiling outside the image (`tools/capella/scripts/build.sh`), unpack the same archive into `vendor/`:
 `https://download.eclipse.org/capella/core/products/releases/7.0.1/capella-7.0.1.202503211540-linux-gtk-x86_64.tar.gz`.
 
 ## API (spike-grade: query params in, JSON/SVG out)
@@ -120,7 +126,7 @@ Gotchas found:
 
 ## Spike 2b: mutations through real Capella tools (2026-11-20, workbench mode)
 
-`scripts/mutate.py` drives the IFE PAB through tool calls on the editing domain, exactly as the editor does
+`tools/capella/scripts/mutate.py` drives the IFE PAB through tool calls on the editing domain, exactly as the editor does
 (`IDiagramCommandFactory`, Capella's command stack, Capella's own Java actions):
 
 | step | result |
@@ -159,7 +165,7 @@ Persisted notation (input for spike 3):
   and label metrics differ.
 - **Line endings:** the puppet saves LF; the sample ships CRLF. Normalise in git or set a save option.
 
-Memory under mutation (`scripts/soak_mutate.py`, a cycle is create + link + 2 renders + 3 Capella deletes;
+Memory under mutation (`tools/capella/scripts/soak_mutate.py`, a cycle is create + link + 2 renders + 3 Capella deletes;
 elements stay at 129):
 
 | finding | status |
@@ -178,14 +184,14 @@ Cycle latency (6 calls incl. 2 renders): p50 236 ms, p95 397 ms. Without renders
 **Result: works, and the exit test passes.** The ELK layout goes into the Sirius/GMF notation. A new JVM then opens
 the diagram in the real `DDiagramEditorImpl`, the same editor desktop Capella uses. The editor makes no change to the
 stored layout, the session stays clean, and saving gives a byte-identical file. This also holds after headless
-mutations (`MUTATE=1 scripts/roundtrip.sh`): a new Node PC created at (0,0) with auto size, a deployed Behaviour PC,
+mutations (`MUTATE=1 tools/capella/scripts/roundtrip.sh`): a new Node PC created at (0,0) with auto size, a deployed Behaviour PC,
 and a link between nested PCs with ports Capella auto-created.
 
-Pipeline (`scripts/roundtrip.sh`):
+Pipeline (`tools/capella/scripts/roundtrip.sh`):
 
 1. `GET /notation` builds offscreen edit parts (the ones the SVG export builds) and reports, per element, the stored
    Bounds and the geometry the figures draw.
-2. `scripts/elk_layout.py` builds the ELK graph from that dump.
+2. `core/scripts/elk_layout.py` builds the ELK graph from that dump.
    - It is 1:1 with the Sirius structure: containers become ELK children, border nodes become ELK ports, and edges
      keep their ends.
    - It runs on contextdiagrams' elkjs runtime and default layered options.
@@ -263,8 +269,8 @@ Not done yet:
 ## UI: "seeing is believing" (2026-11-20)
 
 ```
-scripts/fresh.sh pm-app 8642 workbench   # puppet on a scratch copy of IFE
-app/dev.sh                               # backend :8710 + frontend :5173 -> http://localhost:5173
+tools/capella/scripts/fresh.sh pm-app 8642 workbench   # puppet on a scratch copy of IFE
+core/app/dev.sh                               # backend :8710 + frontend :5173 -> http://localhost:5173
 ```
 
 - **Model tree:** loaded lazily, one `GET /tree?id=` per expanded level, paginated at 200 with "load more". Each item
@@ -311,7 +317,7 @@ app/dev.sh                               # backend :8710 + frontend :5173 -> htt
   "EMF references" section.
 - **Properties sections:** Description, Attributes, Semantic browser, EMF references, and "Diagrams of this element"
   (the diagrams whose target is the element). Each one collapses, and the state is remembered per browser.
-- **Project name:** `scripts/fresh.sh` no longer renames the scratch copy's project to `IFE`. Workspace-relative paths
+- **Project name:** `tools/capella/scripts/fresh.sh` no longer renames the scratch copy's project to `IFE`. Workspace-relative paths
   (Sirius image styles, rich-text images) contain the project name, and the rename showed actors as "Image not found".
   The model is now `/In-Flight Entertainment System/In-Flight Entertainment System.aird`.
 - **ELK layout / Undo:** the button runs notation, then ELK, then `/layout` on the open diagram in about 0.3–0.5 s,
@@ -425,12 +431,12 @@ Goal and plan: one live puppet session per model, edits serialised through one q
 
 ## Multiplayer M4: git as the historian (2026-11-20)
 
-- **Repo:** the model's working copy is a git repo. `scripts/fresh.sh` creates one on the scratch copy, with a
+- **Repo:** the model's working copy is a git repo. `tools/capella/scripts/fresh.sh` creates one on the scratch copy, with a
   `.gitattributes` setting `eol=lf` for `.capella/.aird/.afm`: the sample ships CRLF and the puppet writes LF, which
   would otherwise make the first save rewrite every line. Plus an initial "Import" commit. The backend runs git on the
   host path (`PUPPET_MODEL_DIR`, the directory mounted into the container). In production this belongs next to the
   puppet.
-- **Historian** (`app/backend/benchwrap/historian.py`): fed by the change feed.
+- **Historian** (`core/app/backend/benchwrap/historian.py`): fed by the change feed.
   - **Grouping:** consecutive operations by the same person form a group, closed after `HISTORY_QUIET_S` (1.5 s)
     of quiet or when someone else's operation arrives.
   - **Commit:** for each group it asks the puppet to `/save` (only dirty resources are written), appends every
@@ -485,7 +491,7 @@ session never waits for the remote. The History tab shows `⎇ main → origin �
 incoming.
 
 **Importing outside work** (`ImportOps`, `/api/branches`, `/api/import/preview`, `/api/import/merge`):
-- **Source:** work done on a branch outside the live session (desktop Capella, scripts). `scripts/desktop_branch.py`
+- **Source:** work done on a branch outside the live session (desktop Capella, scripts). `tools/capella/scripts/desktop_branch.py`
   simulates it with capellambse as "Eve Desktop": rename, rich-text description, new component, and a rename that
   collides with a live edit. capellambse's save gives an 11-line diff.
 - **Preview:** the backend fetches and writes the incoming and merge-base `.capella` outside the repo. The puppet
@@ -507,7 +513,7 @@ incoming.
   model). Fragments and libraries are untested. A conflict is either taken or left; there is no "take theirs into
   live" UI yet.
 
-Backend restarts: `app/backend/restart.sh` (two historians would commit twice; it kills by an anchored command line,
+Backend restarts: `core/app/backend/restart.sh` (two historians would commit twice; it kills by an anchored command line,
 so it never matches the calling shell).
 
 ## Palette and diagram editing (2026-11-20)
@@ -579,7 +585,7 @@ The division of labour: **people decide meaning and placement, the machine draws
   `.aird`). Hence the "pinned" chip on the selection and "Unpin all (N)" next to Fit.
 - **Edges are computed** with libavoid (the router ELK uses for "keep the boxes, route the edges"), via
   [libavoid-js](https://github.com/Aksem/libavoid-js) 0.4.5 (LGPL-2.1, used unmodified as a separate npm module) in
-  a long-lived node process (`app/router/route.mjs`, line protocol like elkjs):
+  a long-lived node process (`core/app/router/route.mjs`, line protocol like elkjs):
   - **Ports**: attach on the side facing away from their component, or inward when the other end is inside the same
     component (Capella's internal physical path links).
   - **Nesting**: boxes containing an edge's end are not obstacles for that edge.
@@ -649,7 +655,7 @@ Limits:
     - executions and states (two heights);
     - combined fragments and interaction uses (a rectangle over lifelines);
     - re-ordering via Sirius' `ReorderTool`, rather than free moves.
-- **Test stack**: `scripts/restart-puppet.sh <name> <port> <mode>` restarts a puppet on its existing model (keeps
+- **Test stack**: `tools/capella/scripts/restart-puppet.sh <name> <port> <mode>` restarts a puppet on its existing model (keeps
   the model and history). A second stack for tests: puppet `pm-test` (8643), backend on 8711 (`PUPPET_URL`,
   `PUPPET_MODEL_DIR`), and Vite on 5199 (`VITE_PORT`, `BACKEND_URL`). The live instance is never reset by tests.
 
@@ -737,14 +743,14 @@ configuration files come from the Vite project template and stay under MIT with 
 lists them, and they never get our header.
 
 The repository contains no third-party software and no models: Eclipse Capella (`vendor/`) and the sample model
-(`models/`) are installed locally and ignored by git. The pre-commit guard (`scripts/check_third_party.py`) refuses
+(`models/`) are installed locally and ignored by git. The pre-commit guard (`core/scripts/check_third_party.py`) refuses
 those directories, jars and archives, Capella/Sirius model files, and a new file that carries our SPDX header next to
 someone else's copyright or licence notice (reused files are listed in `REUSE.toml` instead).
 
     prek install          # once per clone (or: pre-commit install)
     prek run -a           # all hooks over all files, e.g. before a release
 
-A release is source only, so it redistributes nothing. `scripts/sbom.py <version>` writes its bill of materials to
+A release is source only, so it redistributes nothing. `core/scripts/sbom.py <version>` writes its bill of materials to
 `dist/sbom/<version>/`: an SPDX document with every file's copyright and licence (`reuse spdx`), and a CycloneDX
 document with what benchwrap needs at run time (npm and PyPI packages from their registries, Eclipse bundles from
 the user's Capella installation), each marked as not distributed. Built artefacts would change that: a bundled web UI

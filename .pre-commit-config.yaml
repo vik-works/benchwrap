@@ -12,11 +12,11 @@ exclude: |
   (?x)^(
     LICENSE|
     LICENSES/.*|
-    app/frontend/\.gitignore|
-    app/frontend/eslint\.config\.js|
-    app/frontend/tsconfig(\.app|\.node)?\.json|
-    app/frontend/src/main\.tsx|
-    app/frontend/src/vite-env\.d\.ts
+    core/app/frontend/\.gitignore|
+    core/app/frontend/eslint\.config\.js|
+    core/app/frontend/tsconfig(\.app|\.node)?\.json|
+    core/app/frontend/src/main\.tsx|
+    core/app/frontend/src/vite-env\.d\.ts
   )$
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
@@ -44,11 +44,11 @@ repos:
       - id: third-party
         name: third-party content stays out (or marked as theirs)
         language: system
-        entry: python3 scripts/check_third_party.py
+        entry: python3 core/scripts/check_third_party.py
       # The web app's type check. Uses the checkout's own node_modules (never installs anything).
       - id: frontend-typecheck
         name: frontend typecheck (tsc)
         language: system
-        entry: bash -c 'cd app/frontend && if [ ! -d node_modules ]; then echo "app/frontend/node_modules missing, skipping"; exit 0; fi; npx --no-install tsc --noEmit -p tsconfig.app.json'
-        files: ^app/frontend/
+        entry: bash -c 'cd core/app/frontend && if [ ! -d node_modules ]; then echo "core/app/frontend/node_modules missing, skipping"; exit 0; fi; npx --no-install tsc --noEmit -p tsconfig.app.json'
+        files: ^core/app/frontend/
         pass_filenames: false
