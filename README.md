@@ -693,3 +693,14 @@ of a layer goes to "Other diagrams". Activities are keyed by adapter class (Cape
   for the name) — as the desktop does.
 - Transitions, generators and matrices (tables) are listed greyed as "desktop" so the method stays complete.
 - Above the layers: recently opened diagrams (per browser) and who is working on which diagram now.
+
+### Diagram filters and optional layers (2026-11-21)
+
+The diagram toolbar's filter button lists the diagram description's Sirius filters ("Hide Functional Exchanges",
+"Hide Functions", "Show Exchange Items on …", 34 on a SAB) and optional layers, with their state (`GET /filters`,
+`FilterOps`). A toggle (`POST /filter`) is the editor's own `FilterUpdateTask` / `ChangeLayerActivationCommand` in one
+undoable command; filtered elements are hidden, not deleted. The editor recomputes visibility through listeners it
+installs itself (FilterListener → composite filter applications, VisibilityUpdater → `DDiagramElement.visible`,
+NotationVisibilityUpdater → GMF views); headless nobody installs them, so `FilterOps.updateVisibility` runs the same
+steps inside the command (Sirius `CompositeFilterApplicationBuilder`, `DisplayService.computeVisibility`). Hidden
+elements drop out of the map, the render, ELK and routing.

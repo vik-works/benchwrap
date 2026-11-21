@@ -5,6 +5,7 @@ import { DiagramView, type PeerCursor, type PeerMark, type ToolMode } from './Di
 import { Icon } from './Icon'
 import { Palette } from './Palette'
 import { ScenarioOutline } from './ScenarioOutline'
+import { DiagramFilters } from './DiagramFilters'
 
 type Props = {
   uid: string
@@ -181,7 +182,12 @@ export function DiagramEditor(props: Props) {
         {...props}
         tool={tool}
         busy={busy}
-        actions={props.actions}
+        actions={
+          <>
+            {props.actions}
+            <DiagramFilters uid={uid} version={props.version} disabled={!editable} onChanged={onChanged} />
+          </>
+        }
         padRight={stepsShown ? 400 : paletteShown ? 250 : 0}
         onCancelTool={disarm}
         onToolClick={onToolClick}

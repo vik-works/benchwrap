@@ -248,7 +248,7 @@ select.enum { font: inherit; font-size: 12px; padding: 1px 2px; border: 1px soli
 .inline-rename { position: absolute; z-index: 5; font: inherit; font-size: 13px; padding: 3px 6px; border: 2px solid var(--sel); border-radius: 4px; box-shadow: 0 4px 14px rgba(0,0,0,.15); }
 .palette-toggle { position: absolute; top: 10px; right: 12px; z-index: 4; }
 .palette-toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.palette { position: absolute; top: 42px; right: 12px; bottom: 50px; width: 230px; z-index: 4; overflow-y: auto; background: rgba(255,255,255,.97);
+.palette { position: absolute; top: 42px; right: 12px; max-height: calc(100% - 92px); box-sizing: border-box; width: 230px; z-index: 4; overflow-y: auto; background: rgba(255,255,255,.97);
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.10); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .palette-search { width: 100%; box-sizing: border-box; margin-bottom: 4px; padding: 4px 7px; border: 1px solid var(--line); border-radius: 5px; font: inherit; font-size: 12px; }
 .palette-head { all: unset; cursor: pointer; display: block; width: 100%; box-sizing: border-box; font-weight: 600; font-size: 12px; padding: 5px 4px 3px; color: #334; }
@@ -312,7 +312,7 @@ svg.lucide { flex: none; }
 .panel-toggles { position: absolute; top: 10px; right: 12px; z-index: 4; display: flex; gap: 4px; }
 .panel-toggles button { display: inline-flex; align-items: center; gap: 5px; }
 .panel-toggles button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
-.steps { position: absolute; top: 42px; right: 12px; bottom: 50px; width: 380px; z-index: 4; overflow-y: auto; background: rgba(255,255,255,.98);
+.steps { position: absolute; top: 42px; right: 12px; max-height: calc(100% - 92px); box-sizing: border-box; width: 380px; z-index: 4; overflow-y: auto; background: rgba(255,255,255,.98);
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.10); font-size: 12.5px; display: flex; flex-direction: column; }
 .steps-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 6px; padding: 6px 8px; background: #fff; border-bottom: 1px solid var(--line); color: #445; }
 .steps-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
@@ -400,3 +400,11 @@ svg.lucide { flex: none; }
 .picker-list button:hover { background: #eef3fc; }
 .home-page.fallback { margin-top: 16px; border-top: 1px solid var(--line); border-radius: 8px; }
 @media (max-width: 1700px) { .home-layers > button { padding: 7px 9px 8px; font-size: 12.5px; } .home-layers > button:not(.on) span:not(.count) { display: none; } }
+.dfilter-pop { position: fixed; z-index: 50; min-width: 240px; max-width: 420px; max-height: 70vh; overflow-y: auto; background: #fff; border: 1px solid var(--line);
+  border-radius: 8px; box-shadow: 0 8px 28px rgba(0,0,0,.14); padding: 6px; font-size: 12.5px; }
+.dfilter-head { display: flex; align-items: center; gap: 5px; font-weight: 600; color: #334; padding: 4px 6px 3px; }
+.dfilter-head .muted { font-weight: 400; margin-left: auto; }
+.dfilter-pop label { display: flex; align-items: center; gap: 7px; padding: 3px 6px; border-radius: 4px; cursor: pointer; }
+.dfilter-pop label:hover { background: #f3f6fc; }
+.dfilter-pop label.busy { opacity: .6; }
+.dfilter-pop label { overflow-wrap: anywhere; line-height: 1.3; }

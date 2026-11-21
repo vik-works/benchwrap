@@ -36,7 +36,7 @@ import org.eclipse.sirius.viewpoint.DRepresentationDescriptor;
 final class ChangeFeed {
 
   private static final int MAX = 2000;
-  private static final Set<String> READ_ONLY = Set.of("/palette", "/scenario", "/home", "/toolTargets", "/dropTargets", "/reconnectTargets", "/diagramKinds", "/svg", "/svgmap", "/notation", "/elements", "/tree", "/object",
+  private static final Set<String> READ_ONLY = Set.of("/palette", "/scenario", "/home", "/filters", "/toolTargets", "/dropTargets", "/reconnectTargets", "/diagramKinds", "/svg", "/svgmap", "/notation", "/elements", "/tree", "/object",
       "/browse", "/tools", "/diagrams", "/icon", "/file", "/stack", "/models", "/stats", "/openEditor",
       "/treeFilters", "/health", "/save", "/changes", "/probe");
 

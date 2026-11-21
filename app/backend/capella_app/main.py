@@ -437,6 +437,19 @@ def diagram_kinds(id: str):
     return puppet("GET", "/diagramKinds", id=id)
 
 
+@app.get("/api/diagram/{uid}/filters")
+def diagram_filters(uid: str):
+    """The diagram's filters and optional layers, with their state (what the editor's tab bar offers)."""
+    return puppet("GET", "/filters", uid=uid)
+
+
+@app.post("/api/diagram/{uid}/filter")
+def diagram_filter(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Turn a filter (or an optional layer: kind=layer) on or off: one undoable step, nothing is deleted."""
+    return puppet("POST", "/filter", uid=uid, name=body["name"], on="true" if body.get("on") else "false",
+                  kind=body.get("kind", "filter"), client_id=x_client_id, user=x_user)
+
+
 @app.get("/api/home")
 def home():
     """Capella's home screen (Activity Explorer) as data, with the existing representations per activity."""

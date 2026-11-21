@@ -174,6 +174,8 @@ export type ChangeEvent =
       diagrams: string[]
     }
 
+export type DiagramFilterState = { filters: { name: string; label: string; active: boolean }[]; layers: { name: string; label: string; active: boolean }[] }
+
 /** Capella's home screen (Activity Explorer): layers, method steps, activities, existing representations. */
 export type HomeRep = { uid: string; name: string; kind: string | null; diagram: boolean; targetId: string | null; target: string | null }
 export type HomeActivity = { id: string; label: string; doc: string | null; kind: 'new' | 'action'; representations?: string[]; existing?: HomeRep[] }
@@ -310,6 +312,9 @@ export const api = {
   noteDelete: (uid: string, view: string) => post<{ ok: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/note/delete`, { view }),
   kinds: (id: string) => fetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
   home: () => fetch('/api/home').then(json<HomeData>),
+  filters: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/filters`).then(json<DiagramFilterState>),
+  setFilter: (uid: string, body: { kind: 'filter' | 'layer'; name: string; on: boolean }) =>
+    post<{ changed: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/filter`, body),
   createFromActivity: (activity: string, id?: string) =>
     post<{ uid: string; name: string; kind: string } | { needsTarget: true; kind: string; what?: string; candidates: { id: string; name: string | null; type: string; path: string }[] }>(
       '/api/diagrams',
