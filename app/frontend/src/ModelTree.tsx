@@ -25,13 +25,15 @@ type Props = {
   marks?: Map<string, string[]>
   onSelect: (item: TreeItem) => void
   onOpenRepresentation: (uid: string) => void
+  /** right-click on an element or representation: Capella's context menu at that screen position */
+  onContextMenu?: (item: TreeItem, x: number, y: number) => void
 }
 
 /**
  * Lazy model tree: one request per expanded level, paginated ("load more"). Reveal walks a root->object id path,
  * loading only the levels (and pages) on that path, so it stays cheap on models with millions of objects.
  */
-export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh, marks, onSelect, onOpenRepresentation }: Props) {
+export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh, marks, onSelect, onOpenRepresentation, onContextMenu }: Props) {
   const [levels, setLevels] = useState<Record<string, Level>>({})
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const levelsRef = useRef(levels)
@@ -140,6 +142,12 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
                 }}
                 onDragEnd={() => (dnd.current = null)}
                 onClick={() => (isRep ? onOpenRepresentation(item.id) : isGroup ? hasKids && toggle(item) : onSelect(item))}
+                onContextMenu={(e) => {
+                  if (!onContextMenu || isGroup) return
+                  e.preventDefault()
+                  if (!isRep) onSelect(item)
+                  onContextMenu(item, e.clientX, e.clientY)
+                }}
                 title={`${item.type ?? ''}  ${item.id}`}
               >
                 <span

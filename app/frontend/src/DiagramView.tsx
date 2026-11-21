@@ -47,6 +47,10 @@ type Props = {
   actions?: React.ReactNode
   /** pin / unpin several views at once (multi-selection) */
   onPinMany?: (uids: string[], pinned: boolean) => void
+  /** right-click: the view under the pointer (selected first) or null for the diagram background; screen position */
+  onContextMenu?: (el: MapElement | null, x: number, y: number) => void
+  /** select these model elements' views (e.g. what Capella Select ▸ … picked); nonce re-applies the same list */
+  selectSemantic?: { ids: string[]; nonce: number } | null
 }
 
 /** A drag in progress that asks Capella where it may end: moving a view, a tree element, or an edge end. */
@@ -507,6 +511,29 @@ export function DiagramView(props: Props) {
     onPick(el)
   }
 
+  const onContextMenu = (e: React.MouseEvent) => {
+    if (!props.onContextMenu || tool) return
+    e.preventDefault()
+    const p = toDiagram(e.clientX, e.clientY)
+    const el = hit(p[0], p[1])
+    if (el && !(multi.size > 1 && multi.has(el.uid))) {
+      setMulti(new Set())
+      setSelUid(el.uid)
+      onPick(el)
+    }
+    props.onContextMenu(el, e.clientX, e.clientY)
+  }
+
+  // views of model elements picked elsewhere (Capella Select ▸ …): a multi-selection here
+  useEffect(() => {
+    const want = props.selectSemantic
+    if (!want || !map) return
+    const ids = new Set(want.ids)
+    const views = map.elements.filter((e) => (e.semanticId && ids.has(e.semanticId)) || (e.targetId && ids.has(e.targetId)))
+    setMulti(new Set(views.map((v) => v.uid)))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.selectSemantic?.nonce, map])
+
   /** moving a view: same container = plain move; another one = a Capella drop, if it accepts it */
   function dropStatus(el: MapElement, d: Drag): 'move' | 'drop' | 'none' | 'pending' {
     const over = d.over ?? ''
@@ -535,6 +562,7 @@ export function DiagramView(props: Props) {
       }}
       onWheel={onWheel}
       onMouseDown={onMouseDown}
+      onContextMenu={onContextMenu}
       onMouseMove={onMouseMove}
       onMouseUp={onMouseUp}
       onDragOver={(e) => {

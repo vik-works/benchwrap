@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Eye, GitCommitHorizontal, History as HistoryIcon, House, ListTree, LogIn, Route, SlidersHorizontal, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
+import { Eye, GitCommitHorizontal, History as HistoryIcon, House, ListTree, LogIn, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
 import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ObjectProps, type TreeFilter } from './api'
 import { FilterMenu } from './FilterMenu'
 import { History } from './History'
@@ -9,6 +9,8 @@ import type { Lock, Peer } from './api'
 import type { PeerCursor } from './DiagramView'
 import { DiagramList } from './DiagramList'
 import { DiagramEditor } from './DiagramEditor'
+import { ContextMenu, describeRun, type MenuRequest } from './ContextMenu'
+import type { CapellaMenuItem, TreeItem } from './api'
 import { TableView } from './TableView'
 import { Home, rememberRecent } from './Home'
 import { ModelTree, type Refresh, type Reveal } from './ModelTree'
@@ -293,6 +295,53 @@ export default function App() {
     [selectAndReveal],
   )
 
+  // ---- Capella's own context menu on the model tree (read from the real Project Explorer in the puppet)
+  const [treeMenu, setTreeMenu] = useState<(MenuRequest & { item: TreeItem }) | null>(null)
+  const [treeDeleting, setTreeDeleting] = useState<TreeItem | null>(null)
+  const createRepresentation = (id: string, kind: string) => {
+    setLog(`creating “${kind}”…`)
+    api
+      .createDiagram(id, kind)
+      .then((r) => {
+        setLog(`created “${r.name}”`)
+        api.diagrams().then(setDiagrams).catch(() => {})
+        setDiagram(r.uid)
+      })
+      .catch((e) => setLog(`creating “${kind}” failed: ${String(e).replace(/^Error: /, '')}`))
+  }
+  const onTreeMenuPick = (path: string[], mi: CapellaMenuItem) => {
+    const m = treeMenu
+    setTreeMenu(null)
+    if (!m) return
+    const it = m.item
+    switch (mi.mode) {
+      case 'delete':
+        setTreeDeleting(it)
+        return
+      case 'select':
+        void selectAndReveal(it.id)
+        return
+      case 'newDiagram':
+        createRepresentation(it.id, path[path.length - 1])
+        return
+    }
+    setLog(`${path[path.length - 1]}…`)
+    api
+      .menuRun(m.target, path)
+      .then(async (r) => {
+        if (mi.mode === 'copy') {
+          if (!r.text) return setLog(`${path.join(' ▸ ')}: Capella copied nothing`)
+          await navigator.clipboard.writeText(r.text).catch(() => {})
+          return setLog(`copied “${r.text.length > 80 ? r.text.slice(0, 80) + '…' : r.text}”`)
+        }
+        if (r.created?.length) void selectAndReveal(r.created[0])
+        else if (path[0].startsWith('Show Related') && r.selection.length) void selectAndReveal(r.selection[0])
+        setLog(describeRun(path, r))
+        if (r.changed) setVersion((v) => v + 1)
+      })
+      .catch((e) => setLog(`${path.join(' ▸ ')} failed: ${String(e).replace(/^Error: /, '')}`))
+  }
+
   const current = diagrams.find((d) => d.uid === diagram)
   // a representation we don't know yet (the list predates it, e.g. made elsewhere, or a table from before tables were
   // listed): re-read the list instead of guessing it is a diagram
@@ -442,6 +491,9 @@ export default function App() {
               setHiddenNotice(null)
             }}
             onOpenRepresentation={setDiagram}
+            onContextMenu={(item, x, y) =>
+              setTreeMenu({ x, y, item, title: `${item.name || '(unnamed)'} · ${item.type ?? item.kind}`, target: { where: 'tree', target: item.id } })
+            }
           />
         </div>
         {tab === 'history' && (
@@ -481,6 +533,8 @@ export default function App() {
               setVersion((v) => v + 1)
             }}
             onSelect={selectAndReveal}
+            onNewDiagram={createRepresentation}
+            name={current?.name}
             version={version}
             selectedId={selectedId}
             onPick={onPick}
@@ -504,6 +558,42 @@ export default function App() {
           />
         )}
       </main>
+      {treeMenu && <ContextMenu x={treeMenu.x} y={treeMenu.y} title={treeMenu.title} target={treeMenu.target} onPick={onTreeMenuPick} onClose={() => setTreeMenu(null)} />}
+      {treeDeleting && (
+        <div className="modal-back" onMouseDown={() => setTreeDeleting(null)}>
+          <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+            <h3>Delete “{treeDeleting.name || treeDeleting.type}”?</h3>
+            <div className="muted small">
+              Deletes the {treeDeleting.type} from the model, with Capella's cleanup of what depends on it (its views on diagrams, exchanges, traces). “Undo” brings it back.
+            </div>
+            <div className="row-buttons">
+              <button className="plain" onClick={() => setTreeDeleting(null)} autoFocus>
+                <X size={14} /> Cancel
+              </button>
+              <button
+                className="danger"
+                onClick={() => {
+                  const it = treeDeleting
+                  setTreeDeleting(null)
+                  setLog('Deleting…')
+                  api
+                    .deleteElement(it.id)
+                    .then((r) => {
+                      setLog(r.executed ? `deleted “${it.name || it.type}” from the model` : 'Capella did not delete it')
+                      if (r.executed) {
+                        if (selectedId === it.id) setSelectedId(null)
+                        setVersion((v) => v + 1)
+                      }
+                    })
+                    .catch((e) => setLog(`delete failed: ${String(e).replace(/^Error: /, '')}`))
+                }}
+              >
+                <Trash2 size={14} /> Delete from model
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <aside className="right">
         <Splitter edge="left" width={rightW} min={260} max={1100} initial={RIGHT_W} onChange={setRightW} />

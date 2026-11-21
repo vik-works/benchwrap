@@ -444,3 +444,22 @@ svg.lucide { flex: none; }
 .sirius-table td.hl { background: #f7f9fd; }
 .sirius-table tr.sel > th.line-head, .sirius-table thead th.sel, .sirius-table td.sel { box-shadow: inset 0 0 0 2px var(--sel); }
 .sirius-table button.caret { all: unset; cursor: pointer; display: inline-flex; width: 16px; vertical-align: middle; color: #8a93a3; }
+
+/* Capella's context menus (read from the real workbench) */
+.cmenu { position: fixed; z-index: 200; min-width: 220px; max-width: 360px; background: #fff; border: 1px solid #d6dbe4; border-radius: 7px; box-shadow: 0 8px 28px rgba(20,30,50,.18); padding: 4px 0; font-size: 12.5px; }
+.cmenu-title { padding: 4px 12px 6px; font-size: 11px; color: #778; border-bottom: 1px solid #eef0f4; margin-bottom: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmenu-note { padding: 6px 12px; font-size: 12px; }
+.cmenu-list { list-style: none; margin: 0; padding: 0; max-height: calc(100vh - 80px); overflow-y: auto; }
+.cmenu-sub .cmenu-list { max-height: calc(100vh - 20px); }
+.cmenu-item { position: relative; display: flex; align-items: center; gap: 4px; padding: 4px 10px 4px 6px; cursor: pointer; white-space: nowrap; color: #223; }
+.cmenu-item:hover, .cmenu-item.open { background: #eef3fc; }
+.cmenu-item.off { color: #a3aab8; cursor: default; }
+.cmenu-item.off:hover { background: #f7f8fa; }
+.cmenu-check { width: 14px; display: inline-flex; color: var(--accent); }
+.cmenu-label { flex: 1; overflow: hidden; text-overflow: ellipsis; }
+.cmenu-lock { color: #b0b6c3; flex: none; }
+.cmenu-more { color: #8a93a3; flex: none; margin-right: -4px; }
+.cmenu-sep { height: 1px; background: #eef0f4; margin: 3px 0; }
+.cmenu-sub { position: absolute; left: 100%; top: -5px; }
+.cmenu-sub.flip { left: auto; right: 100%; }
+.cmenu-list:has(> .cmenu-item.open) { overflow: visible; }

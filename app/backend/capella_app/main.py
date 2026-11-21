@@ -438,6 +438,42 @@ def diagram_kinds(id: str):
     return puppet("GET", "/diagramKinds", id=id)
 
 
+@app.get("/api/menu")
+def context_menu(where: str = "tree", target: str | None = None, diagram: str | None = None,
+                 x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Capella's own context menu for a tree element or a diagram view, read from the real (hidden) workbench."""
+    params = {"where": where}
+    if target:
+        params["target"] = target
+    if diagram:
+        params["uid"] = diagram
+    return puppet("GET", "/menu", client_id=x_client_id, user=x_user, **params)
+
+
+@app.post("/api/menu/run")
+def context_menu_run(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Fire one context-menu item, exactly as a click in Capella does (only items that need no dialog)."""
+    refused = _locked_by_other([body.get("targetId")], x_client_id)
+    if refused:
+        return refused
+    params = {"where": body.get("where", "tree")}
+    if body.get("target"):
+        params["target"] = body["target"]
+    if body.get("diagram"):
+        params["uid"] = body["diagram"]
+    return puppet("POST", "/menuRun", content=json.dumps({"path": body["path"]}).encode(), client_id=x_client_id,
+                  user=x_user, **params)
+
+
+@app.post("/api/element/{id}/delete")
+def delete_model_element(id: str, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Capella's delete of a model element (with its cleanup of related elements); the browser has confirmed."""
+    refused = _locked_by_other([id], x_client_id)
+    if refused:
+        return refused
+    return puppet("POST", "/deleteElement", id=id, client_id=x_client_id, user=x_user)
+
+
 @app.get("/api/table/{uid}")
 def table(uid: str):
     """A Sirius table (Capella matrix or edition table): columns, line tree, cells with styles and editability."""

@@ -405,7 +405,7 @@ final class DiagramOps {
     });
     HeadlessCallBack.reset();
     CommandStack st = s.getTransactionalEditingDomain().getCommandStack();
-    return Json.obj("op", what, "commandLabel", cmd == null ? null : cmd.getLabel(), "undoLabel", st.canUndo() ? st.getUndoCommand().getLabel() : null, "executed", executable && !noop, "noop", noop, "ms", ms, "added", added, "removed", removed,
+    return Json.obj("op", what, "commandLabel", cmd == null ? null : cmd.getLabel(), "undoLabel", st.canUndo() ? undoLabel(st) : null, "executed", executable && !noop, "noop", noop, "ms", ms, "added", added, "removed", removed,
         "semanticDelta", semanticCount(s) - semanticBefore, "dirty", s.getStatus().toString(),
         "interactions", Ui.drainEvents());
   }
@@ -513,18 +513,33 @@ final class DiagramOps {
 
   private static final String SEQUENCE_REFRESH_LABEL = org.eclipse.sirius.diagram.sequence.tool.internal.Messages.RefreshLayoutCommand_commandName;
 
+  /**
+   * The label of what the next undo undoes. Items run through the real diagram editor (context menus) are GMF operations
+   * in the shared history: EMF's getUndoCommand() is null for them although canUndo() is true.
+   */
+  static String undoLabel(CommandStack st) {
+    if (st.getUndoCommand() != null) {
+      return st.getUndoCommand().getLabel();
+    }
+    if (st instanceof IWorkspaceCommandStack) {
+      IWorkspaceCommandStack ws = (IWorkspaceCommandStack) st;
+      IUndoableOperation op = ws.getOperationHistory().getUndoOperation(ws.getDefaultUndoContext());
+      return op == null ? null : op.getLabel();
+    }
+    return null;
+  }
+
   /** Undo one user operation, together with the "puppet: …" housekeeping commands (refresh/sync) stacked on it. */
   static Object undo(String aird) {
     Session s = ModelService.session(aird);
     CommandStack st = s.getTransactionalEditingDomain().getCommandStack();
     List<String> housekeeping = new ArrayList<>();
-    while (st.canUndo() && st.getUndoCommand().getLabel() != null
-        && isHousekeeping(st.getUndoCommand().getLabel())) {
-      housekeeping.add(st.getUndoCommand().getLabel());
+    while (st.canUndo() && isHousekeeping(undoLabel(st))) {
+      housekeeping.add(undoLabel(st));
       st.undo();
     }
     boolean can = st.canUndo();
-    String label = can ? st.getUndoCommand().getLabel() : null;
+    String label = can ? undoLabel(st) : null;
     if (can) {
       st.undo();
       changes++;

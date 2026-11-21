@@ -6,6 +6,8 @@ import { Icon } from './Icon'
 import { Palette } from './Palette'
 import { ScenarioOutline } from './ScenarioOutline'
 import { DiagramFilters } from './DiagramFilters'
+import { ContextMenu, describeRun, type MenuRequest } from './ContextMenu'
+import type { CapellaMenuItem } from './api'
 
 type Props = {
   uid: string
@@ -28,6 +30,10 @@ type Props = {
   sequence?: boolean
   /** extra diagram actions (auto layout, route edges) for the diagram toolbar */
   actions?: React.ReactNode
+  /** context menu ▸ New ▸ <kind>: create that representation on the element (and open it) */
+  onNewDiagram?: (semanticId: string, kind: string) => void
+  /** diagram name, for the context menu's title on the background */
+  name?: string
 }
 
 /** Not a Sirius tool: a GMF note, available on every diagram (like the desktop palette's Note). */
@@ -171,6 +177,60 @@ export function DiagramEditor(props: Props) {
     }
   }
 
+  // ---- Capella's own context menu (read from the real diagram editor in the puppet)
+  const [menu, setMenu] = useState<(MenuRequest & { el: MapElement | null }) | null>(null)
+  const [selectSem, setSelectSem] = useState<{ ids: string[]; nonce: number } | null>(null)
+  const openMenu = (el: MapElement | null, x: number, y: number) => {
+    if (el?.kind === 'note') return // a GMF note: no Capella menu behind it
+    setMenu({
+      x,
+      y,
+      el,
+      title: el ? `${el.name || '(unnamed)'} · ${el.type ?? el.kind}` : `${props.name ?? 'Diagram'} · background`,
+      target: { where: 'diagram', diagram: uid, target: el?.uid ?? null, targetId: el ? el.semanticId ?? el.targetId : null },
+    })
+  }
+  const onMenuPick = (path: string[], item: CapellaMenuItem) => {
+    const m = menu
+    setMenu(null)
+    if (!m) return
+    const el = m.el
+    const sem = el ? el.semanticId ?? el.targetId : null
+    switch (item.mode) {
+      case 'delete':
+        if (el) setDeleting(el)
+        return
+      case 'deleteFromDiagram':
+        if (el)
+          void act('Removing…', async () => {
+            const r = await api.remove(uid, el.uid, sem, false)
+            return r.executed ? `removed “${el.name || el.type}” from the diagram` : 'Capella did not remove it'
+          })
+        return
+      case 'select':
+        if (sem) onSelect(sem)
+        return
+      case 'newDiagram':
+        if (sem && props.onNewDiagram) props.onNewDiagram(sem, path[path.length - 1])
+        return
+    }
+    void act(`${path[path.length - 1]}…`, async () => {
+      const r = await api.menuRun(m.target, path)
+      if (item.mode === 'copy') {
+        if (!r.text) return `${path.join(' ▸ ')}: Capella copied nothing`
+        await navigator.clipboard.writeText(r.text).catch(() => {})
+        return `copied “${r.text.length > 80 ? r.text.slice(0, 80) + '…' : r.text}”`
+      }
+      if (path[0] === 'Capella Select' && r.selection.length) {
+        setSelectSem({ ids: r.selection, nonce: Date.now() })
+        return `${path.join(' ▸ ')}: ${r.selection.length} selected`
+      }
+      if (r.created?.length) onSelect(r.created[0])
+      else if (path[0].startsWith('Show Related') && r.selection.length) onSelect(r.selection[0])
+      return describeRun(path, r)
+    })
+  }
+
   const paletteData: PaletteData | null =
     full && !palette ? null : { diagram: uid, sections: [{ id: '__general', label: 'General', tools: [NOTE_TOOL] }, ...(full && palette ? palette.sections : [])] }
 
@@ -223,6 +283,8 @@ export function DiagramEditor(props: Props) {
             : undefined
         }
         onDelete={editable ? setDeleting : undefined}
+        onContextMenu={editable ? openMenu : undefined}
+        selectSemantic={selectSem}
         onMessage={onChanged}
         onPinMany={
           full
@@ -317,6 +379,7 @@ export function DiagramEditor(props: Props) {
         />
       )}
 
+      {menu && <ContextMenu x={menu.x} y={menu.y} title={menu.title} target={menu.target} onPick={onMenuPick} onClose={() => setMenu(null)} />}
       {deleting?.kind === 'note' && (
         <div className="modal-back" onMouseDown={() => setDeleting(null)}>
           <div className="modal" onMouseDown={(e) => e.stopPropagation()}>

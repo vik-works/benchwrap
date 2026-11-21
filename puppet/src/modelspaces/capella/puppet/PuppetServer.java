@@ -197,10 +197,21 @@ final class PuppetServer {
         result = Ui.call(() -> ModelTree.object(req(q, "aird"), req(q, "id"), q.get("filters")));
         break;
       case "/menu":
-        result = Ui.call(() -> MenuOps.explorerMenu(req(q, "aird"), req(q, "id")));
+        result = Ui.call(() -> MenuOps.list(req(q, "aird"), q.getOrDefault("where", "tree"), q.get("uid"),
+            q.get("target")));
         break;
-      case "/diagramMenu":
-        result = Ui.call(() -> MenuOps.diagramMenu(req(q, "aird"), req(q, "uid"), q.get("element")));
+      case "/menuRun": {
+        String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+        @SuppressWarnings("unchecked")
+        Map<String, Object> in = (Map<String, Object>) Json.parse(body);
+        @SuppressWarnings("unchecked")
+        List<String> itemPath = (List<String>) in.get("path");
+        result = Ui.call(() -> MenuOps.run(req(q, "aird"), q.getOrDefault("where", "tree"), q.get("uid"),
+            q.get("target"), itemPath));
+        break;
+      }
+      case "/deleteElement":
+        result = Ui.call(() -> MenuOps.deleteElement(req(q, "aird"), req(q, "id")));
         break;
       case "/scenario":
         result = Ui.call(() -> ScenarioOps.outline(req(q, "aird"), req(q, "uid")));
