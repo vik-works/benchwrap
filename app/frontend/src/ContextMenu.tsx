@@ -40,11 +40,9 @@ export function ContextMenu({ x, y, title, target, onPick, onClose }: Props) {
     const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
     window.addEventListener('mousedown', down, true)
     window.addEventListener('keydown', key)
-    window.addEventListener('blur', onClose)
     return () => {
       window.removeEventListener('mousedown', down, true)
       window.removeEventListener('keydown', key)
-      window.removeEventListener('blur', onClose)
     }
   }, [onClose])
 
