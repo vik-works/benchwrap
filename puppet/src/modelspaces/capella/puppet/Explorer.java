@@ -121,11 +121,12 @@ final class Explorer {
       if (c instanceof DRepresentationDescriptor) {
         DRepresentationDescriptor d = (DRepresentationDescriptor) c;
         items.add(Json.obj("kind", "representation", "id", d.getUid(), "name", d.getName(), "type",
-            d.getDescription() == null ? null : d.getDescription().getName(), "icon", Icons.key(d)));
+            d.getDescription() == null ? null : d.getDescription().getName(), "icon", Icons.key(d), "resource",
+            resource(d)));
       } else if (c instanceof EObject && EcoreUtil.getID((EObject) c) != null) {
         EObject e = (EObject) c;
         items.add(Json.obj("kind", "object", "id", EcoreUtil.getID(e), "name", DiagramOps.semanticName(e), "type",
-            e.eClass().getName(), "childCount", count, "icon", Icons.key(e)));
+            e.eClass().getName(), "childCount", count, "icon", Icons.key(e), "resource", resource(e)));
       } else {
         items.add(Json.obj("kind", "group", "id", idOf(parentKey, c), "name", text(c), "type",
             c.getClass().getSimpleName().replace("Impl", ""), "childCount", count, "icon", Icons.key(c)));
@@ -133,6 +134,11 @@ final class Explorer {
     }
     return Json.obj("parent", id, "offset", offset, "total", all.size(), "hidden", raw.length - all.size(), "items",
         items);
+  }
+
+  /** The resource an element lives in (main model, fragment, library; aird or airdfragment for descriptors). */
+  static String resource(EObject o) {
+    return o.eResource() == null ? null : o.eResource().getURI().toString();
   }
 
   /**

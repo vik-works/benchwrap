@@ -51,6 +51,7 @@ final class PropertyOps {
     long base = in.get("baseVersion") instanceof Number ? ((Number) in.get("baseVersion")).longValue() : -1;
     boolean force = Boolean.TRUE.equals(in.get("force"));
     EObject o = ModelTree.find(s, id);
+    ResourceOps.checkWritable(s, o, false); // 403 before anything else, so clients learn why
     EStructuralFeature f = o.eClass().getEStructuralFeature(featureName);
     if (f == null) {
       throw new IllegalArgumentException(o.eClass().getName() + " has no feature " + featureName);
@@ -87,7 +88,7 @@ final class PropertyOps {
     if (f instanceof EReference && (((EReference) f).isContainment() || ((EReference) f).isContainer())) {
       return false;
     }
-    return o.eResource() == null || !s.getTransactionalEditingDomain().isReadOnly(o.eResource());
+    return o.eResource() == null || !ResourceOps.readOnly(s, o);
   }
 
   /** Editor kind for the UI. */

@@ -221,6 +221,9 @@ final class PuppetServer {
             q.get("target"), itemPath));
         break;
       }
+      case "/resources":
+        result = Ui.call(() -> ResourceOps.resources(req(q, "aird")));
+        break;
       case "/deleteElement":
         result = Ui.call(() -> MenuOps.deleteElement(req(q, "aird"), req(q, "id")));
         break;
@@ -348,6 +351,11 @@ final class PuppetServer {
             ((PropertyOps.Conflict) e).data))), t);
         return;
       }
+      if (e instanceof ResourceOps.ReadOnly) {
+        send(ex, 403, "application/json", bytes(Json.write(Json.obj("error", e.getMessage(), "trace", sw.toString(),
+            "interactions", Ui.drainEvents(), "readOnly", ((ResourceOps.ReadOnly) e).data))), t);
+        return;
+      }
       int code = e instanceof IllegalArgumentException ? 400 : e instanceof Ui.UiTimeoutException ? 504 : 500;
       send(ex, code, "application/json", bytes(Json.write(Json.obj("error", String.valueOf(e), "trace", sw.toString(),
           "interactions", Ui.drainEvents()))), t);
@@ -366,7 +374,7 @@ final class PuppetServer {
         "modelFiles", List.of(".aird"),
         "features", List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes", "move", "delete",
             "palette", "layout", "notes", "home", "scenario", "tables", "browse", "menus", "import", "treeFilters",
-            "filters", "createDiagram", "drop", "reconnect", "pin", "file", "directEdit"),
+            "filters", "createDiagram", "drop", "reconnect", "pin", "file", "directEdit", "resources"),
         "diagramKinds", Json.obj("sequence", List.of("Scenario", "Sequence")),
         "labelTypes", Json.obj("edgeName", "6001"));
   }

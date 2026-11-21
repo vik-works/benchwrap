@@ -188,6 +188,7 @@ final class DiagramOps {
   static Object deleteElement(String di, String id) {
     ModelService.Session s = ModelService.session(di);
     EObject o = ModelService.find(s, id);
+    ResourceOps.guard(s, o, "delete");
     if (o instanceof Diagram) {
       Command c = GMFtoEMFCommandWrapper.wrap(new DeleteCommand(s.domain, (Diagram) o));
       s.stack().execute(c);

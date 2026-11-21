@@ -291,36 +291,24 @@ final class EditOps {
    * context), three blocks, a BDD with the blocks and two composite associations, an IBD of the system block with its
    * parts. Kept open afterwards. If the model exists already, it is only opened.
    */
-  static Object sample(String dir, String name) throws Exception {
+  static Object sample(String dir, String name, boolean federation) throws Exception {
     IProject p = ModelService.ensureProject(dir, name);
     IFile file = p.getFile(name + ".di");
     String di = file.getFullPath().toString();
     if (file.exists()) {
-      return Json.obj("created", false, "open", ModelService.open(di, false));
+      Object open = ModelService.open(di, false);
+      if (!federation) {
+        return Json.obj("created", false, "open", open);
+      }
+      List<String> notes = new ArrayList<>();
+      boolean changed = federate(ModelService.session(di), p, notes);
+      return Json.obj("created", false, "federation", changed, "notes", notes, "open", open, "models",
+          ModelService.models());
     }
     long t = System.nanoTime();
-    URI uri = URI.createPlatformResourceURI(di, true);
-    ServicesRegistry reg = new ExtensionServicesRegistry(org.eclipse.papyrus.infra.core.Activator.PLUGIN_ID);
-    try {
-      reg.startServicesByClassKeys(ModelSet.class);
-    } catch (ServiceException ignored) {
-      // as in Papyrus' CreateModelWizard: some services need the models first
-    }
-    ModelSet ms = reg.getService(ModelSet.class);
-    ms.getTransactionalEditingDomain().getCommandStack().execute(new CreateModelInModelSetCommand(ms, uri));
-    try {
-      reg.startRegistry();
-    } catch (ServiceException e) {
-      PuppetApplication.log("registry started with errors (UI services in headless mode): " + e.getMessage());
-    }
-    ModelService.registerNoEditor(reg);
-    ModelService.Session s = new ModelService.Session(di, reg, ms, null);
-    ModelService.sessions.put(di, s);
-    ChangeFeed.attach(s);
-    s.stack().execute(new ArchitectureDescriptionUtils(ms).createNewModel(SYSML16_CONTEXT,
-        new String[] { SYSML16_VIEWPOINT }));
+    ModelService.Session s = newModel(p, name);
+    ModelSet ms = s.modelSet;
     EObject root = ModelService.root(s);
-    ModelService.rename(s, root, name);
 
     Class vehicle = (Class) create(s, root, BLOCK, "Vehicle");
     Class engine = (Class) create(s, root, BLOCK, "Engine");
@@ -375,8 +363,151 @@ final class EditOps {
       drop(s, ibd, ModelService.id(frame), parts, 40, 60);
     }
     ms.save(new NullProgressMonitor());
+    if (federation) {
+      federate(s, p, notes);
+    }
     return Json.obj("created", true, "di", di, "ms", (System.nanoTime() - t) / 1_000_000, "notes", notes,
-        "diagrams", ModelService.diagrams(di));
+        "diagrams", ModelService.diagrams(di), "models", ModelService.models());
+  }
+
+  /**
+   * A new SysML 1.6 model {@code <name>.di/.uml/.notation} in the project, opened as a session (what Papyrus' "new
+   * model" wizard does: ModelSet, CreateModelInModelSetCommand, the architecture context's new-model command).
+   */
+  static ModelService.Session newModel(IProject p, String name) throws Exception {
+    String di = p.getFile(name + ".di").getFullPath().toString();
+    URI uri = URI.createPlatformResourceURI(di, true);
+    ServicesRegistry reg = new ExtensionServicesRegistry(org.eclipse.papyrus.infra.core.Activator.PLUGIN_ID);
+    try {
+      reg.startServicesByClassKeys(ModelSet.class);
+    } catch (ServiceException ignored) {
+      // as in Papyrus' CreateModelWizard: some services need the models first
+    }
+    ModelSet ms = reg.getService(ModelSet.class);
+    ms.getTransactionalEditingDomain().getCommandStack().execute(new CreateModelInModelSetCommand(ms, uri));
+    try {
+      reg.startRegistry();
+    } catch (ServiceException e) {
+      PuppetApplication.log("registry started with errors (UI services in headless mode): " + e.getMessage());
+    }
+    ModelService.registerNoEditor(reg);
+    ModelService.Session s = new ModelService.Session(di, reg, ms, null);
+    ModelService.sessions.put(di, s);
+    ChangeFeed.attach(s);
+    s.stack().execute(new ArchitectureDescriptionUtils(ms).createNewModel(SYSML16_CONTEXT,
+        new String[] { SYSML16_VIEWPOINT }));
+    ModelService.rename(s, ModelService.root(s), name);
+    return s;
+  }
+
+  static final String PACKAGE = "org.eclipse.papyrus.uml.Package";
+  static final String INTERFACE_BLOCK = "org.eclipse.papyrus.SysML16.InterfaceBlock";
+  static final String FLEET = "Fleet";
+
+  /**
+   * The sample as a federation of files (idempotent, by name):
+   * <ul>
+   * <li>package {@code Interfaces} (an InterfaceBlock) in the main .uml, for other models to import;</li>
+   * <li>package {@code Subsystems} (two blocks and a BDD) controlled into {@code Subsystems.uml/.notation/.di}, the
+   * way Papyrus' "Control" menu does it (ControlModeManager, no dialog);</li>
+   * <li>a second root model {@code Fleet} in the same project that imports {@code Interfaces} and has a block with a
+   * part typed by the first model's {@code Vehicle} (a cross-file reference), shown on a BDD with the imported
+   * block.</li>
+   * </ul>
+   * The SysML profile and the UML primitive types come with every SysML 1.6 model (profile application and package
+   * import of the new-model command). Saves what it changes; returns whether it changed anything.
+   */
+  static boolean federate(ModelService.Session s, IProject p, List<String> notes) throws Exception {
+    boolean changed = false;
+    org.eclipse.uml2.uml.Model root = (org.eclipse.uml2.uml.Model) ModelService.root(s);
+    org.eclipse.uml2.uml.Package interfaces = root.getNestedPackage("Interfaces");
+    if (interfaces == null) {
+      interfaces = (org.eclipse.uml2.uml.Package) create(s, root, PACKAGE, "Interfaces");
+      create(s, interfaces, INTERFACE_BLOCK, "PowerInterface");
+      changed = true;
+    }
+    org.eclipse.uml2.uml.Package subsystems = root.getNestedPackage("Subsystems");
+    if (subsystems == null) {
+      subsystems = (org.eclipse.uml2.uml.Package) create(s, root, PACKAGE, "Subsystems");
+      Class battery = (Class) create(s, subsystems, BLOCK, "Battery");
+      Class motor = (Class) create(s, subsystems, BLOCK, "Motor");
+      Diagram bdd = createDiagram(s, subsystems, BDD, "Subsystems");
+      drop(s, bdd, null, List.of(battery, motor), 60, 60);
+      changed = true;
+    }
+    if (subsystems.eResource() == root.eResource()) {
+      control(s, subsystems, subsystems.getName());
+      changed = true;
+    }
+    if (changed) {
+      s.modelSet.save(new NullProgressMonitor());
+    }
+    IFile fleetDi = p.getFile(FLEET + ".di");
+    if (!fleetDi.exists()) {
+      fleet(p, s, notes);
+      changed = true;
+    }
+    return changed;
+  }
+
+  /**
+   * Papyrus "Control" (split a package into its own .uml/.notation/.di): ControlModeManager's control command, the
+   * one the menu runs, with the file next to the model ({@code <name>.uml}) and no dialog.
+   */
+  static void control(ModelService.Session s, EObject pkg, String fileName) {
+    URI target = pkg.eResource().getURI().trimSegments(1).appendSegment(fileName).appendFileExtension("uml");
+    org.eclipse.papyrus.infra.services.controlmode.ControlModeRequest req =
+        new org.eclipse.papyrus.infra.services.controlmode.ControlModeRequest(s.domain, pkg, target);
+    org.eclipse.papyrus.infra.services.controlmode.IControlModeManager mgr =
+        org.eclipse.papyrus.infra.services.controlmode.ControlModeManager.getInstance();
+    org.eclipse.emf.common.util.Diagnostic d = mgr.approveRequest(req);
+    if (d != null && d.getSeverity() >= org.eclipse.emf.common.util.Diagnostic.ERROR) {
+      throw new IllegalStateException("control of " + ModelService.name(pkg) + " refused: " + d.getMessage());
+    }
+    ICommand c = mgr.getControlCommand(req);
+    if (c == null || !c.canExecute()) {
+      throw new IllegalStateException("control of " + ModelService.name(pkg) + " not executable");
+    }
+    s.stack().execute(new GMFtoEMFCommandWrapper(c));
+    if (pkg.eResource() == null || pkg.eResource().getURI().equals(pkg.eContainer().eResource().getURI())) {
+      throw new IllegalStateException("control of " + ModelService.name(pkg) + " did not move it to " + target);
+    }
+  }
+
+  /** The second root model: imports the first one's Interfaces, uses its Vehicle as a part type. */
+  private static void fleet(IProject p, ModelService.Session demo, List<String> notes) throws Exception {
+    ModelService.Session f = newModel(p, FLEET);
+    EObject fleetRoot = ModelService.root(f);
+    URI demoUml = ModelService.root(demo).eResource().getURI();
+    org.eclipse.uml2.uml.Model other = (org.eclipse.uml2.uml.Model) f.modelSet.getResource(demoUml, true)
+        .getContents().get(0);
+    org.eclipse.uml2.uml.Package interfaces = other.getNestedPackage("Interfaces");
+    Class vehicle = (Class) other.getOwnedType("Vehicle");
+    f.stack().execute(new org.eclipse.emf.transaction.RecordingCommand(f.domain, "Import Interfaces") {
+      @Override
+      protected void doExecute() {
+        ((org.eclipse.uml2.uml.Package) fleetRoot).createPackageImport(interfaces);
+      }
+    });
+    Class fleetVehicle = (Class) create(f, fleetRoot, BLOCK, "FleetVehicle");
+    Class depot = (Class) create(f, fleetRoot, BLOCK, "Depot");
+    if (vehicle != null) {
+      Property prop = (Property) create(f, fleetVehicle, "org.eclipse.papyrus.uml.Property", "vehicle");
+      setFeature(f, prop, UMLPackage.Literals.TYPED_ELEMENT__TYPE, vehicle);
+      setFeature(f, prop, UMLPackage.Literals.PROPERTY__AGGREGATION, AggregationKind.COMPOSITE_LITERAL);
+    } else {
+      notes.add("no Vehicle in " + demoUml + ": FleetVehicle has no part");
+    }
+    Diagram bdd = createDiagram(f, fleetRoot, BDD, "Fleet");
+    drop(f, bdd, null, List.of(fleetVehicle, depot), 60, 60);
+    if (vehicle != null) {
+      try {
+        drop(f, bdd, null, List.of(vehicle), 60, 300); // a view of an element of another file
+      } catch (RuntimeException e) {
+        notes.add("imported Vehicle not shown on the Fleet BDD: " + e.getMessage());
+      }
+    }
+    f.modelSet.save(new NullProgressMonitor());
   }
 
   private static void setFeature(ModelService.Session s, EObject o, org.eclipse.emf.ecore.EStructuralFeature f,

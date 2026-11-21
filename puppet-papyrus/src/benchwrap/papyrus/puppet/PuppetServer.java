@@ -30,7 +30,7 @@ final class PuppetServer {
   static final String TOOL_VERSION = "7.1.0";
   /** What actually works here (the /capabilities contract agreed with the app). */
   static final List<String> FEATURES = List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes",
-      "move", "delete", "creatable", "createDiagram", "drop", "palette");
+      "move", "delete", "creatable", "createDiagram", "drop", "palette", "resources");
 
   private static HttpServer server;
 
@@ -126,7 +126,8 @@ final class PuppetServer {
         result = Ui.call(() -> ModelService.importProject(req(q, "path")));
         break;
       case "/sample":
-        result = Ui.call(() -> EditOps.sample(req(q, "dir"), q.getOrDefault("name", "SysMLDemo")), 300_000);
+        result = Ui.call(() -> EditOps.sample(req(q, "dir"), q.getOrDefault("name", "SysMLDemo"),
+            !"false".equals(q.get("federation"))), 300_000);
         break;
       case "/models":
         result = Ui.call(ModelService::models);
@@ -142,7 +143,10 @@ final class PuppetServer {
         break;
       case "/tree":
         result = Ui.call(() -> ModelService.tree(model(q), q.get("id"), intParam(q, "offset", 0),
-            intParam(q, "limit", 200)));
+            intParam(q, "limit", 200), q.get("external")));
+        break;
+      case "/resources":
+        result = Ui.call(() -> ResourceOps.resources(model(q)));
         break;
       case "/object":
         result = Ui.call(() -> PropertyOps.object(model(q), req(q, "id")));
@@ -236,6 +240,11 @@ final class PuppetServer {
       StringWriter sw = new StringWriter();
       e.printStackTrace(new PrintWriter(sw));
       PuppetApplication.log("error on " + path + ": " + e);
+      if (e instanceof ResourceOps.ReadOnly) {
+        send(ex, 403, "application/json", bytes(Json.write(Json.obj("error", e.getMessage(), "readOnly",
+            ((ResourceOps.ReadOnly) e).data, "trace", sw.toString(), "interactions", Ui.drainEvents()))), t);
+        return;
+      }
       if (e instanceof PropertyOps.Conflict) {
         send(ex, 409, "application/json", bytes(Json.write(Json.obj("error", "conflict", "conflict",
             ((PropertyOps.Conflict) e).data))), t);

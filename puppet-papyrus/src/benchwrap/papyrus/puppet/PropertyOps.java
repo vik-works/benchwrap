@@ -120,7 +120,8 @@ final class PropertyOps {
         references, "representations", reps, "links", Map.of(), "treePath",
         Json.obj("steps", path, "complete", true), "childCount",
         ModelService.children(o).size() + ModelService.ownedDiagrams(s, o).size(), "metaclass",
-        o.eClass().getName(), "stereotypes", ModelService.stereotypes(o));
+        o.eClass().getName(), "stereotypes", ModelService.stereotypes(o), "resource", ResourceOps.uri(o), "readOnly",
+        ResourceOps.readOnly(s, o));
   }
 
   /** A diagram selected in the tree: its name and kind, so the properties view has something to show. */
@@ -137,7 +138,8 @@ final class PropertyOps {
     return Json.obj("id", id, "version", ChangeFeed.version(id), "name", d.getName(), "type",
         ModelService.kindName(d), "icon", Icons.key(s, d), "package", "notation", "containingFeature", null, "path",
         List.of(ModelService.repItem(s, d)), "attributes", attributes, "references", refs, "representations",
-        List.of(), "links", Map.of(), "treePath", Json.obj("steps", List.of(), "complete", false), "childCount", 0);
+        List.of(), "links", Map.of(), "treePath", Json.obj("steps", List.of(), "complete", false), "childCount", 0,
+        "resource", ResourceOps.uri(d), "readOnly", ResourceOps.readOnly(s, d));
   }
 
   private static void attributes(ModelService.Session s, EObject owner, EObject o, String stereotype, List<Object> out) {
@@ -205,6 +207,7 @@ final class PropertyOps {
     if (f == null) {
       throw new IllegalArgumentException(o.eClass().getName() + " has no feature " + fname);
     }
+    ResourceOps.guard(s, element, "set " + featureName + " of"); // 403 before anything else: an import, profile, library
     if (!editable(s, o, f)) {
       throw new IllegalArgumentException(featureName
           + " is not editable here (derived, unchangeable, containment, many-valued or read-only resource)");

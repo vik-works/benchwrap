@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState } from 'react'
-import { Check, LocateFixed, Pencil, Replace } from 'lucide-react'
-import { api, clientId, type BrowseResult, type Conflict, type Lock, type ObjectProps, type Ref } from './api'
+import { Check, FileText, Lock as LockIcon, LocateFixed, Pencil, Replace } from 'lucide-react'
+import { api, clientId, type BrowseResult, type Conflict, type Lock, type ModelResource, type ObjectProps, type Ref, type RootModel } from './api'
 import { Icon } from './Icon'
 import { Avatar } from './Avatar'
 import { RichText } from './RichText'
@@ -27,6 +27,10 @@ type Props = {
   onSelect: (id: string) => void
   onOpenRepresentation: (uid: string) => void
   onCreatedDiagram?: (uid: string, name: string, owner: string) => void
+  /** model federation: the file the element lives in, the workspace's root models (to open the one that owns it) */
+  resource?: ModelResource
+  rootModels?: RootModel[]
+  onOpenModel?: (model: string) => void
 }
 
 export function Properties(props: Props) {
@@ -39,7 +43,7 @@ export function Properties(props: Props) {
 
 type Attr = ObjectProps['attributes'][number]
 
-function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSelect, onOpenRepresentation, onCreatedDiagram }: Props & { obj: ObjectProps }) {
+function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSelect, onOpenRepresentation, onCreatedDiagram, resource, rootModels, onOpenModel }: Props & { obj: ObjectProps }) {
   const tool = useTool()
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -109,7 +113,10 @@ function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSel
   const descAttr = attr('description')
   const summary = attr('summary')?.value
   const description = descAttr?.value ?? ''
-  const canEdit = (a?: Attr) => !!a?.editable && !lockedByOther
+  const readOnly = !!obj.readOnly
+  const canEdit = (a?: Attr) => !!a?.editable && !lockedByOther && !readOnly
+  // the root model whose own file this is (an imported model): edit it there
+  const owner = readOnly && resource?.path ? rootModels?.find((m) => m.model.replace(/\.di$/, '.uml') === resource.path) : undefined
   const tableAttrs = obj.attributes.filter((a) => a.name !== 'description')
   const shown = tableAttrs.filter((a) => showEmpty || (a.value !== null && a.value !== '' && a.value !== '[]'))
   const hiddenCount = tableAttrs.length - shown.length
@@ -151,6 +158,25 @@ function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSel
         </button>
       </div>
 
+      {readOnly && (
+        <div className="lock-banner ro-banner">
+          <LockIcon size={13} />
+          <span>
+            Read-only here: it lives in <b title={resource?.uri ?? obj.resource ?? ''}>{resource?.path ?? resource?.name ?? obj.resource}</b>
+            {resource ? ` (${resource.kind === 'import' ? 'an imported model' : resource.kind})` : ''}.
+          </span>
+          {owner && onOpenModel && (
+            <button onClick={() => onOpenModel(owner.model)} title={`open ${owner.model} to edit it`}>
+              Open {owner.name}
+            </button>
+          )}
+        </div>
+      )}
+      {!readOnly && resource && resource.kind === 'fragment' && (
+        <div className="file-line small muted">
+          <FileText size={11} /> in {resource.path ?? resource.name} (controlled)
+        </div>
+      )}
       {lockedByOther && (
         <div className="lock-banner">
           <Avatar name={lock!.user} size={18} /> <b>{lock!.user}</b> is editing {lock!.feature ?? 'this element'}
@@ -285,9 +311,9 @@ function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSel
         </Section>
       )}
 
-      {(obj.representations.length > 0 || (onCreatedDiagram && tool.has('createDiagram'))) && (
+      {(obj.representations.length > 0 || (onCreatedDiagram && tool.has('createDiagram') && !readOnly)) && (
         <Section id="ownedreps" title="Diagrams of this element" count={obj.representations.length}>
-          {onCreatedDiagram && tool.has('createDiagram') && <NewDiagram id={obj.id} onCreated={(uid, name) => onCreatedDiagram(uid, name, obj.id)} />}
+          {onCreatedDiagram && tool.has('createDiagram') && !readOnly && <NewDiagram id={obj.id} onCreated={(uid, name) => onCreatedDiagram(uid, name, obj.id)} />}
           {obj.representations.map((d) => (
             <div key={d.id} className="row rep" style={{ paddingLeft: 14 }} onClick={() => onOpenRepresentation(d.id)}>
               <Icon k={d.icon} rep />

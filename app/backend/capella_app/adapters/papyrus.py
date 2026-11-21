@@ -116,6 +116,12 @@ class PapyrusAdapter(Adapter):
         self._diagrams: tuple[float, list] = (0.0, [])
         self._types: dict[str, str] = {}  # assistant label -> element type id
 
+    def model_switched(self, model: str) -> None:
+        with self._lock:
+            self._items.clear()
+            self._diagrams = (0.0, [])
+            self._types.clear()
+
     def handle_params(self, model: str) -> dict:
         # `di` today; the puppet adds `aird`/`model` as aliases (contract §2.2)
         return {"di": model, "aird": model}

@@ -13,6 +13,8 @@ export type TreeItem = {
   icon?: string | null
   /** applied stereotypes (UML profiles), qualified: "SysML::Blocks::Block" */
   stereotypes?: string[]
+  /** URI of the file it lives in (feature "resources": fragments, imported models, profiles, libraries) */
+  resource?: string | null
 }
 
 export type TreePage = { parent: string | null; offset: number; total: number; hidden?: number; items: TreeItem[] }
@@ -50,7 +52,28 @@ export type ObjectProps = {
   stereotypes?: string[]
   /** the puppet has no /object yet: only what its tree tells (name, type, stereotypes) */
   partial?: boolean
+  /** URI of the file it lives in, and whether that file is read-only in this model (feature "resources") */
+  resource?: string | null
+  readOnly?: boolean
 }
+
+/** One file of the model federation (/api/resources). */
+export type ResourceKind = 'model' | 'fragment' | 'import' | 'profile' | 'library' | 'diagrams'
+export type ModelResource = {
+  uri: string
+  /** workspace path; null for pathmap:// and plugin resources */
+  path: string | null
+  name?: string
+  kind: ResourceKind
+  readOnly: boolean
+  dirty: boolean
+  roots: Ref[]
+  rootCount?: number
+  /** the resource it was controlled from (fragment) or belongs to (diagrams, a fragment of an import) */
+  parent?: string | null
+}
+export type Resources = { model: string; resources: ModelResource[] }
+export type RootModel = { model: string; name: string; project: string; open: boolean; current: boolean }
 
 export type BrowseItem =
   | { category: string; items: BrowseItem[]; total: number }
@@ -182,6 +205,7 @@ export type Peer = { client: string; user: string; diagram: string | null; selec
 
 export type ChangeEvent =
   | { type: 'reset' }
+  | { type: 'model'; model: string; previous: string | null }
   | { type: 'presence'; peers: Peer[] }
   | { type: 'locks'; locks: Lock[] }
   | { type: 'commit'; hash: string; author: string; subject: string; seqs: number[]; ms: number; stat: string }
@@ -298,10 +322,13 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 
 export const api = {
   status: () => fetch('/api/status').then(json<Status>),
-  tree: (id: string | null, offset = 0, limit = 200, filters?: string) =>
+  tree: (id: string | null, offset = 0, limit = 200, filters?: string, external?: string[]) =>
     fetch(
-      `/api/tree?${new URLSearchParams({ ...(id ? { id } : {}), offset: String(offset), limit: String(limit), ...(filters !== undefined ? { filters } : {}) })}`,
+      `/api/tree?${new URLSearchParams({ ...(id ? { id } : {}), offset: String(offset), limit: String(limit), ...(filters !== undefined ? { filters } : {}), ...(!id && external?.length ? { external: external.join(',') } : {}) })}`,
     ).then(json<TreePage>),
+  resources: () => fetch('/api/resources').then(json<Resources>),
+  models: () => fetch('/api/models').then(json<{ model: string; models: RootModel[] }>),
+  openModel: (model: string) => post<{ model: string; previous: string; switched: boolean }>('/api/model/open', { model }),
   treeFilters: () => fetch('/api/treeFilters').then(json<TreeFilter[]>),
   object: (id: string, filters?: string) =>
     fetch(`/api/object/${encodeURIComponent(id)}${filters !== undefined ? `?${new URLSearchParams({ filters })}` : ''}`).then(

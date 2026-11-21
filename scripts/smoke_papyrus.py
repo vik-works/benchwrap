@@ -8,7 +8,10 @@
 usage: scripts/smoke_papyrus.py [base_url] [model] [project_dir_in_container]
   defaults: http://localhost:8650  /SysMLDemo/SysMLDemo.di  /models/SysMLDemo
 
-Hits every route and checks the response shapes. Mutations are attributed to a throw-away user and taken back with
+Hits every route and checks the response shapes. With the feature "resources", also the model federation: /resources
+(the generated sample has a controlled package, a second root model "Fleet" importing from the first, the SysML
+profile and UML primitive types), the `resource` field of /tree and /object, external tree roots, and the 403 of
+/set, /create and /deleteElement on elements of read-only files. Mutations are attributed to a throw-away user and taken back with
 /undoMine, so the in-memory model ends where it started; nothing is saved. The round trip
 set -> change-feed entry -> 409 for a stale version -> undoMine -> value restored is checked explicitly.
 Stdlib only. Exit status 1 if any check fails.
@@ -306,6 +309,72 @@ un = call("/undo", M, method="POST")
 keys(un, ["undone", "label", "housekeeping", "interactions"], "/undo")
 check(call("/object", {**M, "id": target["id"]})["name"] == target["name"], "/undo restored the name")
 call("/stats")
+
+# ---------------------------------------------------------------- model federation (feature "resources")
+if "resources" in (cap or {}).get("features", []):
+    res = call("/resources", M)
+    keys(res, ["model", "resources"], "/resources")
+    for r in res["resources"]:
+        keys(r, ["uri", "path", "kind", "readOnly", "dirty", "roots"], "/resources item")
+        check(r["kind"] in ("model", "fragment", "import", "profile", "library", "diagrams"), f"/resources kind {r['kind']}")
+    by_kind = {}
+    for r in res["resources"]:
+        by_kind.setdefault(r["kind"], []).append(r)
+    main = (by_kind.get("model") or [None])[0]
+    check(main and main["path"] == MODEL[:-3] + ".uml" and not main["readOnly"], "/resources: the model's .uml, writable")
+    check(rootItem.get("resource") == (main or {}).get("uri"), "/tree item carries its resource")
+    sysml = next((r for r in by_kind.get("profile", []) if "SysML" in r["uri"]), None)
+    check(sysml and sysml["readOnly"] and sysml["path"] is None, "/resources: the SysML profile, read-only")
+    prims = next((r for r in by_kind.get("library", []) if "PrimitiveTypes" in r["uri"]), None)
+    check(prims and prims["readOnly"], "/resources: UML primitive types library, read-only")
+    check(any(r.get("parent") == main["uri"] for r in by_kind.get("diagrams", [])), "/resources: the model's .notation")
+    frags = by_kind.get("fragment", [])
+    if not frags:
+        print("    note: no controlled package in this model (POST /sample builds one)")
+    for f in frags:
+        check(f.get("parent") and not f["readOnly"] and f["roots"], f"/resources fragment {f['path']}: parent, roots")
+        fr = f["roots"][0]
+        fo = call("/object", {**M, "id": fr["id"]})
+        check(fo["resource"] == f["uri"] and fo["readOnly"] is False, "fragment root: /object resource, writable")
+        up = fo["path"][-2]["id"] if len(fo["path"]) > 1 else None
+        lvl = call("/tree", {**M, "id": up}) if up else {"items": []}
+        check(any(i["id"] == fr["id"] and i["resource"] == f["uri"] for i in lvl["items"]),
+              "fragment root in the tree, with its own resource")
+    # a profile's root as an extra tree root; its elements are read-only (403, nothing executed)
+    ext = call("/tree", {**M, "external": sysml["uri"]}) if sysml else {"items": []}
+    proot = next((i for i in ext["items"] if i.get("resource") == (sysml or {}).get("uri")), None)
+    check(proot is not None and ext["items"][0]["id"] == rootItem["id"], "/tree external=: the profile root after the model root")
+    if proot:
+        po = call("/object", {**M, "id": proot["id"]})
+        check(po["readOnly"] is True and not any(a["editable"] for a in po["attributes"]), "/object: profile read-only")
+        e = call("/set", M, body={"id": proot["id"], "feature": "name", "value": "Hacked"}, expect=403)
+        check(e and str(e.get("error", "")).startswith("read-only") and e["readOnly"]["resource"] == sysml["uri"],
+              f"/set in a profile: 403 read-only: {str(e)[:160]}")
+        call("/deleteElement", {**M, "id": proot["id"]}, method="POST", expect=403)
+        call("/create", {**M, "parent": proot["id"], "type": "org.eclipse.papyrus.uml.Package", "name": "x"},
+             method="POST", expect=403)
+        check(call("/object", {**M, "id": proot["id"]})["name"] == proot["name"], "profile unchanged")
+    # root models: fragments' .di files are marked; a second root model imports from this one
+    ms = call("/models")
+    for f in frags:
+        di = f["path"][:-4] + ".di"
+        check(any(m["model"] == di and m.get("fragment") for m in ms if m["model"] == di) or all(m["model"] != di for m in ms),
+              f"/models marks {di} as a fragment")
+    others = [m for m in ms if m["model"] != MODEL and not m.get("fragment")
+              and m["model"].split("/")[1] == MODEL.split("/")[1]]
+    if not others:
+        print("    note: no second root model in this project (POST /sample builds Fleet)")
+    for o in others[:1]:
+        OM = {"model": o["model"]}
+        call("/open", OM, method="POST")
+        ores = call("/resources", OM)
+        imp = next((r for r in ores["resources"] if r["kind"] == "import" and r["path"] == MODEL[:-3] + ".uml"), None)
+        check(imp and imp["readOnly"], f"{o['model']}: imports {MODEL[:-3]}.uml, read-only")
+        if imp:
+            ir = imp["roots"][0]
+            call("/set", OM, body={"id": ir["id"], "feature": "name", "value": "Hacked"}, expect=403)
+            # the same element is writable in its own model
+            check(call("/object", {**M, "id": ir["id"]})["readOnly"] is False, "imported element writable in its own model")
 
 print()
 if failures:

@@ -51,6 +51,7 @@ Legend:
 | `/browse` | GET | `id` | `{id, element, referencing[], current[], referenced[], ms}` (category trees) | `/api/browse` → SemanticBrowser, **fetched on every selection** (App.tsx:157) | RO | C | Capella Semantic Browser providers |
 | `/set` | POST | body `{id, feature, value, baseVersion?, force?}` | `{id, feature, value, version, ms, interactions}`; **409** `{error:"conflict", conflict:{id,feature,baseVersion,version,value,by,route}}` | `/api/set` main.py:708 → Properties; agent apply agent.py:408,415 (`force:true`) | W | G | EMF.Edit `SetCommand` |
 | `/file` | GET | `path` (workspace-relative) | raw bytes, content type from extension | `/api/file` → RichText/RichEditor images | RO | G | Eclipse workspace |
+| `/resources` | GET | – | `{model, resources:[{uri, path, kind: model\|fragment\|import\|profile\|library\|diagrams, readOnly, dirty, roots[Ref], parent?}]}`; feature `resources`. `/tree` items and `/object` carry `resource`, `/object` `readOnly`; `/set` and `/deleteElement` (and Papyrus `/create`) answer **403** `{error:"read-only: …", readOnly:{id, resource}}` on read-only files | `/api/resources` → Resources tab, tree badges | RO | G | EMF resource set (fragment = root's container in another resource); read-only: editing domain + Sirius permission authority + Capella library access policy |
 | `/icon` | GET | `key` | `image/png`, `Cache-Control: immutable` | `/api/icon/{key}` → Icon.tsx, ContextMenu, RichText | RO | G | **Capella** `CapellaNavigatorLabelProvider` (Icons.java) |
 
 ### 1.3 Diagrams: listing, rendering, geometry

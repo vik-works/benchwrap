@@ -256,6 +256,7 @@ final class MenuOps {
     if (o == null) {
       throw new IllegalArgumentException("no element " + id);
     }
+    ResourceOps.checkWritable(s, o, true); // the container changes too (matters for a fragment's root)
     String name = name(o);
     List<EObject> sel = List.of(o);
     ExecutionManager em = TransactionHelper.getExecutionManager(sel);

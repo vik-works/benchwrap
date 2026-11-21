@@ -65,9 +65,17 @@ def tool() -> Adapter:
     return _adapter
 
 
+# The session's open model. The backend serves one model at a time (every route injects its handle); switching
+# (/api/model/open) changes it for everyone on this backend, like a shared workbench: the puppet keeps the previous
+# model open (sessions are per model there), so switching back is instant and nothing unsaved is lost. Not persisted:
+# a restart opens PUPPET_MODEL again.
+_current_model: str | None = None
+
+
 def model() -> str:
-    """The model handle: PUPPET_MODEL (PUPPET_AIRD still honoured), else the adapter's default."""
-    return os.environ.get("PUPPET_MODEL") or os.environ.get("PUPPET_AIRD") or tool().default_model
+    """The model handle: the one switched to, else PUPPET_MODEL (PUPPET_AIRD still honoured), else the adapter's
+    default."""
+    return _current_model or os.environ.get("PUPPET_MODEL") or os.environ.get("PUPPET_AIRD") or tool().default_model
 
 
 def project() -> str:
@@ -152,11 +160,66 @@ def _filters(filters: str | None) -> dict:
 
 
 @app.get("/api/tree")
-def tree(id: str | None = None, offset: int = 0, limit: int = 200, filters: str | None = None):
+def tree(id: str | None = None, offset: int = 0, limit: int = 200, filters: str | None = None,
+         external: str | None = None):
+    """A tree level. At the root, ``external`` (csv of resource URIs, feature "resources") adds the roots of those
+    resources (imported models, profiles, libraries) after the model's own root."""
     params = {"offset": offset, "limit": limit, **_filters(filters)}
     if id:
         params["id"] = id
+    elif external:
+        params["external"] = external
     return puppet("GET", "/tree", **params)
+
+
+# ---------------------------------------------------------------- model federation (feature "resources")
+
+@app.get("/api/resources")
+def resources():
+    """The files the open model is made of: model, fragments, imports, profiles, libraries, diagram files."""
+    return tool().resources(puppet)
+
+
+@app.get("/api/models")
+def models():
+    """The root models of the projects in the puppet's workspace (fragments left out), the open one marked."""
+    m = model()
+    return {"model": m, "models": [{**x, "current": x["model"] == m} for x in tool().root_models(client)]}
+
+
+_switch_lock = threading.Lock()
+
+
+@app.post("/api/model/open")
+def open_model(body: dict):
+    """Switch this backend (all its users) to another root model of the workspace. The previous model stays open in
+    the puppet; with history on, it is saved first, so its last changes are in its files (and the next commit)."""
+    global _current_model
+    target = body.get("model")
+    ad = tool()
+    known = {x["model"]: x for x in ad.root_models(client)}
+    if target not in known:
+        raise HTTPException(404, f"no root model {target!r} in the workspace")
+    with _switch_lock:
+        old = model()
+        if target == old:
+            return {"model": old, "switched": False}
+        if historian.enabled:
+            r = ad.send(client, "POST", "/save", ad.handle_params(old), None, {})
+            if r.status_code >= 400:
+                raise http_error(r)
+        r = ad.send(client, "POST", "/open", ad.handle_params(target), None, {}, 300)
+        if r.status_code >= 400:
+            raise http_error(r)
+        _current_model = target
+        ad.model_switched(target)
+        _diagram_names.clear()
+        for k in list(locks):  # leases are on elements of the old model
+            locks.pop(k, None)
+    broadcast_locks()
+    broadcast({"type": "model", "model": target, "previous": old})
+    broadcast({"type": "reset"})
+    return {"model": target, "previous": old, "switched": True, "open": r.json()}
 
 
 @app.get("/api/object/{id}")
@@ -674,6 +737,9 @@ async def feed_loop() -> None:
                     if d.get("reset"):
                         broadcast({"type": "reset"})
                     for e in d["entries"]:
+                        em = e.get("model") or e.get("aird")
+                        if em and em != model():  # another model the puppet has open (switched away from)
+                            continue
                         if e.get("user"):
                             e["user"] = urllib.parse.unquote(e["user"])
                         broadcast({"type": "change", **e})

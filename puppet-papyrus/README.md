@@ -67,10 +67,19 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `GET /palette?uid` | `{diagram, sections:[{id, label, icon, tools:[{name, label, kind: node\|edge, group, enabled, icon, doc}]}]}` |
 | `POST /tool?uid&tool` + `container?, x, y` or `source, target`; `name?` | ToolResult |
 | `GET /stack` | debug: the undo history with the route that pushed each operation |
-| `POST /sample?dir[&name]` | builds the SysML demo model (spike route) |
+| `GET /resources` | the model as a federation of files: `{model, resources:[{uri, path, name, kind, readOnly, dirty, roots:[{id,name,type,icon}], rootCount, parent?}]}`; `kind` = `model` (the .di's .uml), `fragment` (a controlled package, `parent` = the file it was controlled from), `import` (another workspace .uml the model references; `parent` = its model for a fragment of an import), `profile`, `library` (pathmap/plugin), `diagrams` (.notation/.di, `parent` = their .uml); `readOnly` = the editing domain's answer (Papyrus' read-only handlers) |
+| `POST /sample?dir[&name][&federation=false]` | builds the SysML demo model (spike route); unless `federation=false`, also (idempotently, also on an existing model) a package `Interfaces`, a package `Subsystems` controlled into `Subsystems.uml/.notation/.di`, and a second root model `Fleet` in the project that imports `Interfaces` and types a part by `Vehicle` |
 
 `features` advertised: `tree, object, search, diagrams, svg, set, undo, changes, move, delete, creatable,
-createDiagram, drop, palette`.
+createDiagram, drop, palette, resources`.
+
+Model federation (feature `resources`): `/tree` and `/object` items carry `resource` (the file's URI), `/object` also
+`readOnly`; `/tree` without `id` takes `external` (csv of resource URIs, or `all`) and lists those files' top roots
+after the model root; `/models` items carry `project`, `name` and `fragment` (the .di of a controlled package: some
+other .uml of the project holds its root through a containment `href`). `/set`, `/create` and `/deleteElement` on
+an element of a read-only file (an import, a profile, a library) answer **403** `{error: "read-only: …", readOnly:
+{id, resource, kind}, trace, interactions}` before anything runs. Element lookup falls back from workspace files to
+profiles and libraries (ids there are their own xmi:ids, e.g. `SysML`).
 
 ### Change feed
 
@@ -113,3 +122,9 @@ changes map to their diagram's uid. Read-only routes are not published.
   start command to its `ICommandProxy`.
 - `ViewPrototype.instantiateOn` returns false even on success in 7.1, so the new diagram is found by comparison.
 - `-Dpuppet.debugTx=true` logs every transaction's notifications.
+- Control mode: `ControlModeManager.getInstance().getControlCommand(new ControlModeRequest(domain, package, uri))`
+  (`org.eclipse.papyrus.infra.services.controlmode`, public), no dialog; only the sample uses it.
+- Fragment and import classification is generic EMF (a resource root's `eContainer()` in another resource); the
+  `.di`-is-a-fragment test in `/models` reads the project's `.uml` files as text (no model loading).
+- Each model is its own session with its own copy of the files it imports: after `Fleet` is open, edits saved in
+  `SysMLDemo` are not seen by `Fleet`'s read-only copy until that session is reopened.

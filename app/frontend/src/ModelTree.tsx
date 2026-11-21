@@ -4,9 +4,9 @@
 
 import { stereotypeNames } from './tool'
 import { dnd, TREE_MIME } from './dnd'
-import { ChevronDown, ChevronRight } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, Lock } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type TreeItem } from './api'
+import { api, type ModelResource, type TreeItem } from './api'
 import { Icon } from './Icon'
 import { PeerDots } from './Avatar'
 
@@ -32,13 +32,17 @@ type Props = {
   onOpenRepresentation: (uid: string) => void
   /** right-click on an element or representation: Capella's context menu at that screen position */
   onContextMenu?: (item: TreeItem, x: number, y: number) => void
+  /** model federation (feature "resources"): extra root files to show (imports, profiles, libraries; URIs) */
+  external?: string[]
+  /** the model's files by URI: a badge where an element lives in another file than its parent, a lock if read-only */
+  resources?: Map<string, ModelResource>
 }
 
 /**
  * Lazy model tree: one request per expanded level, paginated ("load more"). Reveal walks a root->object id path,
  * loading only the levels (and pages) on that path, so it stays cheap on models with millions of objects.
  */
-export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh, marks, onSelect, onOpenRepresentation, onContextMenu }: Props) {
+export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh, marks, onSelect, onOpenRepresentation, onContextMenu, external, resources }: Props) {
   const [levels, setLevels] = useState<Record<string, Level>>({})
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const levelsRef = useRef(levels)
@@ -48,11 +52,14 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
   filtersRef.current = filters
   const expandedRef = useRef(expanded)
   expandedRef.current = expanded
+  const externalKey = (external ?? []).join(',')
+  const externalRef = useRef(external)
+  externalRef.current = external
 
   const loadPage = useCallback(async (parent: string, offset: number): Promise<Level> => {
     setLevels((l) => ({ ...l, [parent]: { ...(l[parent] ?? { items: [], total: 0 }), loading: true } }))
     try {
-      const page = await api.tree(parent || null, offset, PAGE, filtersRef.current)
+      const page = await api.tree(parent || null, offset, PAGE, filtersRef.current, externalRef.current)
       setLevels((l) => {
         const prev = offset === 0 ? [] : (l[parent]?.items ?? [])
         return { ...l, [parent]: { items: [...prev, ...page.items], total: page.total, hidden: page.hidden, loading: false } }
@@ -72,6 +79,16 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
     loadPage(ROOT, 0).catch(() => {})
     for (const id of expandedRef.current) loadPage(id, 0).catch(() => {})
   }, [filters, loadPage])
+
+  // the external roots changed (a resource revealed, a model switch): reload the root level only
+  const firstExternal = useRef(true)
+  useEffect(() => {
+    if (firstExternal.current) {
+      firstExternal.current = false
+      return
+    }
+    loadPage(ROOT, 0).catch(() => {})
+  }, [externalKey, loadPage])
 
   const toggle = (item: TreeItem) => {
     setExpanded((s) => {
@@ -102,6 +119,8 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
       for (let i = 0; i < ids.length && !cancelled; i++) {
         let level = levelsRef.current[parent]
         if (!level || (level.items.length === 0 && level.total === 0)) level = await loadPage(parent, 0)
+        // a root just added (an imported model, a profile): the root level may predate it
+        if (parent === ROOT && !level.items.some((it) => it.id === ids[i])) level = await loadPage(ROOT, 0)
         while (!level.items.some((it) => it.id === ids[i]) && level.items.length < level.total && !cancelled) {
           level = await loadPage(parent, level.items.length)
         }
@@ -121,7 +140,24 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
     }
   }, [reveal, loadPage])
 
-  const renderLevel = (parent: string, depth: number) => {
+  const fileBadge = (item: TreeItem, parentRes: string | null | undefined) => {
+    if (!resources?.size || item.kind !== 'object' || !item.resource) return null
+    const r = resources.get(item.resource)
+    const lock = r?.readOnly ? <Lock size={11} className="ro-lock" aria-label="read-only" /> : null
+    if (parentRes === undefined || item.resource === parentRes) return lock
+    const name = r?.name ?? item.resource.split('/').pop()
+    const where = r?.path ?? item.resource
+    return (
+      <>
+        {lock}
+        <span className={`file-badge ${r?.kind ?? ''}`} title={`lives in ${where}${r ? ` (${r.kind}${r.readOnly ? ', read-only' : ''})` : ''}`}>
+          <FileText size={10} /> {name}
+        </span>
+      </>
+    )
+  }
+
+  const renderLevel = (parent: string, depth: number, parentRes?: string | null) => {
     const level = levels[parent]
     if (!level) return null
     return (
@@ -170,10 +206,11 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
                   {item.name || <i className="muted">{item.type}</i>}
                   {isRep && item.type && <span className="muted small"> {item.type}</span>}
                 </span>
+                {fileBadge(item, depth === 0 ? (item.resource && resources?.get(item.resource)?.kind === 'model' ? item.resource : null) : parentRes)}
                 <PeerDots names={marks?.get(item.id) ?? []} />
                 {hasKids && item.countKnown !== false && <span className="count">{item.childCount}</span>}
               </div>
-              {open && renderLevel(item.id, depth + 1)}
+              {open && renderLevel(item.id, depth + 1, item.resource)}
             </div>
           )
         })}

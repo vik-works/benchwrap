@@ -175,7 +175,9 @@ final class CreateOps {
   /** /create?parent&type[&name][&role] → {created:[id], element, interactions}. */
   static Object createRoute(String di, String parent, String type, String name, String role) throws Exception {
     ModelService.Session s = ModelService.session(di);
-    EObject o = create(s, ModelService.find(s, parent), type, name, role);
+    EObject container = ModelService.find(s, parent);
+    ResourceOps.guard(s, container, "create elements in");
+    EObject o = create(s, container, type, name, role);
     ChangeFeed.annotateTarget(ModelService.id(o));
     return Json.obj("created", List.of(ModelService.id(o)), "element", ModelService.item(s, o), "interactions",
         Ui.drainEvents());

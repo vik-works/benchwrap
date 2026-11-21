@@ -526,3 +526,26 @@ svg.lucide { flex: none; }
 .start h3 { margin: 0 0 2px; }
 .start > .muted { margin-bottom: 12px; }
 .stereo { margin-right: 2px; }
+
+/* model federation (feature "resources"): files of the model, file badges in the tree, read-only marks */
+.model-select { font: inherit; font-size: 12px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); max-width: 200px; }
+.model-select:hover:not(:disabled) { border-color: var(--accent); }
+.file-badge { flex: none; display: inline-flex; align-items: center; gap: 2px; font-size: 10px; line-height: 14px; padding: 0 4px; border-radius: 4px; background: #f0f1f4; color: var(--muted); max-width: 140px; overflow: hidden; text-overflow: ellipsis; }
+.file-badge.fragment { background: #eef3fc; color: var(--accent); }
+.file-badge.import { background: #f3eefc; color: var(--rep); }
+.file-badge.profile, .file-badge.library { background: #fff6ec; color: #b4651d; }
+.ro-lock { flex: none; color: var(--dim); }
+.resources .group { display: flex; align-items: center; gap: 4px; }
+.res-ico { flex: none; width: 16px; display: inline-grid; place-items: center; color: var(--muted); }
+.res-row.fragment .res-ico { color: var(--accent); }
+.res-row.import .res-ico { color: var(--rep); }
+.res-row.profile .res-ico, .res-row.library .res-ico { color: #b4651d; }
+.res-row.diagrams { color: var(--muted); font-size: 12px; }
+.res-model.current { cursor: default; }
+.res-model.current:hover { background: none; }
+.dirty-dot { color: var(--sel); font-size: 10px; }
+.ro-banner { background: #f6f7f9; border-color: var(--line); color: var(--muted); }
+.ro-banner b { color: var(--text); font-weight: 600; }
+.ro-banner button { margin-left: auto; font-size: 12px; padding: 1px 8px; }
+.file-line { margin: 0 14px 6px; display: flex; align-items: center; gap: 4px; }
+.tabs:has(> button:nth-of-type(5)) > button:not(.collapse) { padding: 6px 7px; } /* four tabs (Resources): keep the labels readable */

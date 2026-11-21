@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Eye, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
-import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ObjectProps, type Status, type TreeFilter } from './api'
+import { Eye, FolderTree, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
+import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
 import { makeTool, ToolContext } from './tool'
 import { FilterMenu } from './FilterMenu'
 import { History } from './History'
@@ -22,6 +22,7 @@ import { ModelTree, type Refresh, type Reveal } from './ModelTree'
 import { Properties } from './Properties'
 import { Assistant } from './Assistant'
 import { Splitter, useStoredFlag, useStoredWidth } from './Splitter'
+import { ResourcesPanel } from './Resources'
 
 const LEFT_W = 340
 const RIGHT_W = 380
@@ -34,7 +35,7 @@ export default function App() {
   const tool = useMemo(() => makeTool(status?.tool, status?.capabilities), [status])
   const toolRef = useRef(tool)
   toolRef.current = tool
-  const [tab, setTab] = useState<'model' | 'diagrams' | 'history'>('model')
+  const [tab, setTab] = useState<'model' | 'diagrams' | 'history' | 'resources'>('model')
   const [diagrams, setDiagrams] = useState<DiagramInfo[]>([])
   const [diagram, setDiagram] = useState<string | null>(null)
   const [version, setVersion] = useState(0)
@@ -55,6 +56,15 @@ export default function App() {
   const [objLoading, setObjLoading] = useState(false)
   const [objError, setObjError] = useState<string | null>(null)
   const [reveal, setReveal] = useState<Reveal>(null)
+  // model federation (feature "resources"): the model's files, the project's root models, extra tree roots
+  const [resources, setResources] = useState<Resources | null>(null)
+  const [resourcesError, setResourcesError] = useState<string | null>(null)
+  const [rootModels, setRootModels] = useState<RootModel[]>([])
+  const [external, setExternal] = useState<string[]>([])
+  const [switching, setSwitching] = useState<string | null>(null)
+  const resourceMap = useMemo(() => new Map((resources?.resources ?? []).map((r) => [r.uri, r])), [resources])
+  const resourceMapRef = useRef(resourceMap)
+  resourceMapRef.current = resourceMap
   const [browse, setBrowse] = useState<{ data: BrowseResult | null; loading: boolean; error: string | null }>({
     data: null,
     loading: false,
@@ -131,6 +141,49 @@ export default function App() {
   useEffect(() => {
     if (diagram) rememberRecent(diagram)
   }, [diagram])
+
+  const hasResources = tool.has('resources')
+  const loadResources = useCallback(() => {
+    api
+      .resources()
+      .then((r) => {
+        setResources(r)
+        setResourcesError(null)
+      })
+      .catch((e) => setResourcesError(String(e)))
+    api
+      .models()
+      .then((m) => setRootModels(m.models))
+      .catch(() => {})
+  }, [])
+  const [resourcesVersion, setResourcesVersion] = useState(0)
+  useEffect(() => {
+    if (hasResources) loadResources()
+  }, [hasResources, resourcesVersion, loadResources])
+  // dirty flags follow the edits: re-read the file list shortly after changes while the tab is shown
+  const resourcesTimer = useRef<number | undefined>(undefined)
+  const tabRef = useRef(tab)
+  tabRef.current = tab
+  const resourcesSoon = useCallback(() => {
+    if (!toolRef.current.has('resources') || tabRef.current !== 'resources') return
+    window.clearTimeout(resourcesTimer.current)
+    resourcesTimer.current = window.setTimeout(() => setResourcesVersion((v) => v + 1), 800)
+  }, [])
+  useEffect(() => {
+    if (tab === 'resources') setResourcesVersion((v) => v + 1)
+  }, [tab])
+
+  /** Switch the session's model (everyone on this backend follows through the feed's "model" event). */
+  const switchModel = useCallback(async (m: string) => {
+    setSwitching(m)
+    try {
+      await api.openModel(m)
+    } catch (e) {
+      setLog(String(e))
+    } finally {
+      setSwitching(null)
+    }
+  }, [])
 
   // selection -> properties (the latest selection wins)
   useEffect(() => {
@@ -213,8 +266,22 @@ export default function App() {
         })
         return
       }
+      if (e.type === 'model') {
+        // the backend now serves another model: start over (the "reset" that follows reloads tree and views)
+        setDiagram(null)
+        setSelectedId(null)
+        setExternal([])
+        setResources(null)
+        setStatus((s) => (s ? { ...s, model: e.model, aird: e.model } : s)) // remounts the tree before the reset
+        api.status().then(setStatus).catch(() => {})
+        api.diagrams().then(setDiagrams).catch(() => {})
+        setResourcesVersion((v) => v + 1)
+        setLog(`opened ${e.model.split('/').pop()}`)
+        return
+      }
       setLive({ ok: true, last: e })
       if (e.type === 'reset') {
+        resourcesSoon()
         setVersion((v) => v + 1)
         setPropsVersion((v) => v + 1)
         setTreeRefresh((r) => ({ ids: null, token: (r?.token ?? 0) + 1 }))
@@ -230,9 +297,10 @@ export default function App() {
       }
       if (selectedRef.current && touched.includes(selectedRef.current)) setPropsVersion((v) => v + 1)
       if (e.treeParents.length) setTreeRefresh((r) => ({ ids: e.treeParents, token: (r?.token ?? 0) + 1 }))
+      resourcesSoon()
     }
     return () => es.close()
-  }, [])
+  }, [resourcesSoon])
 
   // presence: tell the others where we are (on every move) and that we are still here (heartbeat)
   useEffect(() => {
@@ -285,6 +353,10 @@ export default function App() {
     setTab('model')
     try {
       const o = await api.object(id, filtersCsvRef.current)
+      const res = o.resource ? resourceMapRef.current.get(o.resource) : undefined
+      if (res && (res.kind === 'import' || res.kind === 'profile' || res.kind === 'library')) {
+        setExternal((x) => (x.includes(res.uri) ? x : [...x, res.uri]))
+      }
       const steps = o.treePath.steps
       const firstHidden = steps.findIndex((s) => s.hiddenBy?.length)
       const visible = firstHidden < 0 ? steps : steps.slice(0, firstHidden)
@@ -305,6 +377,25 @@ export default function App() {
       setLog(String(e))
     }
   }, [])
+
+  /** Resources tab: a file's roots in the model tree (another file's roots are added as extra tree roots). */
+  const revealResource = (r: ModelResource) => {
+    if (r.kind === 'diagrams') {
+      const d = r.roots.find((x) => diagrams.some((dd) => dd.uid === x.id))
+      if (d) setDiagram(d.id)
+      else setLog(`${r.name ?? r.uri}: no diagram of this model in it`)
+      return
+    }
+    const first = r.roots[0]
+    if (!first) {
+      setLog(`${r.name ?? r.uri} has no model elements`)
+      return
+    }
+    if (r.kind === 'import' || r.kind === 'profile' || r.kind === 'library') {
+      setExternal((x) => (x.includes(r.uri) ? x : [...x, r.uri]))
+    }
+    void selectAndReveal(first.id)
+  }
 
   const liftFilters = () => {
     if (!hiddenNotice) return
@@ -455,6 +546,27 @@ export default function App() {
         >
           <House size={15} />
         </button>
+        {hasResources && rootModels.length > 0 && (
+          <select
+            className="model-select"
+            value={status?.model ?? ''}
+            disabled={!!switching}
+            title="The model this session works on (root models of the workspace; switching applies to everyone here)"
+            onChange={(e) => void switchModel(e.target.value)}
+          >
+            {[...new Set(rootModels.map((m) => m.project))].map((p) => (
+              <optgroup key={p} label={p}>
+                {rootModels
+                  .filter((m) => m.project === p)
+                  .map((m) => (
+                    <option key={m.model} value={m.model}>
+                      {m.name}
+                    </option>
+                  ))}
+              </optgroup>
+            ))}
+          </select>
+        )}
         <div className="title">{current ? current.name : diagram ? '…' : 'Home'}</div>
         <div className="actions">
           <button
@@ -493,7 +605,7 @@ export default function App() {
         {!leftOpen && (
           <button className="rail" onClick={() => setLeftOpen(true)} title="Show the panel ([)">
             <PanelLeftOpen size={15} />
-            <span>{tab === 'model' ? 'Model' : tab === 'diagrams' ? 'Diagrams' : 'History'}</span>
+            <span>{tab === 'model' ? 'Model' : tab === 'diagrams' ? 'Diagrams' : tab === 'resources' ? 'Resources' : 'History'}</span>
           </button>
         )}
         {leftOpen && <Splitter edge="right" width={leftW} min={200} max={700} initial={LEFT_W} onChange={setLeftW} />}
@@ -504,6 +616,11 @@ export default function App() {
           <button className={tab === 'diagrams' ? 'on' : ''} onClick={() => setTab('diagrams')}>
             <Workflow size={14} /> Diagrams <span className="count">{diagrams.length}</span>
           </button>
+          {hasResources && (
+            <button className={tab === 'resources' ? 'on' : ''} onClick={() => setTab('resources')} title="The files the model is made of">
+              <FolderTree size={14} /> Resources
+            </button>
+          )}
           <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>
             <HistoryIcon size={14} /> History
           </button>
@@ -531,12 +648,15 @@ export default function App() {
         )}
         <div style={{ display: tab === 'model' ? 'contents' : 'none' }}>
           <ModelTree
+            key={hasResources ? (status?.model ?? '') : ''} // another model: a fresh tree (nothing expanded)
             selectedId={selectedId}
             openDiagramUid={diagram}
             reveal={reveal}
             filters={filtersCsv}
             refresh={treeRefresh}
             marks={marks}
+            external={hasResources ? external : undefined}
+            resources={hasResources ? resourceMap : undefined}
             onSelect={(it) => {
               setSelectedId(it.id)
               setHiddenNotice(null)
@@ -557,6 +677,9 @@ export default function App() {
             onSelect={selectAndReveal}
             onOpenDiagram={setDiagram}
           />
+        )}
+        {tab === 'resources' && hasResources && (
+          <ResourcesPanel data={resources} models={rootModels} error={resourcesError} onReveal={revealResource} onSwitch={(m) => void switchModel(m)} switching={switching} />
         )}
         {tab === 'diagrams' && <DiagramList diagrams={diagrams} openUid={diagram} onOpen={setDiagram} marks={marks} />}
       </aside>
@@ -696,6 +819,9 @@ export default function App() {
           error={objError}
           browse={browse}
           onReveal={selectAndReveal}
+          resource={obj?.resource ? resourceMap.get(obj.resource) : undefined}
+          rootModels={rootModels}
+          onOpenModel={(m) => void switchModel(m)}
           lock={locks.find((l) => l.id === selectedId)}
           alsoHere={peers.filter((p) => p.selection && p.selection === selectedId).map((p) => p.user)}
           onSelect={selectAndReveal}

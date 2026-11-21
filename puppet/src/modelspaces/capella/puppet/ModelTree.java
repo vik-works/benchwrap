@@ -150,7 +150,7 @@ final class ModelTree {
         "package",
         o.eClass().getEPackage().getName(), "containingFeature", f == null ? null : f.getName(), "path", path,
         "attributes", attributes, "references", references, "representations", reps, "links", links, "treePath", Explorer.treePath(aird, o, filters), "childCount",
-        o.eContents().size());
+        o.eContents().size(), "resource", Explorer.resource(o), "readOnly", ResourceOps.readOnly(s, o));
   }
 
   /** Capella rich-text links: {@code <a href="hlink://<id>">}, id = semantic element, representation descriptor or

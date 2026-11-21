@@ -106,6 +106,26 @@ class Adapter:
                 http.post("/import", params={"path": project}, timeout=300)
             http.post("/open", params=self.handle_params(model), timeout=300)
 
+    # ------------------------------------------------------------------ model federation (feature "resources")
+    def resources(self, puppet: Puppet) -> dict:
+        """The open model's files (/resources): {model, resources:[{uri, path, kind, readOnly, dirty, roots, parent?}]}."""
+        return puppet("GET", "/resources")
+
+    def root_models(self, http: httpx.Client) -> list[dict]:
+        """The workspace's root models from /models: {model, name, project, open}, controlled fragments left out."""
+        out = []
+        for m in http.get("/models").json():
+            h = self.model_of(m)
+            if not h or m.get("fragment"):
+                continue
+            parts = h.strip("/").split("/")
+            out.append({"model": h, "name": m.get("name") or Path(h).stem, "project": m.get("project") or parts[0],
+                        "open": bool(m.get("open"))})
+        return out
+
+    def model_switched(self, model: str) -> None:
+        """The backend now serves another model: drop what the adapter cached about the previous one."""
+
     # ------------------------------------------------------------------ transport
     def send(self, http: httpx.Client, method: str, route: str, params: dict, content: bytes | None,
              headers: dict, timeout: float | None = None) -> httpx.Response:

@@ -139,11 +139,40 @@ final class ModelService {
         for (String di : dis(p)) {
           Session s = sessions.get(di);
           // "model" is the contract's handle name (docs/puppet-api.md §2.2); "aird" and "di" are aliases
-          out.add(Json.obj("model", di, "aird", di, "di", di, "open", s != null, "editor", s != null && s.editor != null));
+          IFile f = ResourcesPlugin.getWorkspace().getRoot().getFile(new Path(di));
+          out.add(Json.obj("model", di, "aird", di, "di", di, "open", s != null, "editor", s != null && s.editor != null,
+              "project", p.getName(), "name", f.getFullPath().removeFileExtension().lastSegment(), "fragment",
+              isFragment(f)));
         }
       }
     }
     return out;
+  }
+
+  /**
+   * Whether a .di is the sash file of a controlled fragment, not a root model: some other .uml of its project holds
+   * its .uml's root through a containment proxy ({@code <packagedElement href="Sub.uml#id"/>}). Read as text, without
+   * loading the models (so /models stays cheap); Papyrus itself only knows this once the parent model is loaded.
+   */
+  static boolean isFragment(IFile di) {
+    String stem = di.getFullPath().removeFileExtension().lastSegment();
+    java.util.regex.Pattern containment = java.util.regex.Pattern.compile(
+        "<(packagedElement|nestedPackage|packagedElements|ownedElement)\\b[^>]*href=\"(?:[^\"]*/)?"
+            + java.util.regex.Pattern.quote(URI.encodeSegment(stem, false)) + "\\.uml#");
+    try {
+      for (IResource r : di.getParent().members()) {
+        if (r instanceof IFile && "uml".equals(r.getFileExtension())
+            && !r.getFullPath().removeFileExtension().lastSegment().equals(stem)) {
+          String text = java.nio.file.Files.readString(r.getLocation().toFile().toPath());
+          if (containment.matcher(text).find()) {
+            return true;
+          }
+        }
+      }
+    } catch (CoreException | java.io.IOException | RuntimeException e) {
+      return false;
+    }
+    return false;
   }
 
   private static List<String> dis(IProject p) throws CoreException {
@@ -362,10 +391,22 @@ final class ModelService {
     return Json.obj("id", id(o), "name", name(o), "type", typeName(o), "icon", Icons.key(s, o));
   }
 
-  /** Find an element by its xmi:id in any of the model's own resources (.uml, .notation, .di). */
+  /**
+   * Find an element by its xmi:id in the model's workspace resources (.uml, .notation, .di, fragments, imported
+   * models), then in the others (profiles and libraries from pathmap:// or plugins), which the tree shows on request.
+   */
   static EObject find(Session s, String id) {
-    for (Resource r : new ArrayList<>(s.modelSet.getResources())) {
+    List<Resource> rs = new ArrayList<>(s.modelSet.getResources());
+    for (Resource r : rs) {
       if (r.getURI().isPlatformResource()) {
+        EObject o = r.getEObject(id);
+        if (o != null) {
+          return o;
+        }
+      }
+    }
+    for (Resource r : rs) {
+      if (!r.getURI().isPlatformResource() && r.isLoaded()) {
         EObject o = r.getEObject(id);
         if (o != null) {
           return o;
@@ -413,13 +454,14 @@ final class ModelService {
     m.put("icon", Icons.key(s, o));
     m.put("metaclass", o.eClass().getName());
     m.put("stereotypes", stereotypes(o));
+    m.put("resource", ResourceOps.uri(o)); // the file it lives in (model federation: fragments, imports, profiles)
     return m;
   }
 
   /** A diagram as a tree row / representation reference ({kind:representation, id = diagram uid, name, type}). */
   static Map<String, Object> repItem(Session s, Diagram d) {
     return Json.obj("kind", "representation", "id", id(d), "name", d.getName(), "type", kindName(d), "icon",
-        Icons.key(s, d), "childCount", 0);
+        Icons.key(s, d), "childCount", 0, "resource", ResourceOps.uri(d));
   }
 
   /** Diagrams shown under an element in the model explorer: those it owns (Papyrus' owner, else the context). */
@@ -435,16 +477,18 @@ final class ModelService {
   }
 
   /**
-   * Lazy tree, Capella's shape: {parent, offset, total, hidden, items}. No id: the model root(s). Children of an
-   * element: its owned elements (not profile applications), then the diagrams it owns.
+   * Lazy tree, Capella's shape: {parent, offset, total, hidden, items}. No id: the model root, then the roots of the
+   * resources in {@code external} (csv of resource URIs, or "all": imported models, profiles, libraries). Children of
+   * an element: its owned elements (not profile applications), then the diagrams it owns.
    */
-  static Object tree(String di, String id, int offset, int limit) {
+  static Object tree(String di, String id, int offset, int limit, String external) {
     Session s = session(di);
     List<Map<String, Object>> all = new ArrayList<>();
     if (id == null || id.isEmpty()) {
       if (root(s) != null) {
         all.add(item(s, root(s)));
       }
+      all.addAll(ResourceOps.externalRoots(s, external)); // imports, profiles, libraries the client asked to see
     } else {
       EObject o = find(s, id);
       for (EObject c : children(o)) {
@@ -475,7 +519,8 @@ final class ModelService {
   static List<Diagram> diagramsOf(Session s) {
     List<Diagram> out = new ArrayList<>();
     for (Resource r : new ArrayList<>(s.modelSet.getResources())) {
-      if (r.getURI().isPlatformResource() && "notation".equals(r.getURI().fileExtension())) {
+      if (r.getURI().isPlatformResource() && "notation".equals(r.getURI().fileExtension())
+          && ResourceOps.ownDiagrams(s, r)) {
         for (EObject o : r.getContents()) {
           if (o instanceof Diagram) {
             out.add((Diagram) o);
