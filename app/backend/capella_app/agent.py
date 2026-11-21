@@ -10,12 +10,12 @@ approves, or rejects with a comment and the model revises. Thinking (reasoning b
 switch with a token budget: the larger models are much better with it on.
 
 Any OpenAI-compatible chat endpoint with tool calls will do (AGENT_BASE_URL, AGENT_MODEL, AGENT_API_KEY); the default
-is a local giq server. The language model only ever *reads* the model (search, inspect, what Capella offers to create
+is a local giq server. The language model only ever *reads* the model (search, inspect, what the tool offers to create
 where, what is on the diagram at hand) and *proposes* a plan. The plan is checked against the model before anyone
-sees it (ids exist, each new element's type is one Capella's own "Add Capella Element" menu offers under its parent);
-problems go back to the model to fix. Applying an approved plan involves no language model at all: each step is an
-ordinary puppet operation (attributed, undoable, in the history). Verifying re-reads what the steps touched and
-compares, then asks the model whether the result does what was asked.
+sees it (ids exist, each new element's type is one the tool itself offers under its parent: Capella's "Add Capella
+Element" menu, Papyrus' /creatable; see adapters/); problems go back to the model to fix. Applying an approved plan
+involves no language model at all: each step is an ordinary puppet operation (attributed, undoable, in the history).
+Verifying re-reads what the steps touched and compares, then asks the model whether the result does what was asked.
 """
 
 import json
@@ -47,36 +47,17 @@ def _choose(model: str | None, thinking: bool | None) -> tuple[str, bool]:
 # call(method, route, **params) -> json: the backend's puppet() (aird filled in); body via content=
 Puppet = Callable[..., Any]
 
-SYSTEM = """You are a modelling assistant for a Capella model (Arcadia method, MBSE). You change it for the user through
-tools, in two phases. Never invent ids: use ids from tool results, or "$<ref>" for an element an earlier step creates.
+# The system prompt, the type examples and how elements are created come from the tool's adapter (adapters/).
+Tool = Any
 
-Phase "understand" (the user made a new request, or corrected your understanding):
-- Look up everything the request refers to: find_elements, list_children, get_element, current_diagram.
-- Then call confirm_needs and stop. Say what you understood in model terms (which elements, where), the assumptions
-  you made, and questions you cannot decide yourself.
-- A name found in several places or layers when the request does not say which one: that is a question.
-- Something the request refers to does not exist: say so as a question. A request missing what you need (where to
-  put a new element, which layer, which name) is a question too. Do not fill gaps with guesses.
-
-Phase "plan" (the user confirmed, or rejected a plan with a comment):
-- For every parent you create under, call what_can_i_create(parent_id) and use one of its types, spelled exactly.
-- Call propose_plan with all steps. Nothing changes until the user approves.
-- A rejected plan comes with the user's comment: revise the plan accordingly.
-
-Steps: {"op":"create","ref":"f1","parent":"<id or $ref>","type":"<from what_can_i_create>","name":"..."},
-{"op":"rename","id":"<id or $ref>","name":"..."}, {"op":"set","id":"...","feature":"<attribute name>","value":"..."},
-{"op":"delete","id":"..."}. A later step may use "$f1" for the element step "f1" creates.
-Arcadia layers: Operational Analysis (OA), System Analysis (SA), Logical Architecture (LA), Physical Architecture (PA).
-Keep your text short."""
-
-TOOLS = [
+def _tool_defs(ad: Tool) -> list[dict]:
+    return [
     {"type": "function", "function": {
         "name": "find_elements",
-        "description": "Search the model by name (substring, case-insensitive). Returns id, name, type, path, layer.",
+        "description": "Search the model by name (substring, case-insensitive). Returns " + ", ".join(ad.search_fields) + ".",
         "parameters": {"type": "object", "properties": {
             "query": {"type": "string", "description": "part of the name"},
-            "type": {"type": "string", "description": "optional metaclass, e.g. SystemFunction, LogicalComponent, "
-                                                       "AbstractFunction (any function), Component"}},
+            "type": {"type": "string", "description": ad.type_hint}},
             "required": ["query"]}}},
     {"type": "function", "function": {
         "name": "get_element",
@@ -88,7 +69,7 @@ TOOLS = [
         "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}},
     {"type": "function", "function": {
         "name": "what_can_i_create",
-        "description": "The element types Capella allows to create directly under this parent.",
+        "description": ad.creatable_hint,
         "parameters": {"type": "object", "properties": {"parent_id": {"type": "string"}}, "required": ["parent_id"]}}},
     {"type": "function", "function": {
         "name": "current_diagram",
@@ -115,15 +96,15 @@ TOOLS = [
                 "value": {"type": "string"}, "why": {"type": "string"}},
                 "required": ["op"]}}},
             "required": ["summary", "steps"]}}},
-]
+    ]
 
 
 READ_TOOLS = ("find_elements", "get_element", "list_children", "what_can_i_create", "current_diagram")
 
 
-def _tools(phase: str) -> list[dict]:
+def _tools(ad: Tool, phase: str) -> list[dict]:
     final = "confirm_needs" if phase == "understand" else "propose_plan"
-    return [t for t in TOOLS if t["function"]["name"] in READ_TOOLS or t["function"]["name"] == final]
+    return [t for t in _tool_defs(ad) if t["function"]["name"] in READ_TOOLS or t["function"]["name"] == final]
 
 
 def _llm(messages: list[dict], tools: list[dict] | None, model: str, thinking: bool = False) -> tuple[dict, dict, float]:
@@ -164,13 +145,12 @@ def _short(v: Any, n: int = 160) -> Any:
     return v
 
 
-def _find(puppet: Puppet, query: str, type: str | None = None) -> dict:
+def _find(puppet: Puppet, ad: Tool, query: str, type: str | None = None) -> dict:
     params = {"q": query, "limit": 12}
     if type:
         params["type"] = type
     r = puppet("GET", "/search", **params)
-    return {"total": r["total"], "results": [{k: x[k] for k in ("id", "name", "type", "path", "layer")}
-                                             for x in r["results"]]}
+    return {"total": r["total"], "results": [ad.search_result(x) for x in r["results"]]}
 
 
 def _get(puppet: Puppet, id: str) -> dict:
@@ -182,53 +162,39 @@ def _get(puppet: Puppet, id: str) -> dict:
         if r.get("targets"):
             refs[r["name"]] = [{"id": t["id"], "name": t.get("name"), "type": t.get("type")} for t in r["targets"][:8]]
     return {"id": o["id"], "name": o.get("name"), "type": o.get("type"),
+            **({"stereotypes": o["stereotypes"]} if o.get("stereotypes") else {}),
             "path": " › ".join(p.get("name") or p.get("type") for p in o.get("path", [])[:-1]),
             "attributes": attrs, "references": refs, "children": o.get("childCount")}
 
 
-def _creatable(puppet: Puppet, parent_id: str) -> list[str]:
-    m = puppet("GET", "/menu", where="tree", target=parent_id)
-    for it in m.get("items", []):
-        if it.get("label") == "Add Capella Element":
-            return [c["label"] for c in it.get("children") or [] if not c.get("sep") and c.get("enabled")]
-    return []
-
-
-def _diagram(puppet: Puppet, diagram: str | None) -> dict:
+def _diagram(puppet: Puppet, ad: Tool, diagram: str | None) -> dict:
     if not diagram:
         return {"diagram": None, "note": "the user has no diagram open"}
-    els = puppet("GET", "/elements", uid=diagram)
-    seen, out = set(), []
-    for e in els:
-        sid = e.get("targetId")
-        if not sid or sid in seen or e.get("kind") == "DEdge" and len(out) > 60:
-            continue
-        seen.add(sid)
-        out.append({"id": sid, "name": e.get("name"), "type": e.get("targetType")})
-    return {"diagram": diagram, "elements": out[:120]}
+    return ad.current_diagram(puppet, diagram)
 
 
-def _run_tool(puppet: Puppet, name: str, args: dict, diagram: str | None) -> Any:
+def _run_tool(puppet: Puppet, ad: Tool, name: str, args: dict, diagram: str | None) -> Any:
     if name == "find_elements":
-        return _find(puppet, args.get("query", ""), args.get("type"))
+        return _find(puppet, ad, args.get("query", ""), args.get("type"))
     if name == "get_element":
         return _get(puppet, args["id"])
     if name == "list_children":
         r = puppet("GET", "/tree", id=args["id"], limit=100)
         return {"id": args["id"], "total": r.get("total"),
-                "children": [{"id": c["id"], "name": c.get("name"), "type": c.get("type"), "children": c.get("childCount")}
+                "children": [{"id": c["id"], "name": c.get("name"), "type": c.get("type"), "children": c.get("childCount"),
+                              **({"stereotypes": c["stereotypes"]} if c.get("stereotypes") else {})}
                              for c in r.get("items", []) if c.get("kind") == "object"]}
     if name == "what_can_i_create":
-        return {"parent_id": args["parent_id"], "types": _creatable(puppet, args["parent_id"])}
+        return {"parent_id": args["parent_id"], "types": ad.creatable(puppet, args["parent_id"])}
     if name == "current_diagram":
-        return _diagram(puppet, diagram)
+        return _diagram(puppet, ad, diagram)
     raise ValueError(f"unknown tool {name}")
 
 
 # --------------------------------------------------------------------------------------------------- planning
 
 
-def _check_plan(puppet: Puppet, plan: dict) -> list[str]:
+def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
     """What is wrong with the plan, as the model can fix it (empty: fine)."""
     problems: list[str] = []
     refs: set[str] = set()
@@ -256,7 +222,7 @@ def _check_plan(puppet: Puppet, plan: dict) -> list[str]:
 
         if op == "create":
             if known(s.get("parent"), "parent") and not s["parent"].startswith("$"):
-                allowed = _creatable(puppet, s["parent"])
+                allowed = ad.creatable(puppet, s["parent"])
                 if s.get("type") not in allowed:
                     problems.append(f"step {i}: '{s.get('type')}' cannot be created under {s['parent']}; "
                                     f"allowed: {', '.join(allowed) or 'nothing'}")
@@ -304,18 +270,18 @@ def _label(puppet: Puppet, plan: dict) -> None:
             s["label"] = f"Delete {name(s.get('id'))}"
 
 
-def plan(puppet: Puppet, request: str, history: list[dict], diagram: str | None, selection: str | None,
+def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: str | None, selection: str | None,
          model: str | None = None, phase: str = "understand", thinking: bool | None = None) -> dict:
     """One phase of the conversation. Returns {"kind": "confirm"|"plan"|"answer"|"error", ...}, trace and usage."""
     model, thinking = _choose(model, thinking)
-    tools = _tools(phase)
+    tools = _tools(ad, phase)
     context = []
     if diagram:
         context.append(f"Open diagram: {diagram} (current_diagram lists its elements).")
     if selection:
         context.append(f"Selected element id: {selection}.")
     context.append(f"Current phase: {phase}.")
-    messages = [{"role": "system", "content": SYSTEM + "\n" + " ".join(context)}]
+    messages = [{"role": "system", "content": ad.system_prompt + "\n" + " ".join(context)}]
     messages += [m for m in history if m.get("role") in ("user", "assistant") and m.get("content")]
     messages.append({"role": "user", "content": request})
     trace: list[dict] = []
@@ -361,7 +327,7 @@ def plan(puppet: Puppet, request: str, history: list[dict], diagram: str | None,
                 if name not in [t["function"]["name"] for t in tools]:
                     result = {"error": f"{name} is not available in phase '{phase}'"}
                 elif name == "propose_plan":
-                    problems = _check_plan(puppet, args)
+                    problems = _check_plan(puppet, ad, args)
                     if not problems:
                         trace[-1]["plan_ok"] = True
                         _label(puppet, args)
@@ -371,7 +337,7 @@ def plan(puppet: Puppet, request: str, history: list[dict], diagram: str | None,
                     trace[-1].setdefault("plan_problems", []).extend(problems)
                 else:
                     try:
-                        result = _run_tool(puppet, name, args, diagram)
+                        result = _run_tool(puppet, ad, name, args, diagram)
                     except Exception as e:  # noqa: BLE001 - reported to the model, which can try otherwise
                         result = {"error": str(e)[:300]}
             messages.append({"role": "tool", "tool_call_id": c.get("id", name), "name": name,
@@ -383,7 +349,7 @@ def plan(puppet: Puppet, request: str, history: list[dict], diagram: str | None,
 # ------------------------------------------------------------------------------------------- apply and verify
 
 
-def apply(puppet: Puppet, steps: list[dict], client: str | None, user: str | None) -> dict:
+def apply(puppet: Puppet, ad: Tool, steps: list[dict], client: str | None, user: str | None) -> dict:
     """Run an approved plan, step by step, as ordinary attributed operations. Stops at the first failure."""
     who = urllib.parse.quote(f"{urllib.parse.unquote(user or 'someone')} (assistant)")
     refs: dict[str, str] = {}
@@ -397,14 +363,10 @@ def apply(puppet: Puppet, steps: list[dict], client: str | None, user: str | Non
         try:
             if op == "create":
                 parent = resolve(s["parent"])
-                r = puppet("POST", "/menuRun", where="tree", target=parent, client_id=client, user=who,
-                           content=json.dumps({"path": ["Add Capella Element", s["type"]]}).encode())
-                if not r.get("created"):
-                    raise RuntimeError(f"Capella created no {s['type']}")
-                new = r["created"][0]
+                new, named = ad.create(puppet, parent, s["type"], s.get("name"), client, who)
                 if s.get("ref"):
                     refs[s["ref"]] = new
-                if s.get("name"):
+                if s.get("name") and not named:
                     puppet("POST", "/set", client_id=client, user=who,
                            content=json.dumps({"id": new, "feature": "name", "value": s["name"], "force": True}).encode())
                 results.append({"step": i, "ok": True, "id": new})
@@ -419,7 +381,7 @@ def apply(puppet: Puppet, steps: list[dict], client: str | None, user: str | Non
                 id_ = resolve(s["id"])
                 r = puppet("POST", "/deleteElement", id=id_, client_id=client, user=who)
                 if not r.get("executed"):
-                    raise RuntimeError("Capella did not delete it")
+                    raise RuntimeError(f"{ad.tool_name} did not delete it")
                 results.append({"step": i, "ok": True, "id": id_})
             else:
                 raise ValueError(f"unknown op {op}")
@@ -429,7 +391,7 @@ def apply(puppet: Puppet, steps: list[dict], client: str | None, user: str | Non
     return {"results": results, "refs": refs, "done": all(r["ok"] for r in results) and len(results) == len(steps)}
 
 
-def verify(puppet: Puppet, request: str, steps: list[dict], applied: dict, model: str | None = None) -> dict:
+def verify(puppet: Puppet, ad: Tool, request: str, steps: list[dict], applied: dict, model: str | None = None) -> dict:
     """Re-read what the steps touched and compare; then ask the model whether the request is fulfilled."""
     refs = applied.get("refs", {})
     checks = []

@@ -29,7 +29,9 @@ def text(label: str) -> tuple[float, float]:
     return float(w), float(h)
 
 
-def build(notation: dict) -> dict:
+def build(notation: dict, edge_label_suffix: str | None = ":6001", sirius_ports: bool = True) -> dict:
+    """edge_label_suffix: which of an edge's labels is its name label (Sirius: GMF visual ID 6001); None = all.
+    sirius_ports: Sirius' border-node placement rule (10px port 2px outside); else ports sit centred on the border."""
     nodes = {n["uid"]: n for n in notation["nodes"]}
 
     def visible(uid):  # an element is shown only if it and all its ancestors are visible
@@ -77,7 +79,7 @@ def build(notation: dict) -> dict:
                 continue
             pw, ph = n["abs"][2], n["abs"][3]
             # Sirius puts a 10px port 2px outside the border (Bounds -2); 1px component ports sit 1px inside.
-            offset = -(pw - 2) if pw >= 4 else -2
+            offset = (-(pw - 2) if pw >= 4 else -2) if sirius_ports else -pw / 2
             parent["ports"].append({"id": n["uid"], "width": pw, "height": ph,
                                     "layoutOptions": {"borderOffset": offset}})
         else:
@@ -104,7 +106,7 @@ def build(notation: dict) -> dict:
         if e["visible"] and e["source"] in ids and e["target"] in ids:
             edge = {"id": e["uid"], "sources": [e["source"]], "targets": [e["target"]]}
             labs = [dict(l, layoutOptions={"edgeLabels.placement": "CENTER"}) for l in labels_by_owner.get(e["uid"], [])
-                    if l["id"].endswith(":6001")]
+                    if edge_label_suffix is None or l["id"].endswith(edge_label_suffix)]
             if labs:
                 edge["labels"] = labs
             root["edges"].append(edge)

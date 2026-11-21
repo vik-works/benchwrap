@@ -24,7 +24,7 @@ import subprocess
 import time
 import unicodedata
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 QUIET_S = float(os.environ.get("HISTORY_QUIET_S", "1.5"))
 COMMITTER = {"GIT_COMMITTER_NAME": "BenchWrap", "GIT_COMMITTER_EMAIL": "benchwrap@benchwrap.local"}
@@ -54,8 +54,10 @@ def describe(d: dict) -> str:
 
 class Historian:
     def __init__(self, model_dir: str, save: Callable[[], dict], diagram_name: Callable[[str], str | None],
-                 broadcast: Callable[[dict], None]):
+                 broadcast: Callable[[dict], None], vocabulary: Callable[[], Any]):
+        """vocabulary() -> the tool adapter: route_fact(route), is_undo / is_import / is_auxiliary(route)."""
         self.dir = Path(model_dir)
+        self.vocabulary = vocabulary
         self.save = save
         self.diagram_name = diagram_name
         self.broadcast = broadcast
@@ -151,36 +153,29 @@ class Historian:
     def _message(self, author: str, entries: list[dict]) -> tuple[str, str]:
         lines: list[str] = []
         firsts: list[str] = []
+        v = self.vocabulary()
         for e in entries:
             details = sorted(e.get("details") or [], key=lambda d: d.get("id") != e.get("target"))  # edited element first
             facts = [describe(d) + f" [{d['id']}]" for d in details]
             if e.get("summary"):  # the puppet's own one-liner for gestures (drop, reconnect): what the person did
                 facts.insert(0, e["summary"] + (f" [{e['target']}]" if e.get("target") else ""))
             if not facts:
-                if e.get("route") == "/layout" and e.get("diagrams"):
-                    facts = [f"Lay out diagram “{self.diagram_name(d) or d}” [{d}]" for d in e["diagrams"]]
-                elif e.get("route") == "/createDiagram" and e.get("diagrams"):
-                    facts = [f"Create diagram “{self.diagram_name(d) or d}” [{d}]" for d in e["diagrams"]]
-                elif e.get("route") in ("/route", "/autoRoute") and e.get("diagrams"):
-                    facts = [f"Route edges in diagram “{self.diagram_name(d) or d}” [{d}]" for d in e["diagrams"]]
-                elif e.get("route") == "/pin" and e.get("diagrams"):
-                    facts = [f"Pin / unpin elements in diagram “{self.diagram_name(d) or d}” [{d}]" for d in e["diagrams"]]
-                elif e.get("route") == "/move" and e.get("diagrams"):
-                    facts = [f"Move elements in diagram “{self.diagram_name(d) or d}” [{d}]" for d in e["diagrams"]]
-                elif e.get("diagrams"):
-                    facts = [f"Change diagram “{self.diagram_name(d) or d}” [{d}]" for d in e["diagrams"]]
+                # notation-only changes: worded per route by the tool's adapter ("Lay out diagram", "Move elements …")
+                what = v.route_fact(e.get("route")) or "Change diagram"
+                if e.get("diagrams"):
+                    facts = [f"{what} “{self.diagram_name(d) or d}” [{d}]" for d in e["diagrams"]]
                 else:
                     facts = [f"{e.get('route')}: {len(e.get('objects') or {})} elements"]
-            if (e.get("route") or "").startswith("/undo"):
+            if v.is_undo(e.get("route")):
                 facts = ["Undo: " + f for f in facts]
-            if (e.get("route") or "").startswith("/import"):
+            if v.is_import(e.get("route")):
                 facts = [f"Import from {e.get('branch') or 'branch'}: " + f for f in facts]
             who = "" if (e.get("user") or "anonymous") == author else f" ({e.get('user') or 'anonymous'})"
             lines.append(f"#{e['seq']} {e.get('route')}{who}")
             lines += [f"  - {f}" for f in facts]
-            if e.get("route") == "/autoRoute" and len(entries) > 1:
+            if v.is_auxiliary(e.get("route")) and len(entries) > 1:
                 continue  # follows a gesture in the same commit: listed above, not worth the subject line
-            if (e.get("route") or "").startswith("/import"):
+            if v.is_import(e.get("route")):
                 firsts.append(f"Import {len(facts)} changes from {e.get('branch') or 'a branch'}")
             else:
                 firsts.append(facts[0].rsplit(" [", 1)[0])

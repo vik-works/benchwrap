@@ -87,6 +87,9 @@ final class PuppetServer {
       case "/health":
         result = Json.obj("ok", true, "mode", PuppetApplication.mode);
         break;
+      case "/capabilities":
+        result = capabilities();
+        break;
       case "/stats":
         result = ModelService.stats();
         break;
@@ -349,6 +352,23 @@ final class PuppetServer {
       send(ex, code, "application/json", bytes(Json.write(Json.obj("error", String.valueOf(e), "trace", sw.toString(),
           "interactions", Ui.drainEvents()))), t);
     }
+  }
+
+  /** What this puppet is and which optional parts of the HTTP contract it offers (docs/puppet-api.md §4). */
+  private static Map<String, Object> capabilities() {
+    String version = "7.0.1";
+    org.osgi.framework.Bundle b = org.eclipse.core.runtime.Platform.getBundle("org.polarsys.capella.core.data.gen");
+    if (b != null) {
+      org.osgi.framework.Version v = b.getVersion();
+      version = v.getMajor() + "." + v.getMinor() + "." + v.getMicro();
+    }
+    return Json.obj("tool", "capella", "toolName", "Capella", "toolVersion", version, "modelHandle", "aird",
+        "modelFiles", List.of(".aird"),
+        "features", List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes", "move", "delete",
+            "palette", "layout", "notes", "home", "scenario", "tables", "browse", "menus", "import", "treeFilters",
+            "filters", "createDiagram", "drop", "reconnect", "pin", "file", "directEdit"),
+        "diagramKinds", Json.obj("sequence", List.of("Scenario", "Sequence")),
+        "labelTypes", Json.obj("edgeName", "6001"));
   }
 
   private static String req(Map<String, String> q, String key) {

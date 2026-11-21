@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { stereotypeNames } from './tool'
 import { dnd, TREE_MIME } from './dnd'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -163,13 +164,14 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
                 >
                   {hasKids ? (open ? <ChevronDown size={14} /> : <ChevronRight size={14} />) : ''}
                 </span>
-                <Icon k={item.icon} type={item.type} rep={isRep} />
+                <Icon k={item.icon} type={stereotypeNames(item.stereotypes)[0] ?? item.type} rep={isRep} />
                 <span className="label">
+                  {item.stereotypes?.length ? <span className="muted small stereo">«{stereotypeNames(item.stereotypes).join(', ')}» </span> : null}
                   {item.name || <i className="muted">{item.type}</i>}
                   {isRep && item.type && <span className="muted small"> {item.type}</span>}
                 </span>
                 <PeerDots names={marks?.get(item.id) ?? []} />
-                {hasKids && <span className="count">{item.childCount}</span>}
+                {hasKids && item.countKnown !== false && <span className="count">{item.childCount}</span>}
               </div>
               {open && renderLevel(item.id, depth + 1)}
             </div>
@@ -202,7 +204,7 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
   )
 }
 
-/** Two-letter badge from a Capella metaclass name: PhysicalComponent -> PC, LogicalFunction -> LF. */
+/** Two-letter badge from a metaclass (or stereotype) name: PhysicalComponent -> PC, LogicalFunction -> LF. */
 export function badge(type: string | null | undefined): string {
   if (!type) return '?'
   const caps = type.replace(/[^A-Z]/g, '')

@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { useTool } from './tool'
 import { useEffect, useState } from 'react'
 import { ArrowRight, Check, GitBranch, LocateFixed, Workflow } from 'lucide-react'
 import { api, type HistoryInfo } from './api'
@@ -25,6 +26,7 @@ function ago(t: number): string {
 
 /** The model's git history (written by the historian), newest first; element ids in commit lines are links. */
 export function History({ version, diagramIds, onSelect, onOpenDiagram }: Props) {
+  const tool = useTool()
   const [data, setData] = useState<HistoryInfo | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [, tick] = useState(0)
@@ -39,7 +41,7 @@ export function History({ version, diagramIds, onSelect, onOpenDiagram }: Props)
   if (!data.enabled) return <div className="tree muted pad small">No git working tree at {data.dir}: history is off.</div>
   return (
     <div className="tree history">
-      <Incoming version={version} onSelect={onSelect} />
+      {tool.has('import') && <Incoming version={version} onSelect={onSelect} />}
       {data.remote && (
         <div className="remote-status small">
           <span className="mono"><GitBranch size={13} /> {data.remote.branch}</span>

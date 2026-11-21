@@ -2,12 +2,14 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+import { useTool } from './tool'
 import { useState } from 'react'
 import { ChevronDown, Plus } from 'lucide-react'
 import { api, type DiagramKind } from './api'
 
 /** "New diagram" on a model element: the representation kinds Sirius/Capella allow there, created by the puppet. */
 export function NewDiagram({ id, onCreated }: { id: string; onCreated: (uid: string, name: string) => void }) {
+  const tool = useTool()
   const [kinds, setKinds] = useState<DiagramKind[] | null>(null)
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
@@ -23,7 +25,7 @@ export function NewDiagram({ id, onCreated }: { id: string; onCreated: (uid: str
       </button>
       {open && (
         <div className="kinds">
-          {!kinds && !error && <div className="muted small">asking Capella…</div>}
+          {!kinds && !error && <div className="muted small">asking {tool.name}…</div>}
           {kinds && !kinds.length && <div className="muted small">no diagram kind can be created on this element</div>}
           {error && <div className="error small">{error}</div>}
           {kinds?.map((k) => (

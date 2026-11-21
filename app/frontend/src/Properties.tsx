@@ -12,6 +12,7 @@ import { RichEditor } from './RichEditor'
 import { Section } from './Section'
 import { SemanticBrowser } from './SemanticBrowser'
 import { NewDiagram } from './NewDiagram'
+import { stereotypeNames, useTool } from './tool'
 
 type Props = {
   obj: ObjectProps | null
@@ -39,6 +40,7 @@ export function Properties(props: Props) {
 type Attr = ObjectProps['attributes'][number]
 
 function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSelect, onOpenRepresentation, onCreatedDiagram }: Props & { obj: ObjectProps }) {
+  const tool = useTool()
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const [conflict, setConflict] = useState<{ feature: string; mine: unknown; c: Conflict } | null>(null)
@@ -115,7 +117,7 @@ function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSel
   return (
     <div className={`props${loading ? ' stale' : ''}`}>
       <div className="props-head">
-        <Icon k={obj.icon} type={obj.type} big />
+        <Icon k={obj.icon} type={stereotypeNames(obj.stereotypes)[0] ?? obj.type} big />
         <div style={{ flex: 1, minWidth: 0 }}>
           {editing === 'name' ? (
             <input
@@ -140,6 +142,7 @@ function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSel
             </div>
           )}
           <div className="muted small">
+            {obj.stereotypes?.length ? <span title={obj.stereotypes.join(', ')}>«{stereotypeNames(obj.stereotypes).join(', ')}» </span> : null}
             {obj.type} <span className="dim">· {obj.package}</span>
           </div>
         </div>
@@ -254,9 +257,13 @@ function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSel
         )}
       </Section>
 
-      <Section id="semantic" title="Semantic browser">
-        <SemanticBrowser {...browse} onSelect={onSelect} onOpenRepresentation={onOpenRepresentation} />
-      </Section>
+      {obj.partial && <div className="dim small pad-l">{tool.name} lists only the name for now (the puppet has no /object yet).</div>}
+
+      {tool.has('browse') && (
+        <Section id="semantic" title="Semantic browser">
+          <SemanticBrowser {...browse} onSelect={onSelect} onOpenRepresentation={onOpenRepresentation} />
+        </Section>
+      )}
 
       {obj.references.length > 0 && (
         <Section id="emfrefs" title="EMF references" count={obj.references.length} defaultOpen={false}>
@@ -278,9 +285,9 @@ function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSel
         </Section>
       )}
 
-      {(obj.representations.length > 0 || onCreatedDiagram) && (
+      {(obj.representations.length > 0 || (onCreatedDiagram && tool.has('createDiagram'))) && (
         <Section id="ownedreps" title="Diagrams of this element" count={obj.representations.length}>
-          {onCreatedDiagram && <NewDiagram id={obj.id} onCreated={(uid, name) => onCreatedDiagram(uid, name, obj.id)} />}
+          {onCreatedDiagram && tool.has('createDiagram') && <NewDiagram id={obj.id} onCreated={(uid, name) => onCreatedDiagram(uid, name, obj.id)} />}
           {obj.representations.map((d) => (
             <div key={d.id} className="row rep" style={{ paddingLeft: 14 }} onClick={() => onOpenRepresentation(d.id)}>
               <Icon k={d.icon} rep />

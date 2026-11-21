@@ -2,9 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Eye, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
-import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ObjectProps, type TreeFilter } from './api'
+import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ObjectProps, type Status, type TreeFilter } from './api'
+import { makeTool, ToolContext } from './tool'
 import { FilterMenu } from './FilterMenu'
 import { History } from './History'
 import { Avatar } from './Avatar'
@@ -28,7 +29,11 @@ const RIGHT_W = 380
 const RAIL_W = 30
 
 export default function App() {
-  const [status, setStatus] = useState<{ ok: boolean; puppet: string; tool?: string; aird?: string; error?: string } | null>(null)
+  const [status, setStatus] = useState<Status | null>(null)
+  // what the puppet offers (its /capabilities): optional panels and requests are gated on it
+  const tool = useMemo(() => makeTool(status?.tool, status?.capabilities), [status])
+  const toolRef = useRef(tool)
+  toolRef.current = tool
   const [tab, setTab] = useState<'model' | 'diagrams' | 'history'>('model')
   const [diagrams, setDiagrams] = useState<DiagramInfo[]>([])
   const [diagram, setDiagram] = useState<string | null>(null)
@@ -111,14 +116,14 @@ export default function App() {
       .then((s) => {
         setStatus(s)
         document.title = s.tool ? `BenchWrap · ${s.tool}` : 'BenchWrap'
+        if (s.capabilities?.features.includes('treeFilters')) api.treeFilters().then(setFilterDefs).catch((e) => setLog(String(e)))
       })
       .catch((e) => setStatus({ ok: false, puppet: '?', error: String(e) }))
-    api.treeFilters().then(setFilterDefs).catch((e) => setLog(String(e)))
     api
       .diagrams()
       .then((ds) => {
         setDiagrams(ds)
-        // the app starts on Home (Capella's activity explorer as an index); recent diagrams are listed there
+        // the app starts on Home (Capella's activity explorer as an index, or the diagram list); recent diagrams are listed there
       })
       .catch((e) => setLog(String(e)))
   }, [])
@@ -146,9 +151,10 @@ export default function App() {
     }
   }, [selectedId, propsVersion])
 
-  // selection -> semantic browser, in parallel with the properties (it is the slower of the two)
+  // selection -> semantic browser, in parallel with the properties (it is the slower of the two); Capella only
+  const canBrowse = tool.has('browse')
   useEffect(() => {
-    if (!selectedId) {
+    if (!selectedId || !canBrowse) {
       setBrowse({ data: null, loading: false, error: null })
       return
     }
@@ -161,7 +167,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [selectedId, propsVersion])
+  }, [selectedId, propsVersion, canBrowse])
 
   // multiplayer M1: the puppet's change feed. Every committed operation (from any tab or user) arrives here once;
   // re-render the open diagram if it is affected, refresh properties of a touched selection, reload tree levels.
@@ -214,7 +220,7 @@ export default function App() {
         setTreeRefresh((r) => ({ ids: null, token: (r?.token ?? 0) + 1 }))
         return
       }
-      if (e.route === '/createDiagram' || e.route === '/delete') api.diagrams().then(setDiagrams).catch(() => {})
+      if (e.route && toolRef.current.diagramListRoutes.includes(e.route)) api.diagrams().then(setDiagrams).catch(() => {})
       const touched = Object.keys(e.objects)
       const d = diagramRef.current
       const ownDiagramOp = e.client === clientId // our own ELK/undo already re-render after the response
@@ -358,7 +364,7 @@ export default function App() {
       .menuRun(m.target, path)
       .then(async (r) => {
         if (mi.mode === 'copy') {
-          if (!r.text) return setLog(`${path.join(' ▸ ')}: Capella copied nothing`)
+          if (!r.text) return setLog(`${path.join(' ▸ ')}: ${tool.name} copied nothing`)
           await navigator.clipboard.writeText(r.text).catch(() => {})
           return setLog(`copied “${r.text.length > 80 ? r.text.slice(0, 80) + '…' : r.text}”`)
         }
@@ -387,7 +393,8 @@ export default function App() {
     }
   }, [diagram, current, relisted, diagrams.length])
   const unknownYet = !!diagram && !current && relisted !== diagram
-  const elkAllowed = !!current && !/scenario|sequence/i.test(current.kind ?? '')
+  const isSequence = !!current && tool.isSequence(current.kind)
+  const elkAllowed = !!current && !isSequence && tool.has('layout')
 
   const run = async (label: string, f: () => Promise<string>) => {
     setBusy(label)
@@ -435,12 +442,17 @@ export default function App() {
   )
 
   return (
+    <ToolContext.Provider value={tool}>
     <div className="app" style={{ gridTemplateColumns: `${leftOpen ? leftW : RAIL_W}px 1fr ${rightOpen ? rightW : RAIL_W}px` }}>
       <header>
         <div className="brand">
           BenchWrap{status?.tool && <span className="dim"> · {status.tool}</span>}
         </div>
-        <button className={'home-btn' + (diagram ? '' : ' on')} onClick={() => setDiagram(null)} title="Home: Capella's activities per layer, and every diagram">
+        <button
+          className={'home-btn' + (diagram ? '' : ' on')}
+          onClick={() => setDiagram(null)}
+          title={tool.has('home') ? "Home: Capella's activities per layer, and every diagram" : 'Home: every diagram'}
+        >
           <House size={15} />
         </button>
         <div className="title">{current ? current.name : diagram ? '…' : 'Home'}</div>
@@ -450,7 +462,9 @@ export default function App() {
             onClick={() =>
               run('Undo', async () => {
                 const r = await api.undo()
-                return r.undone ? `undid your change #${r.seq} (${r.how === 'stack' ? 'it was the latest' : 'exact inverse'})` : `can't undo: ${r.reason}`
+                return r.undone
+                  ? `undid your change${r.seq != null ? ` #${r.seq}` : ''} (${r.how === 'stack' ? 'it was the latest' : 'exact inverse'})`
+                  : `can't undo: ${r.reason}`
               })
             }
             title="Undo your own latest change (refused if someone has changed the same elements since)"
@@ -470,7 +484,7 @@ export default function App() {
           ))}
           {user && <Avatar name={user} title={`you: ${user} (click to rename)`} onClick={() => setUserState(null)} />}
         </div>
-        <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.aird}>
+        <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.model ?? status?.aird}>
           ● {status ? `${status.tool ?? 'puppet'}${status.ok ? '' : ' down'}` : '…'}
         </div>
       </header>
@@ -528,8 +542,11 @@ export default function App() {
               setHiddenNotice(null)
             }}
             onOpenRepresentation={setDiagram}
-            onContextMenu={(item, x, y) =>
-              setTreeMenu({ x, y, item, title: `${item.name || '(unnamed)'} · ${item.type ?? item.kind}`, target: { where: 'tree', target: item.id } })
+            onContextMenu={
+              tool.has('menus')
+                ? (item, x, y) =>
+                    setTreeMenu({ x, y, item, title: `${item.name || '(unnamed)'} · ${item.type ?? item.kind}`, target: { where: 'tree', target: item.id } })
+                : undefined
             }
           />
         </div>
@@ -547,7 +564,7 @@ export default function App() {
       <main>
         {unknownYet ? (
           <div className="muted" style={{ padding: 16 }}>opening…</div>
-        ) : diagram && current && current.diagram === false ? (
+        ) : diagram && current && current.diagram === false && tool.has('tables') ? (
           <TableView
             uid={diagram}
             onLoaded={(ids) => (diagramIds.current = ids)}
@@ -565,7 +582,7 @@ export default function App() {
             uid={diagram}
             actions={elkAllowed ? layoutActions : undefined}
             editable={!!current}
-            sequence={!!current && /scenario|sequence/i.test(current.kind ?? '')}
+            sequence={isSequence}
             onChanged={(msg) => {
               setLog(msg)
               setVersion((v) => v + 1)
@@ -581,6 +598,14 @@ export default function App() {
             onCursor={sendCursor}
             onLoaded={({ ms, elements, ids }) => (diagramIds.current = ids) && setLog((l) => (l && !l.startsWith('rendered') ? l : `rendered in ${ms} ms · ${elements} elements`))}
           />
+        ) : !status ? (
+          <div className="muted" style={{ padding: 16 }}>connecting…</div>
+        ) : !tool.has('home') ? (
+          <div className="start">
+            <h3>{tool.loaded ? `${tool.name} model` : 'BenchWrap'}</h3>
+            <div className="muted small">{status?.model ?? status?.aird}</div>
+            <DiagramList diagrams={diagrams} openUid={diagram} onOpen={setDiagram} marks={marks} />
+          </div>
         ) : (
           <Home
             diagrams={diagrams}
@@ -617,7 +642,7 @@ export default function App() {
                   api
                     .deleteElement(it.id)
                     .then((r) => {
-                      setLog(r.executed ? `deleted “${it.name || it.type}” from the model` : 'Capella did not delete it')
+                      setLog(r.executed ? `deleted “${it.name || it.type}” from the model` : `${tool.name} did not delete it`)
                       if (r.executed) {
                         if (selectedId === it.id) setSelectedId(null)
                         setVersion((v) => v + 1)
@@ -691,9 +716,15 @@ export default function App() {
         setUserState(n)
       }} />}
       <footer>
-        <span className={`live ${live.ok ? 'on' : 'off'}`} title={live.ok ? 'live: connected to the change feed' : 'live: disconnected'}>
-          ● live
-        </span>
+        {status?.feed === 'missing' ? (
+          <span className="live off" title={`${tool.name} has no change feed yet: changes by others show after a reload`}>
+            ● no live feed
+          </span>
+        ) : (
+          <span className={`live ${live.ok ? 'on' : 'off'}`} title={live.ok ? 'live: connected to the change feed' : 'live: disconnected'}>
+            ● live
+          </span>
+        )}
         {live.last?.type === 'change' && (
           <span className="last-change" title={JSON.stringify(live.last, null, 1)}>
             #{live.last.seq} {live.last.route?.replace('/', '')} by {live.last.user ?? (live.last.client === clientId ? 'this tab' : `tab ${live.last.client ?? '?'}`)} ·{' '}
@@ -702,9 +733,10 @@ export default function App() {
         )}
         {lastCommit && <span className="last-commit" title="git history (Historian)"><GitCommitHorizontal size={13} /> {lastCommit}</span>}
         <span style={{ flex: 1 }}>{log}</span>
-        <span className="dim">{status?.aird}</span>
+        <span className="dim">{status?.model ?? status?.aird}</span>
       </footer>
     </div>
+    </ToolContext.Provider>
   )
 }
 

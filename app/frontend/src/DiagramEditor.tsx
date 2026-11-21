@@ -12,6 +12,7 @@ import { ScenarioOutline } from './ScenarioOutline'
 import { DiagramFilters } from './DiagramFilters'
 import { ContextMenu, describeRun, type MenuRequest } from './ContextMenu'
 import type { CapellaMenuItem } from './api'
+import { useTool } from './tool'
 
 type Props = {
   uid: string
@@ -48,7 +49,13 @@ type TransferDialog = { tool: PaletteTool; body: Record<string, unknown>; title:
 /** The diagram plus Capella's palette: every gesture becomes one Sirius tool run (or move / rename / delete). */
 export function DiagramEditor(props: Props) {
   const { uid, onChanged, onSelect, editable } = props
+  // optional parts of the puppet contract (its /capabilities): what this diagram editor may offer
+  const toolInfo = useTool()
+  const has = toolInfo.has
   const full = editable && !props.sequence
+  const canPalette = full && has('palette')
+  const canNotes = editable && has('notes')
+  const paletteAvailable = canPalette || canNotes
   const [palette, setPalette] = useState<PaletteData | null>(null)
   const [paletteErr, setPaletteErr] = useState<string | null>(null)
   const [showPalette, setShowPalette] = useState(() => localStorage.getItem('puppet.palette.hidden') !== '1')
@@ -66,8 +73,8 @@ export function DiagramEditor(props: Props) {
       /* private mode */
     }
   }
-  const paletteShown = props.sequence ? editable && seqPanel === 'palette' : editable && showPalette
-  const stepsShown = !!props.sequence && seqPanel === 'steps'
+  const paletteShown = paletteAvailable && (props.sequence ? seqPanel === 'palette' : showPalette)
+  const stepsShown = !!props.sequence && has('scenario') && seqPanel === 'steps'
   const [armed, setArmed] = useState<PaletteTool | null>(null)
   const [targets, setTargets] = useState<Set<string> | null>(null)
   const [source, setSource] = useState<string | null>(null)
@@ -80,7 +87,7 @@ export function DiagramEditor(props: Props) {
     setPalette(null)
     setPaletteErr(null)
     disarm()
-    if (!full) return
+    if (!canPalette) return
     let cancelled = false
     api
       .palette(uid)
@@ -89,7 +96,7 @@ export function DiagramEditor(props: Props) {
     return () => {
       cancelled = true
     }
-  }, [uid, full])
+  }, [uid, canPalette])
 
   function disarm() {
     armToken.current++
@@ -126,7 +133,7 @@ export function DiagramEditor(props: Props) {
         setTransfer({ tool, body, title: tool.label, available: dlg.available, shown: dlg.shown })
         return
       }
-      onChanged(describe(tool, r))
+      onChanged(describe(tool, r, toolInfo.name))
       const created = r.added.find((a) => a.uid === r.placed) ?? r.added.find((a) => a.kind !== 'DEdge' && !r.added.some((b) => b.uid === a.parent)) ?? r.added[0]
       if (created?.targetId) onSelect(created.targetId)
     } catch (e) {
@@ -208,7 +215,7 @@ export function DiagramEditor(props: Props) {
         if (el)
           void act('Removing…', async () => {
             const r = await api.remove(uid, el.uid, sem, false)
-            return r.executed ? `removed “${el.name || el.type}” from the diagram` : 'Capella did not remove it'
+            return r.executed ? `removed “${el.name || el.type}” from the diagram` : `${toolInfo.name} did not remove it`
           })
         return
       case 'select':
@@ -221,7 +228,7 @@ export function DiagramEditor(props: Props) {
     void act(`${path[path.length - 1]}…`, async () => {
       const r = await api.menuRun(m.target, path)
       if (item.mode === 'copy') {
-        if (!r.text) return `${path.join(' ▸ ')}: Capella copied nothing`
+        if (!r.text) return `${path.join(' ▸ ')}: ${toolInfo.name} copied nothing`
         await navigator.clipboard.writeText(r.text).catch(() => {})
         return `copied “${r.text.length > 80 ? r.text.slice(0, 80) + '…' : r.text}”`
       }
@@ -236,7 +243,9 @@ export function DiagramEditor(props: Props) {
   }
 
   const paletteData: PaletteData | null =
-    full && !palette ? null : { diagram: uid, sections: [{ id: '__general', label: 'General', tools: [NOTE_TOOL] }, ...(full && palette ? palette.sections : [])] }
+    canPalette && !palette
+      ? null
+      : { diagram: uid, sections: [...(canNotes ? [{ id: '__general', label: 'General', tools: [NOTE_TOOL] }] : []), ...(canPalette && palette ? palette.sections : [])] }
 
   const tool: ToolMode | null = armed ? { kind: armed.kind, label: armed.label, targets, source } : null
 
@@ -249,14 +258,14 @@ export function DiagramEditor(props: Props) {
         actions={
           <>
             {props.actions}
-            <DiagramFilters uid={uid} version={props.version} disabled={!editable} onChanged={onChanged} />
+            {has('filters') && <DiagramFilters uid={uid} version={props.version} disabled={!editable} onChanged={onChanged} />}
           </>
         }
         padRight={stepsShown ? 400 : paletteShown ? 250 : 0}
         onCancelTool={disarm}
         onToolClick={onToolClick}
         onMove={
-          editable
+          editable && (has('move') || canNotes)
             ? (el, [x, y, w, h]) =>
                 el.kind === 'note'
                   ? act('Moving…', async () => {
@@ -266,6 +275,8 @@ export function DiagramEditor(props: Props) {
                     })
                   : !full
                     ? onChanged('on sequence diagrams the vertical position is the order of events: moving is not supported yet')
+                    : !has('move')
+                    ? onChanged(`moving is not available with ${toolInfo.name} yet`)
                     : act('Moving…', async () => {
                   const same = el.box && Math.abs(el.box[2] - w) < 1 && Math.abs(el.box[3] - h) < 1
                   const r = (await api.move(uid, { [el.uid]: same ? { x, y } : { x, y, w, h } })) as { route?: { edges: number; error?: string } | null }
@@ -274,7 +285,7 @@ export function DiagramEditor(props: Props) {
             : undefined
         }
         onMoveMany={
-          editable
+          editable && has('move')
             ? (moves) =>
                 !full && moves.some((m) => m.el.kind !== 'note')
                   ? onChanged('on sequence diagrams the vertical position is the order of events: moving is not supported yet')
@@ -297,17 +308,29 @@ export function DiagramEditor(props: Props) {
                     await api.noteText(uid, el.uid, text)
                     return 'note updated'
                   }
-                  const r = await api.rename(uid, el.uid, el.semanticId ?? el.targetId, text)
-                  return r.executed ? `renamed “${el.name}” → “${text}”` : 'Capella did not accept that name'
+                  const sem = el.semanticId ?? el.targetId
+                  if (!has('directEdit')) {
+                    // no direct-edit tool on this puppet: rename the element itself
+                    if (!sem) return 'nothing to rename there'
+                    const r = await api.set({ id: sem, feature: 'name', value: text, baseVersion: 0 })
+                    if (!r.ok) throw new Error(r.error ?? (r.holder ? `${r.holder.user} is editing it` : 'changed meanwhile'))
+                    return `renamed “${el.name}” → “${text}”`
+                  }
+                  const r = await api.rename(uid, el.uid, sem, text)
+                  return r.executed ? `renamed “${el.name}” → “${text}”` : `${toolInfo.name} did not accept that name`
                 })
             : undefined
         }
-        onDelete={editable ? setDeleting : undefined}
-        onContextMenu={editable ? openMenu : undefined}
+        onDelete={
+          editable && (has('delete') || canNotes)
+            ? (el) => (el.kind === 'note' ? canNotes : has('delete')) && setDeleting(el)
+            : undefined
+        }
+        onContextMenu={editable && has('menus') ? openMenu : undefined}
         selectSemantic={selectSem}
         onMessage={onChanged}
         onPinMany={
-          full
+          full && has('pin')
             ? (uids, pinned) =>
                 act(pinned ? 'Pinning…' : 'Unpinning…', async () => {
                   const r = await api.pin(uid, uids, pinned)
@@ -316,7 +339,7 @@ export function DiagramEditor(props: Props) {
             : undefined
         }
         onUnpinAll={
-          full
+          full && has('pin')
             ? (uids) =>
                 act('Unpinning…', async () => {
                   const r = await api.pin(uid, uids, false)
@@ -324,31 +347,31 @@ export function DiagramEditor(props: Props) {
                 })
             : undefined
         }
-        dropTargets={full ? (q) => api.dropTargets(uid, q) : undefined}
+        dropTargets={full && has('drop') ? (q) => api.dropTargets(uid, q) : undefined}
         onDrop={
-          full
+          full && has('drop')
             ? (d) =>
                 act(d.element ? 'Moving…' : 'Adding…', async () => {
                   const r = await api.drop(uid, { element: d.element?.uid, id: d.id, target: d.target, x: Math.round(d.at[0]), y: Math.round(d.at[1]) })
-                  if (!r.executed) return 'Capella did not apply that drop'
+                  if (!r.executed) return `${toolInfo.name} did not apply that drop`
                   if (d.id) onSelect(d.id)
                   const what = d.element ? `“${d.element.name || d.element.type}”` : `“${d.name ?? 'element'}”`
                   return `${d.element ? 'moved' : 'added'} ${what}${routed(r.route)}`
                 })
             : undefined
         }
-        reconnectTargets={full ? (edge, end) => api.reconnectTargets(uid, edge, end) : undefined}
+        reconnectTargets={full && has('reconnect') ? (edge, end) => api.reconnectTargets(uid, edge, end) : undefined}
         onReconnect={
-          full
+          full && has('reconnect')
             ? (edge, end, to) =>
                 act('Reconnecting…', async () => {
                   const r = await api.reconnect(uid, edge.uid, end, to)
-                  return r.executed ? `reconnected “${edge.name || edge.type}”${routed(r.route)}` : 'Capella did not reconnect it'
+                  return r.executed ? `reconnected “${edge.name || edge.type}”${routed(r.route)}` : `${toolInfo.name} did not reconnect it`
                 })
             : undefined
         }
         onPin={
-          full
+          full && has('pin')
             ? (el, pinned) =>
                 act(pinned ? 'Pinning…' : 'Unpinning…', async () => {
                   await api.pin(uid, [el.uid], pinned)
@@ -360,24 +383,26 @@ export function DiagramEditor(props: Props) {
 
       {props.sequence ? (
         <div className="panel-toggles">
-          <button className={stepsShown ? 'on' : ''} onClick={() => pickSeqPanel('steps')} title="The scenario as Capella orders it: lifelines and events">
-            <ListOrdered size={15} /> Steps
-          </button>
-          {editable && (
+          {has('scenario') && (
+            <button className={stepsShown ? 'on' : ''} onClick={() => pickSeqPanel('steps')} title="The scenario as Capella orders it: lifelines and events">
+              <ListOrdered size={15} /> Steps
+            </button>
+          )}
+          {paletteAvailable && (
             <button className={paletteShown ? 'on' : ''} onClick={() => pickSeqPanel('palette')} title="Palette (notes)">
               <PaletteIcon size={15} /> Palette
             </button>
           )}
         </div>
       ) : (
-        editable && (
+        paletteAvailable && (
           <button
             className={'palette-toggle' + (showPalette ? ' on' : '')}
             onClick={() => {
               setShowPalette(!showPalette)
               localStorage.setItem('puppet.palette.hidden', showPalette ? '1' : '0')
             }}
-            title="Capella's palette for this diagram"
+            title={`${toolInfo.name}'s palette for this diagram`}
           >
             <PaletteIcon size={15} /> Palette
           </button>
@@ -432,7 +457,7 @@ export function DiagramEditor(props: Props) {
           <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
             <h3>Delete “{deleting.name || deleting.type}”?</h3>
             <div className="muted small">
-              Removing from the diagram only hides it here. Deleting from the model removes the {deleting.type} everywhere, with Capella's
+              Removing from the diagram only hides it here. Deleting from the model removes the {deleting.type} everywhere, with {toolInfo.name}'s
               cleanup of what depends on it.
             </div>
             <div className="row-buttons">
@@ -446,7 +471,7 @@ export function DiagramEditor(props: Props) {
                   setDeleting(null)
                   void act('Removing…', async () => {
                     const r = await api.remove(uid, el.uid, el.semanticId ?? el.targetId, false)
-                    return r.executed ? `removed “${el.name || el.type}” from the diagram` : 'Capella did not remove it'
+                    return r.executed ? `removed “${el.name || el.type}” from the diagram` : `${toolInfo.name} did not remove it`
                   })
                 }}
               >
@@ -460,7 +485,7 @@ export function DiagramEditor(props: Props) {
                   void act('Deleting…', async () => {
                     const r = await api.remove(uid, el.uid, el.semanticId ?? el.targetId, true)
                     if (r.executed) props.onPick(null) // it is gone: nothing left to show in the properties
-                    return r.executed ? `deleted “${el.name || el.type}” from the model (${-r.semanticDelta} objects)` : 'Capella did not delete it'
+                    return r.executed ? `deleted “${el.name || el.type}” from the model (${-r.semanticDelta} objects)` : `${toolInfo.name} did not delete it`
                   })
                 }}
               >
@@ -480,10 +505,10 @@ function routed(r: { edges: number; error?: string } | null | undefined) {
   return r.edges ? ` · ${r.edges} edge${r.edges > 1 ? 's' : ''} re-routed` : ''
 }
 
-function describe(tool: PaletteTool, r: ToolResult & { route?: { edges: number; error?: string } | null }) {
+function describe(tool: PaletteTool, r: ToolResult & { route?: { edges: number; error?: string } | null }, toolName: string) {
   if (r.noop || !r.executed) {
     const q = r.interactions.find((i) => i.type === 'callback')
-    return `${tool.label}: Capella did not apply it here${q && 'question' in q ? ` (it asked: ${q.question})` : ''}`
+    return `${tool.label}: ${toolName} did not apply it here${q && 'question' in q ? ` (it asked: ${q.question})` : ''}`
   }
   const parts = [`${tool.label}: ${r.added.length} shown`]
   if (r.removed.length) parts.push(`${r.removed.length} hidden`)

@@ -8,7 +8,11 @@ export type TreeItem = {
   name: string | null
   type: string | null
   childCount?: number
+  /** false: childCount only says whether there are children (1), not how many */
+  countKnown?: boolean
   icon?: string | null
+  /** applied stereotypes (UML profiles), qualified: "SysML::Blocks::Block" */
+  stereotypes?: string[]
 }
 
 export type TreePage = { parent: string | null; offset: number; total: number; hidden?: number; items: TreeItem[] }
@@ -43,6 +47,9 @@ export type ObjectProps = {
   links: Record<string, Link>
   treePath: { steps: TreeStep[]; complete: boolean }
   childCount: number
+  stereotypes?: string[]
+  /** the puppet has no /object yet: only what its tree tells (name, type, stereotypes) */
+  partial?: boolean
 }
 
 export type BrowseItem =
@@ -74,6 +81,7 @@ export type MapElement = {
   text?: string | null
   /** Sirius pin (KEEP_LOCATION + KEEP_SIZE + KEEP_RATIO): automatic layouts leave it where it is */
   pinned?: boolean
+  stereotypes?: string[]
   /** edges: their end views */
   source?: string | null
   target?: string | null
@@ -114,6 +122,20 @@ export type ToolResult = {
 export type RouteInfo = { edges: number; routerMs?: number; ms?: number; error?: string } | null
 
 export type DiagramKind = { name: string; label: string; diagram: boolean }
+
+/** The puppet's /capabilities (docs/puppet-api.md §4), completed by the backend's adapter. */
+export type Capabilities = {
+  tool: string
+  toolName: string
+  toolVersion?: string | null
+  modelHandle: string
+  modelFiles: string[]
+  features: string[]
+  diagramKinds?: { sequence?: string[] }
+  diagramListRoutes?: string[]
+}
+
+export type Status = { ok: boolean; puppet: string; tool?: string; model?: string; aird?: string; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing' }
 
 export type SvgMap = { width: number; height: number; origin: [number, number]; elements: MapElement[] }
 
@@ -275,7 +297,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 }
 
 export const api = {
-  status: () => fetch('/api/status').then(json<{ ok: boolean; puppet: string; tool?: string; aird?: string; error?: string }>),
+  status: () => fetch('/api/status').then(json<Status>),
   tree: (id: string | null, offset = 0, limit = 200, filters?: string) =>
     fetch(
       `/api/tree?${new URLSearchParams({ ...(id ? { id } : {}), offset: String(offset), limit: String(limit), ...(filters !== undefined ? { filters } : {}) })}`,
@@ -298,7 +320,7 @@ export const api = {
     fetch(`/api/diagram/${encodeURIComponent(uid)}/elk`, mutating()).then(
       json<{ nodes: number; edges: number; labelsMoved: number; pinnedKept?: { pinned: number; kept: number; moved: number; rerouted: number } | null; timings: Record<string, number> }>,
     ),
-  undo: () => fetch('/api/undo', mutating()).then(json<{ undone: boolean; seq?: number; how?: string; reason?: string; label?: string | null }>),
+  undo: () => fetch('/api/undo', mutating()).then(json<{ undone: boolean; seq?: number | null; how?: string; reason?: string; label?: string | null }>),
   set: async (body: { id: string; feature: string; value: unknown; baseVersion: number }): Promise<SetResult> => {
     const r = await fetch('/api/set', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const d = await r.json()

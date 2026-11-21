@@ -8,6 +8,7 @@ import { api, type MapElement, type SvgMap } from './api'
 import { Icon } from './Icon'
 import { colorFor } from './identity'
 import { dnd } from './dnd'
+import { useTool } from './tool'
 
 export type PeerMark = { client: string; user: string; selection: string | null }
 export type PeerCursor = { client: string; user: string; x: number; y: number }
@@ -88,6 +89,7 @@ type Gesture = {
  */
 export function DiagramView(props: Props) {
   const { uid, version, selectedId, onPick, onLoaded, peers = [], cursors = [], onCursor, tool, busy } = props
+  const toolName = useTool().name
   const [url, setUrl] = useState<string | null>(null)
   const [map, setMap] = useState<SvgMap | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -543,7 +545,7 @@ export function DiagramView(props: Props) {
       setDrag(null)
       if (g.mode === 'reconnect' && g.el) {
         if (d?.over && d.targets?.has(d.over)) props.onReconnect?.(g.el, g.end!, d.over)
-        else if (d?.over) props.onMessage?.(`Capella does not allow connecting “${g.el.name || g.el.type}” to “${byUid.get(d.over)?.name ?? 'that'}”`)
+        else if (d?.over) props.onMessage?.(`${toolName} does not allow connecting “${g.el.name || g.el.type}” to “${byUid.get(d.over)?.name ?? 'that'}”`)
         return
       }
       if (g.mode !== 'pan' && g.el && ghost) {
@@ -555,7 +557,7 @@ export function DiagramView(props: Props) {
         else {
           setGhost(null)
           const into = d?.over ? byUid.get(d.over)?.name || 'there' : 'the diagram'
-          props.onMessage?.(status === 'pending' ? 'still asking Capella where it may go — try again' : `Capella does not allow moving “${g.el.name || g.el.type}” into “${into}”`)
+          props.onMessage?.(status === 'pending' ? `still asking ${toolName} where it may go — try again` : `${toolName} does not allow moving “${g.el.name || g.el.type}” into “${into}”`)
         }
       } else setGhost(null)
       return
@@ -659,7 +661,7 @@ export function DiagramView(props: Props) {
         if (!t || !d) return
         const p = toDiagram(e.clientX, e.clientY)
         if (dropOk(d)) props.onDrop?.({ id: t.id, name: t.name, target: d.over!, at: abs(p) })
-        else props.onMessage?.(d.targets ? `Capella does not show “${t.name ?? t.type}” there` : 'still asking Capella where it may go — try again')
+        else props.onMessage?.(d.targets ? `${toolName} does not show “${t.name ?? t.type}” there` : `still asking ${toolName} where it may go — try again`)
       }}
       onDoubleClick={(e) => {
         if (tool) return
@@ -888,7 +890,7 @@ export function DiagramView(props: Props) {
       {drag && (treeDrag || moveStatus || g0?.mode === 'reconnect') && (
         <div className="hover-tip tool-tip">
           {drag.targets === null
-            ? 'asking Capella where it may go…'
+            ? `asking ${toolName} where it may go…`
             : g0?.mode === 'reconnect'
               ? dropOk(drag) ? 'release to reconnect here' : `${drag.targets.size} possible ends`
               : moveStatus === 'move'

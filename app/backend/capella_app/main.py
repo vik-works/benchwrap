@@ -32,67 +32,122 @@ import elk_layout  # noqa: E402  (the same builder scripts/roundtrip.sh uses)
 from capellambse_context_diagrams import _elkjs  # noqa: E402
 
 from .historian import Historian  # noqa: E402
-from . import agent  # noqa: E402
+from . import adapters, agent  # noqa: E402
+from .adapters.base import NOT_HANDLED, Adapter, http_error, no_route  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
 PUPPET = os.environ.get("PUPPET_URL", "http://localhost:8642")
-AIRD = os.environ.get("PUPPET_AIRD", "/In-Flight Entertainment System/In-Flight Entertainment System.aird")
-PROJECT = os.environ.get("PUPPET_PROJECT", "/models/IFE")
 # host path of the model's git working tree (the directory mounted into the puppet container); M4 history lives there
 MODEL_DIR = os.environ.get("PUPPET_MODEL_DIR", "/tmp/claude-1000/pm-app/IFE")
-# display name of the modelling tool BenchWrap wraps (shown in the UI next to the product name)
-TOOL_NAME = os.environ.get("BENCHWRAP_TOOL", "Capella")
+# display name of the modelling tool BenchWrap wraps: from the puppet's /capabilities; BENCHWRAP_TOOL overrides it
+TOOL_OVERRIDE = os.environ.get("BENCHWRAP_TOOL") or None
 
 app = FastAPI(title="BenchWrap backend")
 client = httpx.Client(base_url=PUPPET, timeout=120)
 elk_lock = threading.Lock()  # one elkjs subprocess, line protocol: serialize
 
+# The tool-specific half (adapters/): chosen from the puppet's /capabilities, at startup or, if the puppet is not up
+# yet, on the first request that needs it.
+_adapter: Adapter | None = None
+_adapter_lock = threading.Lock()
+_opened = False
 
-def puppet(method: str, route: str, *, content: bytes | None = None, raw: bool = False, client_id: str | None = None,
-           user: str | None = None, **params):
+
+def tool() -> Adapter:
+    """The adapter for the puppet (selected once; raises httpx.HTTPError while the puppet is unreachable)."""
+    global _adapter
+    if _adapter is None:
+        with _adapter_lock:
+            if _adapter is None:
+                _adapter = adapters.select(client)
+                print(f"puppet at {PUPPET}: {_adapter.tool} ({_adapter.tool_name} {_adapter.tool_version or ''})"
+                      f"{' [capabilities: fallback]' if _adapter.caps.get('fallback') or _adapter.caps.get('probed') else ''}")
+    return _adapter
+
+
+def model() -> str:
+    """The model handle: PUPPET_MODEL (PUPPET_AIRD still honoured), else the adapter's default."""
+    return os.environ.get("PUPPET_MODEL") or os.environ.get("PUPPET_AIRD") or tool().default_model
+
+
+def project() -> str:
+    return os.environ.get("PUPPET_PROJECT") or tool().default_project
+
+
+def tool_name() -> str:
+    if TOOL_OVERRIDE:
+        return TOOL_OVERRIDE
+    return _adapter.tool_name if _adapter else "puppet"
+
+
+def _headers(client_id: str | None, user: str | None) -> dict:
     headers = {"X-Puppet-Client": client_id} if client_id else {}
     if user:
         headers["X-Puppet-User"] = user  # already percent-encoded by the browser (HTTP headers are latin-1)
-    r = client.request(method, route, params={"aird": AIRD, **params}, content=content, headers=headers)
+    return headers
+
+
+def puppet(method: str, route: str, *, content: bytes | None = None, raw: bool = False, client_id: str | None = None,
+           user: str | None = None, timeout: float | None = None, **params):
+    ad = tool()
+    full = {**ad.handle_params(model()), **params}
+    r = ad.send(client, method, route, full, content, _headers(client_id, user), timeout)
+    if no_route(r):
+        out = ad.fallback(puppet, method, route, params, content, client_id, user)
+        if out is not NOT_HANDLED:
+            return out
     if r.status_code >= 400:
-        try:
-            detail = r.json().get("error", r.text)
-        except ValueError:
-            detail = r.text
-        raise HTTPException(r.status_code, detail)
-    return r if raw else r.json()
+        raise http_error(r)
+    return r if raw else ad.normalize(route, params, r.json(), puppet)
 
 
-@app.on_event("startup")
-def ensure_open() -> None:
+def ensure_open() -> bool:
+    """Select the adapter and open the model (import its project first if the puppet does not know it)."""
+    global _opened
     try:
-        models = client.get("/models").json()
-        if not any(m["aird"] == AIRD and m["open"] for m in models):
-            if not any(m["aird"] == AIRD for m in models):
-                client.post("/import", params={"path": PROJECT})
-            client.post("/open", params={"aird": AIRD})
-    except httpx.HTTPError as e:  # puppet not up yet: the UI shows the status
+        ad = tool()
+        ad.ensure_open(client, model(), project())
+        _opened = True
+        return True
+    except httpx.HTTPError as e:  # puppet not up yet: the UI shows the status; retried in the background
         print("puppet not reachable at startup:", e)
+        return False
+
+
+async def open_when_up() -> None:
+    while not await asyncio.to_thread(ensure_open):
+        await asyncio.sleep(3)
 
 
 @app.get("/api/status")
 def status():
     try:
         health = client.get("/health").json()
+        ad = tool()
+        if ad.caps.get("probed"):  # a puppet without /capabilities: re-probe, it may have grown routes since
+            caps = adapters.capabilities(client)
+            if caps.get("probed"):
+                ad.features = set(caps.get("features") or ad.features)
+            else:
+                reselect(reopen=False)
+                ad = tool()
         models = client.get("/models").json()
     except httpx.HTTPError as e:
-        return {"puppet": PUPPET, "tool": TOOL_NAME, "ok": False, "error": str(e)}
-    return {"puppet": PUPPET, "tool": TOOL_NAME, "ok": True, "mode": health.get("mode"), "aird": AIRD, "models": models}
+        return {"puppet": PUPPET, "tool": tool_name(), "ok": False, "error": str(e)}
+    m = model()
+    return {"puppet": PUPPET, "tool": tool_name(), "ok": True, "mode": health.get("mode"), "model": m, "aird": m,
+            "models": models, "capabilities": ad.capabilities(), "feed": "missing" if feed.get("missing") else
+            ("ok" if feed.get("ok") else "down")}
 
 
 @app.get("/api/treeFilters")
 def tree_filters():
-    """Capella Project Explorer filters (user-facing ones), with their defaults."""
+    """The tool's model explorer filters (user-facing ones), with their defaults (feature "treeFilters")."""
     return puppet("GET", "/treeFilters")
 
 
 def _filters(filters: str | None) -> dict:
-    # absent = Capella's defaults; present (even empty) = exactly these active filter ids
+    # absent = the tool's defaults; present (even empty) = exactly these active filter ids
     return {} if filters is None else {"filters": filters}
 
 
@@ -117,7 +172,7 @@ def browse(id: str):
 
 @app.get("/api/diagrams")
 def diagrams():
-    """Every representation: diagrams, and tables (``diagram: false``: Capella matrices and edition tables)."""
+    """Every representation: diagrams, and tables (``diagram: false``, feature "tables": Sirius tables)."""
     return puppet("GET", "/diagrams")
 
 
@@ -161,7 +216,7 @@ def elk(uid: str, x_client_id: str | None = Header(None), x_user: str | None = H
     t0 = time.perf_counter()
     notation = puppet("GET", "/notation", uid=uid)
     t1 = time.perf_counter()
-    graph = elk_layout.build(notation)
+    graph = elk_layout.build(notation, **tool().elk_options())
     with elk_lock:
         out = _elkjs.elk_manager.call_elkjs(_elkjs.ELKInputData.model_validate(graph)).model_dump(exclude_defaults=True)
     layout = elk_layout.to_layout(out)
@@ -502,7 +557,7 @@ def agent_info():
 @app.post("/api/agent/plan")
 def agent_plan(body: dict):
     """Understand, discover (read-only tools), propose a checked plan; or answer / ask back in text."""
-    return agent.plan(puppet, body["message"], body.get("history") or [], body.get("diagram"), body.get("selection"),
+    return agent.plan(puppet, tool(), body["message"], body.get("history") or [], body.get("diagram"), body.get("selection"),
                       body.get("model"), body.get("phase") or "understand", body.get("thinking"))
 
 
@@ -514,13 +569,13 @@ def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str 
     refused = _locked_by_other(ids, x_client_id)
     if refused:
         return refused
-    return agent.apply(puppet, steps, x_client_id, x_user)
+    return agent.apply(puppet, tool(), steps, x_client_id, x_user)
 
 
 @app.post("/api/agent/verify")
 def agent_verify(body: dict):
     """Re-read what the plan touched, compare, and let the model judge whether the request is fulfilled."""
-    return agent.verify(puppet, body["request"], body["steps"], body["applied"], body.get("model"))
+    return agent.verify(puppet, tool(), body["request"], body["steps"], body["applied"], body.get("model"))
 
 
 @app.get("/api/table/{uid}")
@@ -600,10 +655,21 @@ async def feed_loop() -> None:
         while True:
             try:
                 r = await ac.get("/changes", params={"since": since, "timeoutMs": 0 if since < 0 else 25000})
+                if feed.pop("down", False):  # back after being unreachable: maybe a new image, a fresh session
+                    reselect()
+                    broadcast({"type": "reset"})
+                if no_route(r):  # a puppet without a change feed (yet): no live updates, look again later
+                    if feed.get("missing") is not True:
+                        print("change feed: the puppet has no /changes; live updates off until it does")
+                    feed.update(ok=False, missing=True)
+                    await asyncio.sleep(30)
+                    continue
+                feed.pop("missing", None)
                 d = r.json()
                 if d["seq"] < since:  # puppet restarted
                     broadcast({"type": "reset"})
                     historian.reset()
+                    reselect()
                 elif since >= 0:
                     if d.get("reset"):
                         broadcast({"type": "reset"})
@@ -616,6 +682,8 @@ async def feed_loop() -> None:
                 feed.update(seq=since, ok=True)
             except Exception as e:  # puppet down or restarting: retry
                 feed["ok"] = False
+                if isinstance(e, httpx.TransportError):
+                    feed["down"] = True
                 print("change feed:", e)
                 await asyncio.sleep(2)
 
@@ -714,7 +782,9 @@ def set_property(body: dict, x_client_id: str | None = Header(None), x_user: str
         return JSONResponse({"error": "locked", "holder": {k: v for k, v in other.items() if k != "expires"}},
                             status_code=423)
     headers = {"X-Puppet-Client": x_client_id or "", **({"X-Puppet-User": x_user} if x_user else {})}
-    r = client.post("/set", params={"aird": AIRD}, content=json.dumps(body).encode(), headers=headers)
+    ad = tool()
+    params = ad.handle_params(model())
+    r = ad.send(client, "POST", "/set", params, json.dumps(body).encode(), headers)
     d = r.json()
     if r.status_code == 409:
         c = d["conflict"]
@@ -723,7 +793,7 @@ def set_property(body: dict, x_client_id: str | None = Header(None), x_user: str
         return JSONResponse({"error": "conflict", "conflict": c}, status_code=409)
     if r.status_code >= 400:
         raise HTTPException(r.status_code, d.get("error", r.text))
-    return d
+    return ad.normalize("/set", {**body, "value": body.get("value")}, d, puppet)
 
 
 async def presence_reaper() -> None:
@@ -749,19 +819,17 @@ _diagram_names: dict[str, str] = {}
 def diagram_name(uid: str) -> str | None:
     if uid not in _diagram_names:
         try:
-            _diagram_names.update({d["uid"]: d["name"] for d in client.get("/diagrams", params={"aird": AIRD}).json()})
+            _diagram_names.update({d["uid"]: d["name"] for d in puppet("GET", "/diagrams")})
         except Exception:
             pass
     return _diagram_names.get(uid)
 
 
 def save_model() -> dict:
-    r = client.post("/save", params={"aird": AIRD})
-    r.raise_for_status()
-    return r.json()
+    return puppet("POST", "/save")
 
 
-historian = Historian(MODEL_DIR, save_model, diagram_name, broadcast)
+historian = Historian(MODEL_DIR, save_model, diagram_name, broadcast, lambda: tool())
 
 
 # ---------------------------------------------------------------- import (multiplayer M5)
@@ -770,7 +838,6 @@ historian = Historian(MODEL_DIR, save_model, diagram_name, broadcast)
 # merge = one operation through the queue (attributed, committed by the historian), then the branch is recorded as
 # merged in git (-s ours: the content already came through the queue) so a later import starts from the right base.
 
-CAPELLA_FILE = Path(AIRD).stem + ".capella"
 IMPORT_HOST = Path(os.environ.get("PUPPET_IMPORT_DIR", str(Path(MODEL_DIR).parent / "import")))
 IMPORT_CONTAINER = os.environ.get("PUPPET_IMPORT_DIR_CONTAINER", "/models/import")
 
@@ -808,22 +875,23 @@ def import_preview(body: dict):
     git("fetch", "-q", "origin")
     base = git("merge-base", "HEAD", ref).strip()
     IMPORT_HOST.mkdir(parents=True, exist_ok=True)
-    (IMPORT_HOST / "incoming.capella").write_text(git("show", f"{ref}:{CAPELLA_FILE}"), encoding="utf-8")
-    (IMPORT_HOST / "ancestor.capella").write_text(git("show", f"{base}:{CAPELLA_FILE}"), encoding="utf-8")
-    r = client.get("/importCompare", params={"aird": AIRD, "branch": branch,
-                                              "incoming": f"{IMPORT_CONTAINER}/incoming.capella",
-                                              "ancestor": f"{IMPORT_CONTAINER}/ancestor.capella"}, timeout=300)
-    if r.status_code >= 400:
-        raise HTTPException(r.status_code, r.json().get("error", r.text))
-    return {**r.json(), "base": base[:10], "commits": git("log", "--format=%h %an: %s", f"HEAD..{ref}").splitlines()}
+    ad = tool()
+    semantic = ad.semantic_file(model())
+    incoming, ancestor = ad.import_names()
+    (IMPORT_HOST / incoming).write_text(git("show", f"{ref}:{semantic}"), encoding="utf-8")
+    (IMPORT_HOST / ancestor).write_text(git("show", f"{base}:{semantic}"), encoding="utf-8")
+    r = puppet("GET", "/importCompare", branch=branch, incoming=f"{IMPORT_CONTAINER}/{incoming}",
+               ancestor=f"{IMPORT_CONTAINER}/{ancestor}", timeout=300)
+    return {**r, "base": base[:10], "commits": git("log", "--format=%h %an: %s", f"HEAD..{ref}").splitlines()}
 
 
 @app.post("/api/import/merge")
 async def import_merge(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
     headers = {"X-Puppet-Client": x_client_id or "", **({"X-Puppet-User": x_user} if x_user else {})}
     payload = {"token": body["token"], **({"indices": body["indices"]} if body.get("indices") is not None else {})}
-    r = await asyncio.to_thread(client.post, "/importMerge", params={"aird": AIRD},
-                                content=json.dumps(payload).encode(), headers=headers, timeout=300)
+    ad = tool()
+    r = await asyncio.to_thread(ad.send, client, "POST", "/importMerge", ad.handle_params(model()),
+                                json.dumps(payload).encode(), headers, 300)
     d = r.json()
     if r.status_code >= 400:
         raise HTTPException(r.status_code, d.get("error", r.text))
@@ -855,8 +923,23 @@ def history(limit: int = 100):
             "remote": historian.remote_status() if historian.enabled else None, "push": historian.push_state}
 
 
+def reselect(reopen: bool = True) -> None:
+    """The puppet restarted (maybe as a newer image): read its capabilities again, and open the model again."""
+    global _adapter
+    _adapter = None
+    if reopen:
+        def retry() -> None:
+            for _ in range(100):
+                if ensure_open():
+                    return
+                time.sleep(3)
+
+        threading.Thread(target=retry, daemon=True).start()
+
+
 @app.on_event("startup")
 async def start_feed() -> None:
+    asyncio.create_task(open_when_up())
     asyncio.create_task(feed_loop())
     asyncio.create_task(historian.run())
     asyncio.create_task(presence_reaper())
