@@ -110,7 +110,8 @@ def browse(id: str):
 
 @app.get("/api/diagrams")
 def diagrams():
-    return [d for d in puppet("GET", "/diagrams") if d["diagram"]]
+    """Every representation: diagrams, and tables (``diagram: false``: Capella matrices and edition tables)."""
+    return puppet("GET", "/diagrams")
 
 
 @app.get("/api/diagram/{uid}/svg")
@@ -435,6 +436,19 @@ def note_delete(uid: str, body: dict, x_client_id: str | None = Header(None), x_
 @app.get("/api/kinds/{id}")
 def diagram_kinds(id: str):
     return puppet("GET", "/diagramKinds", id=id)
+
+
+@app.get("/api/table/{uid}")
+def table(uid: str):
+    """A Sirius table (Capella matrix or edition table): columns, line tree, cells with styles and editability."""
+    return puppet("GET", "/table", uid=uid)
+
+
+@app.post("/api/table/{uid}/cell")
+def table_cell(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Edit a cross-table cell through the table's own tools ("X" creates a trace in Capella's matrices, "" removes it)."""
+    return puppet("POST", "/tableCell", uid=uid, line=body["line"], column=body["column"], value=body.get("value", ""),
+                  client_id=x_client_id, user=x_user)
 
 
 @app.get("/api/diagram/{uid}/filters")

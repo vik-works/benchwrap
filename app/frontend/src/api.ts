@@ -54,7 +54,7 @@ export type BrowseResult = {
   ms: number
 }
 
-export type DiagramInfo = { uid: string; name: string; kind: string | null; targetId: string | null; icon?: string | null }
+export type DiagramInfo = { uid: string; name: string; kind: string | null; targetId: string | null; icon?: string | null; diagram?: boolean }
 
 export type MapElement = {
   uid: string
@@ -174,6 +174,12 @@ export type ChangeEvent =
       diagrams: string[]
     }
 
+export type TableCell = { label: string | null; uid: string | null; targetId: string | null; bg: string | null; fg: string | null; edit?: boolean | null } | null
+export type TableData = {
+  uid: string; name: string; kind: 'cross' | 'edition'; description: string; headerWidth: number; editableCells: number
+  columns: { uid: string; label: string; width: number; targetId: string | null; feature: string | null; bg: string | null }[]
+  lines: { uid: string; label: string; parent: string | null; depth: number; children: boolean; targetId: string | null; bg: string | null; cells: TableCell[] }[]
+}
 export type DiagramFilterState = { filters: { name: string; label: string; active: boolean }[]; layers: { name: string; label: string; active: boolean }[] }
 
 /** Capella's home screen (Activity Explorer): layers, method steps, activities, existing representations. */
@@ -312,6 +318,8 @@ export const api = {
   noteDelete: (uid: string, view: string) => post<{ ok: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/note/delete`, { view }),
   kinds: (id: string) => fetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
   home: () => fetch('/api/home').then(json<HomeData>),
+  table: (uid: string) => fetch(`/api/table/${encodeURIComponent(uid)}`).then(json<TableData>),
+  tableCell: (uid: string, body: { line: string; column: string; value: string }) => post<{ executed: boolean }>(`/api/table/${encodeURIComponent(uid)}/cell`, body),
   filters: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/filters`).then(json<DiagramFilterState>),
   setFilter: (uid: string, body: { kind: 'filter' | 'layer'; name: string; on: boolean }) =>
     post<{ changed: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/filter`, body),

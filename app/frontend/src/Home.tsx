@@ -168,18 +168,18 @@ export function Home({ diagrams, peers, onOpen, onCreated, onMessage, version }:
               {sec.activities.map((a) => {
                 const { abbr, label } = splitLabel(a.label)
                 const existing = (a.existing ?? []).filter(match)
-                const table = a.kind === 'new' && a.existing?.length ? a.existing.every((r) => !r.diagram) : /matrix/i.test(a.label)
+                const table = a.kind === 'new' && a.existing?.length ? a.existing.every((r) => !r.diagram) : /matrix/i.test(a.label) // icon only: tables open in the browser too
                 return (
                   <div key={a.id + i} className={'home-activity' + (a.kind === 'action' ? ' desktop' : '')}>
                     <div className="act-head">
                       {abbr ? <span className="abbr">{abbr}</span> : <span className="abbr none">{table ? <Table2 size={12} /> : a.kind === 'action' ? '⚙' : <Workflow size={12} />}</span>}
                       <span className="act-label" title={a.doc ?? a.label}>{label}</span>
-                      {a.kind === 'new' && !table && (
+                      {a.kind === 'new' && (
                         <button className="plain new" disabled={busy === a.id} onClick={() => create(a)} title={`New ${a.representations?.join(' / ')} (Capella picks the owner, or asks)`}>
                           <Plus size={13} /> {busy === a.id ? 'creating…' : 'New'}
                         </button>
                       )}
-                      {(a.kind === 'action' || table) && (
+                      {a.kind === 'action' && (
                         <span className="desktop-only" title="Runs in Capella desktop; not available in the browser yet">
                           <Lock size={11} /> desktop
                         </span>
@@ -188,7 +188,7 @@ export function Home({ diagrams, peers, onOpen, onCreated, onMessage, version }:
                     {existing.length > 0 && (
                       <div className="reps">
                         {existing.map((r) => (
-                          <button key={r.uid} className={'rep-chip' + (r.diagram ? '' : ' table')} disabled={!r.diagram} onClick={() => r.diagram && onOpen(r.uid)} title={`${r.kind}${r.target ? ` on ${r.target}` : ''}${r.diagram ? '' : ' (table: desktop only)'}`}>
+                          <button key={r.uid} className={'rep-chip' + (r.diagram ? '' : ' table')} onClick={() => onOpen(r.uid)} title={`${r.kind}${r.target ? ` on ${r.target}` : ''}${r.diagram ? '' : ' (table)'}`}>
                             {r.name}
                             {peers.some((p) => p.diagram === r.uid) && <span className="peer-dot" />}
                           </button>
@@ -206,7 +206,7 @@ export function Home({ diagrams, peers, onOpen, onCreated, onMessage, version }:
             <h3><span className="step">·</span> Other diagrams in this layer</h3>
             <div className="reps">
               {data.other[page.layer].filter(match).map((r) => (
-                <button key={r.uid} className={'rep-chip' + (r.diagram ? '' : ' table')} disabled={!r.diagram} onClick={() => onOpen(r.uid)} title={r.kind ?? ''}>
+                <button key={r.uid} className={'rep-chip' + (r.diagram ? '' : ' table')} onClick={() => onOpen(r.uid)} title={r.kind ?? ''}>
                   {r.name}
                 </button>
               ))}
@@ -218,7 +218,7 @@ export function Home({ diagrams, peers, onOpen, onCreated, onMessage, version }:
             <h3><span className="step">·</span> Outside the layers</h3>
             <div className="reps">
               {data.other['null'].filter(match).map((r) => (
-                <button key={r.uid} className="rep-chip" disabled={!r.diagram} onClick={() => onOpen(r.uid)} title={r.kind ?? ''}>
+                <button key={r.uid} className="rep-chip" onClick={() => onOpen(r.uid)} title={r.kind ?? ''}>
                   {r.name}
                 </button>
               ))}

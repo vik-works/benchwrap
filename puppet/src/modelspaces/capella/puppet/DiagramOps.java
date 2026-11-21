@@ -61,7 +61,7 @@ import org.polarsys.capella.core.platform.sirius.ui.commands.CapellaDeleteComman
 /** Diagram-level operations: inspect elements/tools, run palette tools, delete, undo, save. UI thread only. */
 final class DiagramOps {
 
-  private static final HeadlessCallBack CALLBACK = new HeadlessCallBack();
+  static final HeadlessCallBack CALLBACK = new HeadlessCallBack();
 
   /**
    * No editors are open, so nothing refreshes diagrams after a model change (desktop Capella relies on open editors).

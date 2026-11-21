@@ -704,3 +704,14 @@ installs itself (FilterListener → composite filter applications, VisibilityUpd
 NotationVisibilityUpdater → GMF views); headless nobody installs them, so `FilterOps.updateVisibility` runs the same
 steps inside the command (Sirius `CompositeFilterApplicationBuilder`, `DisplayService.computeVisibility`). Hidden
 elements drop out of the map, the render, ELK and routing.
+
+### Tables: Capella matrices and edition tables (2026-11-21)
+
+Tables open in the browser like diagrams (Home, the Diagrams list, "open representation" in properties).
+`GET /table` (`TableOps`) refreshes the table as the editor does on open, then returns visible columns, the line tree
+(depth, parent), cells with labels and Capella's colours, and per cross-table cell whether it is editable
+(`TableToolHelper.canEdit`, i.e. the intersection's tools and preconditions). A matrix cell click is `POST /tableCell`:
+the table editor's own path, `buildCreateCellFromTool` on an empty cell or `buildSetCellValueFromTool` on a filled one,
+with "X" / "" — in Capella's traceability matrices "X" creates the trace link and "" deletes it (odesign direct edit).
+One undoable step, summarised in the history ("Set “X” in cell “line” × “column” of table …").
+Edition tables (feature columns) are read-only in the browser for now.

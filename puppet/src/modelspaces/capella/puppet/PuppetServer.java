@@ -232,6 +232,13 @@ final class PuppetServer {
       case "/diagramKinds":
         result = Ui.call(() -> PaletteOps.kinds(req(q, "aird"), req(q, "id")));
         break;
+      case "/table":
+        result = Ui.call(() -> TableOps.get(req(q, "aird"), req(q, "uid")));
+        break;
+      case "/tableCell":
+        result = Ui.call(() -> TableOps.setCell(req(q, "aird"), req(q, "uid"), req(q, "line"), req(q, "column"),
+            q.getOrDefault("value", "")));
+        break;
       case "/filters":
         result = Ui.call(() -> FilterOps.list(req(q, "aird"), req(q, "uid")));
         break;

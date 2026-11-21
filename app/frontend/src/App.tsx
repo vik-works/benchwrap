@@ -9,6 +9,7 @@ import type { Lock, Peer } from './api'
 import type { PeerCursor } from './DiagramView'
 import { DiagramList } from './DiagramList'
 import { DiagramEditor } from './DiagramEditor'
+import { TableView } from './TableView'
 import { Home, rememberRecent } from './Home'
 import { ModelTree, type Refresh, type Reveal } from './ModelTree'
 import { Properties } from './Properties'
@@ -439,7 +440,19 @@ export default function App() {
       </aside>
 
       <main>
-        {diagram ? (
+        {diagram && current && current.diagram === false ? (
+          <TableView
+            uid={diagram}
+            version={version}
+            selectedId={selectedId}
+            editable
+            onSelect={selectAndReveal}
+            onChanged={(msg) => {
+              setLog(msg)
+              setVersion((v) => v + 1)
+            }}
+          />
+        ) : diagram ? (
           <DiagramEditor
             uid={diagram}
             actions={elkAllowed ? layoutActions : undefined}
