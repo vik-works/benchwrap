@@ -127,6 +127,34 @@ def eclipse(manifest: Path) -> list[dict]:
     return out
 
 
+def image_contents() -> list[dict]:
+    """What the puppet image installs (docker/capella/<version>/sources.txt): distributed in that image, pinned."""
+    out = []
+    for src in sorted((ROOT / "docker/capella").glob("*/sources.txt")):
+        for line in src.read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            kind, name, version, licence, holder, url, checksum, _install = [f.strip() for f in line.split("|")]
+            alg, value = checksum.split(":", 1)
+            c = {
+                "type": "application" if kind == "capella" else "library",
+                "name": name,
+                "version": version,
+                "scope": "required",
+                "supplier": {"name": holder},
+                "licenses": [{"expression": licence}],
+                "hashes": [{"alg": {"sha256": "SHA-256", "sha512": "SHA-512"}[alg], "content": value}],
+                "externalReferences": [{"type": "distribution", "url": url}],
+                "properties": [prop("benchwrap:part", f"puppet image (Capella {src.parent.name})"),
+                               prop("benchwrap:distributed", "in the puppet image"), prop("benchwrap:kind", kind)],
+            }
+            if kind == "capella":
+                # Capella publishes its own CycloneDX BOM (all its bundles) beside the release archive
+                c["externalReferences"].append({"type": "bom", "url": url.rsplit("/", 1)[0] + "/bom.json"})
+            out.append(c)
+    return out
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
@@ -143,7 +171,8 @@ def main() -> int:
     components = (npm(ROOT / "app/frontend/package-lock.json", "frontend")
                   + npm(ROOT / "app/router/package-lock.json", "router")
                   + python(ROOT / "app/backend/uv.lock", "capella-app")
-                  + eclipse(ROOT / "puppet/META-INF/MANIFEST.MF"))
+                  + eclipse(ROOT / "puppet/META-INF/MANIFEST.MF")
+                  + image_contents())
     bom = {
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
@@ -164,7 +193,9 @@ def main() -> int:
     no_lic = [c["name"] for c in components if "licenses" not in c and c["properties"][0]["value"] != "puppet"]
     shipped = [p.name for p in (ROOT / "dist").glob("*") if p.is_file() and p.suffix in (".tgz", ".zip", ".tar", ".whl", ".gz")]
     print(f"{spdx.relative_to(ROOT)}")
-    print(f"{cdx.relative_to(ROOT)}: {len(components)} components, none distributed by a source release")
+    shipped_in_image = sum(1 for c in components if c["properties"][1]["value"] == "in the puppet image")
+    print(f"{cdx.relative_to(ROOT)}: {len(components)} components; a source release distributes none of them, "
+          f"the puppet image {shipped_in_image} (Capella and its add-ons)")
     if no_lic:
         print(f"  without a licence in their metadata ({len(no_lic)}): {', '.join(no_lic)}")
     if shipped:

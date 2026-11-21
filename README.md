@@ -28,15 +28,18 @@ models/            IFE sample model (from Capella's samples/)
 ## Build and run
 
 ```sh
-# vendor/capella must contain an unpacked Capella 7.0.1 (see "Vendor" below)
-scripts/build.sh
-docker build -f docker/Dockerfile -t capella-puppet .            # --build-arg XMX=… XMS=…
+scripts/image.sh                                                  # -> capella-puppet:latest (TAG=…, --build-arg XMX=… XMS=… DROPINS=…)
 docker run --rm -p 8642:8642 -e PUPPET_MODE=nowindow -v $PWD/models:/models capella-puppet
 scripts/smoke.py http://localhost:8642 "/models/In-Flight Entertainment System" out/svg
 ```
 
-Vendor: `https://download.eclipse.org/capella/core/products/releases/7.0.1/capella-7.0.1.202503211540-linux-gtk-x86_64.tar.gz`
-→ extract into `vendor/`.
+The image build downloads Capella 7.0.1 and its common add-ons (PVMT, DiagramStyler, Filtering, Requirements,
+SubsystemTransition, ModelsImporter) from where their authors publish them, checks each against the checksum pinned in
+`docker/capella/7.0.1/sources.txt`, and compiles the puppet against that Capella. `DROPINS=none` or a comma-separated
+selection narrows the add-ons. Files already in `vendor/downloads/` are used instead of downloading.
+
+For compiling outside the image (`scripts/build.sh`), unpack the same archive into `vendor/`:
+`https://download.eclipse.org/capella/core/products/releases/7.0.1/capella-7.0.1.202503211540-linux-gtk-x86_64.tar.gz`.
 
 ## API (spike-grade: query params in, JSON/SVG out)
 
@@ -742,4 +745,13 @@ A release is source only, so it redistributes nothing. `scripts/sbom.py <version
 document with what benchwrap needs at run time (npm and PyPI packages from their registries, Eclipse bundles from
 the user's Capella installation), each marked as not distributed. Built artefacts would change that: a bundled web UI
 carries its libraries and needs their notices beside it, and the puppet's container image contains Capella itself,
-so it is built locally and never published.
+so its publication is a redistribution of Capella: see "Releases" below.
+
+### Releases
+
+A tag `v<version>` runs `.github/workflows/release.yml`: REUSE and third-party checks, the puppet image built as
+above and pushed to `ghcr.io/vik-works/benchwrap/puppet-capella:<version>-capella-7.0.1`, and a GitHub release with
+the bills of materials: the repository's SPDX document, the CycloneDX of what benchwrap needs and what the image
+installs, a scan of the whole image (OS packages included; also attached to the image as an attestation), Capella's own
+`bom.json`, and `capella-contents.txt`. The image carries `LICENSE`, `NOTICE`, `LICENSES/` and `capella-contents.txt`
+in `/usr/share/benchwrap/`; Capella and each add-on keep their own licence files under `/opt/capella`.

@@ -16,6 +16,8 @@ rm -rf "$OUT/classes" && mkdir -p "$OUT/classes"
 CP=$(find "$CAPELLA/plugins" -maxdepth 1 -name '*.jar' ! -name '*.source_*' | tr '\n' ':')
 CP+=$(find "$CAPELLA/plugins" -mindepth 2 -maxdepth 3 -name '*.jar' | tr '\n' ':')
 
+# javac keeps every classpath jar open (over a thousand); container builds default to a low limit
+ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 "$JDK/javac" --release 17 -nowarn -encoding UTF-8 -cp "$CP" -d "$OUT/classes" \
   $(find "$ROOT/puppet/src" -name '*.java')
 

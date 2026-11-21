@@ -6,6 +6,10 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 A few files of the web frontend's build configuration come from the Vite project
 template (create-vite) and stay under the MIT License; REUSE.toml names them.
 
-benchwrap works with modelling tools it does not contain: Eclipse Capella (EPL-2.0)
-and other Eclipse-based tools are installed by the user and are not part of this
-repository or of any release of it.
+This repository contains no third-party software. benchwrap works with modelling
+tools installed separately: Eclipse Capella (EPL-2.0) and its add-ons.
+
+The puppet container image is different: it contains Eclipse Capella and add-ons,
+each under its own licence (EPL-2.0, EPL-1.0, Apache-2.0), downloaded from where
+their authors publish them. /usr/share/benchwrap/capella-contents.txt in the image
+lists them with their sources; their licence files remain in /opt/capella.

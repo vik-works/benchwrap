@@ -2,11 +2,23 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Capella RPC puppet: Capella + Xvfb + the puppet bundle. No xpra, no window manager, no desktop.
+# benchwrap puppet image: Eclipse Capella with its common add-ons, Xvfb, and the puppet bundle (compiled here, against
+# this very Capella). No xpra, no window manager, no desktop.
+#
 #   docker build -f docker/Dockerfile -t capella-puppet .
+#   docker build -f docker/Dockerfile --build-context downloads=vendor/downloads -t capella-puppet .   # reuse local downloads
 #   docker run --rm -p 8642:8642 -v $PWD/models:/models capella-puppet
-FROM ubuntu:22.04
+#
+# Capella and the add-ons are downloaded from where their authors publish them and checked against the checksums pinned
+# in docker/capella/<version>/sources.txt; nothing of theirs is in the repository. The image does contain them: it
+# lists them in /usr/share/benchwrap/capella-contents.txt, and each keeps its own licence files in /opt/capella.
 
+ARG CAPELLA_VERSION=7.0.1
+
+# Optional local cache of the downloads (--build-context downloads=<dir>); empty otherwise.
+FROM scratch AS downloads
+
+FROM ubuntu:22.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
 # GTK3 for SWT, Xvfb as the "screen", a fixed font set so label metrics are reproducible.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -15,10 +27,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       curl ca-certificates procps \
     && rm -rf /var/lib/apt/lists/*
 
-COPY vendor/capella /opt/capella
+FROM runtime AS capella
+ARG CAPELLA_VERSION
+# all (default) | none | a comma-separated selection from sources.txt, e.g. PVMT,Requirements
+ARG DROPINS=all
+COPY --from=downloads / /tmp/downloads/
+COPY docker/install-capella.sh docker/capella/${CAPELLA_VERSION}/sources.txt /tmp/install/
+RUN bash /tmp/install/install-capella.sh /tmp/install/sources.txt "${DROPINS}" && rm -rf /tmp/downloads /tmp/install
+# The puppet, compiled against the Capella just installed (its bundled JDK).
+COPY puppet /src/puppet
+COPY scripts/build.sh /src/scripts/build.sh
+RUN CAPELLA_HOME=/opt/capella bash /src/scripts/build.sh
 
+FROM runtime
+ARG CAPELLA_VERSION
+ARG REVISION=unknown
+ARG VERSION=dev
+COPY --from=capella /opt/capella /opt/capella
 # Register the bundle directly in the simpleconfigurator (deterministic; avoids dropins reconciliation at startup).
-COPY build/modelspaces.capella.puppet_0.1.0.jar /opt/capella/plugins/
+COPY --from=capella /src/build/modelspaces.capella.puppet_0.1.0.jar /opt/capella/plugins/
 ARG XMX=3000m
 ARG XMS=256m
 RUN echo 'modelspaces.capella.puppet,0.1.0,plugins/modelspaces.capella.puppet_0.1.0.jar,4,false' \
@@ -26,8 +53,22 @@ RUN echo 'modelspaces.capella.puppet,0.1.0,plugins/modelspaces.capella.puppet_0.
  && sed -i -e "s/^-Xmx.*/-Xmx${XMX}/" -e "s/^-Xms.*/-Xms${XMS}/" /opt/capella/capella.ini \
  && printf -- '-XX:G1PeriodicGCInterval=15000\n-XX:MaxHeapFreeRatio=30\n-XX:MinHeapFreeRatio=10\n' >> /opt/capella/capella.ini
 
+# What this image is and contains: our licence and notice, every licence text we refer to, and the list of the
+# third-party software installed above (each also keeps its own licence files under /opt/capella).
+COPY LICENSE NOTICE /usr/share/benchwrap/
+COPY LICENSES /usr/share/benchwrap/LICENSES
+COPY --from=capella /opt/capella-contents.txt /usr/share/benchwrap/capella-contents.txt
+
 COPY docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /workspace /models
+
+LABEL org.opencontainers.image.title="benchwrap puppet (Capella ${CAPELLA_VERSION})" \
+      org.opencontainers.image.description="Headless Eclipse Capella with the benchwrap puppet bundle; see /usr/share/benchwrap" \
+      org.opencontainers.image.vendor="vikworks UG (haftungsbeschränkt)" \
+      org.opencontainers.image.source="https://github.com/vik-works/benchwrap" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.licenses="Apache-2.0 AND EPL-2.0 AND EPL-1.0"
 
 ENV PUPPET_MODE=workbench PUPPET_PORT=8642
 EXPOSE 8642

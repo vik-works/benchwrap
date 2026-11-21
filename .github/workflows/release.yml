@@ -1,0 +1,120 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# A release: a tag v<version> (or a manual run) checks licensing, builds the puppet image (Capella and its add-ons,
+# downloaded and checked against the checksums in docker/capella/<version>/sources.txt), publishes it to GHCR with its
+# bill of materials attached, and creates the GitHub release with the SBOMs and the image's contents list.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (without v), e.g. 0.1.0-rc1"
+        required: true
+
+permissions:
+  contents: write # the GitHub release
+  packages: write # ghcr.io
+  id-token: write # signing the SBOM attestation
+  attestations: write
+
+env:
+  CAPELLA_VERSION: "7.0.1"
+  IMAGE: ghcr.io/${{ github.repository }}/puppet-capella
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: |
+          v="${{ inputs.version }}"
+          [ -n "$v" ] || v="${GITHUB_REF_NAME#v}"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=$v-capella-${CAPELLA_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - uses: astral-sh/setup-uv@v6
+
+      # --- licensing -------------------------------------------------------
+      - name: REUSE
+        run: uvx reuse lint
+      - name: No third-party content in the repository
+        run: git ls-files -z | xargs -0 python3 scripts/check_third_party.py
+
+      # --- puppet image ----------------------------------------------------
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker # build straight into the local image store, so the image can be inspected before pushing
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the puppet image
+        env:
+          ENGINE: docker
+          VERSION: ${{ steps.v.outputs.version }}
+          TAG: ${{ env.IMAGE }}:${{ steps.v.outputs.tag }}
+        run: scripts/image.sh --build-arg "CAPELLA_VERSION=${CAPELLA_VERSION}"
+      - name: The image says what it contains
+        run: |
+          docker run --rm --entrypoint sh "$IMAGE:${{ steps.v.outputs.tag }}" -c '
+            set -e
+            for f in LICENSE NOTICE LICENSES/Apache-2.0.txt capella-contents.txt; do
+              test -s "/usr/share/benchwrap/$f" || { echo "missing /usr/share/benchwrap/$f"; exit 1; }
+            done
+            test -s /opt/capella/epl-v10.html -o -s /opt/capella/notice.html
+            cat /usr/share/benchwrap/capella-contents.txt' > capella-contents.txt
+          grep -q "^Capella " capella-contents.txt
+      - name: Push
+        id: push
+        run: |
+          docker push "$IMAGE:${{ steps.v.outputs.tag }}"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:${{ steps.v.outputs.tag }}")
+          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+
+      # --- bills of materials ----------------------------------------------
+      - name: SBOM (repository files and what benchwrap needs)
+        run: python3 scripts/sbom.py "${{ steps.v.outputs.version }}"
+      - name: SBOM (everything in the image, OS packages included)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}:${{ steps.v.outputs.tag }}
+          format: cyclonedx-json
+          output-file: dist/sbom/${{ steps.v.outputs.version }}/puppet-capella-${{ steps.v.outputs.tag }}.image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Capella's own SBOM
+        run: |
+          curl -fsSL -o "dist/sbom/${{ steps.v.outputs.version }}/capella-${CAPELLA_VERSION}.bom.json" \
+            "https://download.eclipse.org/capella/core/products/releases/${CAPELLA_VERSION}/bom.json"
+      - name: Attach the image SBOM to the image
+        uses: actions/attest-sbom@v2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: dist/sbom/${{ steps.v.outputs.version }}/puppet-capella-${{ steps.v.outputs.tag }}.image.cdx.json
+          push-to-registry: true
+
+      # --- the release -----------------------------------------------------
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.v.outputs.version }}"
+          cp capella-contents.txt "dist/sbom/$v/"
+          notes="Puppet image: \`$IMAGE:${{ steps.v.outputs.tag }}\` (\`${{ steps.push.outputs.digest }}\`).
+          It contains Eclipse Capella ${CAPELLA_VERSION} and add-ons under their own licences (capella-contents.txt);
+          the SBOMs list every file of this repository and everything benchwrap and the image contain."
+          if [ "${{ github.event_name }}" = push ]; then
+            gh release create "v$v" --title "benchwrap $v" --notes "$notes" dist/sbom/$v/*
+          else
+            gh release create "v$v" --target "$GITHUB_SHA" --prerelease --title "benchwrap $v" --notes "$notes" dist/sbom/$v/*
+          fi
