@@ -69,6 +69,9 @@ final class Ui {
     }
   }
 
+  /** a request is running on the UI thread (only touched there) */
+  private static boolean inRequest;
+
   static <T> T call(Callable<T> work) throws Exception {
     return call(work, DEFAULT_TIMEOUT_MS);
   }
@@ -82,7 +85,16 @@ final class Ui {
     long enqueued = System.nanoTime();
     long[] started = new long[1];
     String[] tag = TAG.get();
-    display.asyncExec(() -> {
+    // One request at a time, start to finish. A request that pumps the event loop (letting Capella's async work
+    // finish) or sits in a modal dialog's nested loop would otherwise run the next queued request inside itself:
+    // mixed selections, mixed change-feed attribution. Such a request steps back and retries shortly (FIFO otherwise).
+    Runnable[] self = new Runnable[1];
+    self[0] = () -> {
+      if (inRequest) {
+        display.timerExec(15, self[0]);
+        return;
+      }
+      inRequest = true;
       started[0] = System.nanoTime();
       currentTag = tag;
       try {
@@ -92,8 +104,10 @@ final class Ui {
       } finally {
         ChangeFeed.flush(); // one request = one change-feed entry
         currentTag = null;
+        inRequest = false;
       }
-    });
+    };
+    display.asyncExec(self[0]);
     long deadline = System.currentTimeMillis() + timeoutMs;
     try {
       while (true) {
