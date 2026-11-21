@@ -58,6 +58,12 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
   if (!t) return <div className="table-view"><div className="muted">reading the table…</div></div>
 
   const cross = t.kind === 'cross'
+  const h = t.hint
+  const rowsAre = h?.lines ?? (h?.lineTypes.length ? h.lineTypes.join(', ') : null)
+  const colsAre = h?.columns ?? (h?.columnTypes.length ? h.columnTypes.join(', ') : null)
+  const mark = h?.marks.length
+    ? h.marks.map((m) => `X = ${/^[AEIOU]/.test(m.what) ? 'an' : 'a'} ${m.what}${m.direction ? ` (${m.direction.replace('line', 'row')})` : ''}`).join(' · ')
+    : null
   const filled = t.lines.reduce((n, l) => n + l.cells.filter((c) => c?.label).length, 0)
 
   const toggle = async (lineIdx: number, colIdx: number) => {
@@ -85,6 +91,7 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
           {cross ? 'Matrix' : 'Table'} · {t.lines.length} lines × {t.columns.length} columns{cross ? ` · ${filled} marked` : ''}
           {cross && editable && t.editableCells > 0 ? ' · click a cell to toggle' : ''}
         </span>
+        {mark && <span className="table-mark small" title={h?.doc ?? undefined}>{mark}</span>}
         <span className="spacer" />
         {cross && (
           <label className="small"><input type="checkbox" checked={onlyFilled} onChange={(e) => setOnlyFilled(e.target.checked)} /> only lines with marks</label>
@@ -98,14 +105,21 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
         <table className={'sirius-table' + (cross ? ' cross' : '')}>
           <thead>
             <tr>
-              <th className="corner" style={{ minWidth: Math.max(200, Math.min(t.headerWidth || 260, 420)) }} />
+              <th className="corner" style={{ minWidth: Math.max(200, Math.min(t.headerWidth || 260, 420)) }} title={h?.doc ?? h?.title}>
+                {(rowsAre || colsAre) && (
+                  <div className="corner-hint">
+                    {colsAre && <span className="cols" title={h?.columnTypes.join(', ')}>{colsAre} →</span>}
+                    {rowsAre && <span className="rows" title={h?.lineTypes.join(', ')}>↓ {rowsAre}</span>}
+                  </div>
+                )}
+              </th>
               {t.columns.map((c, ci) => (
                 <th
                   key={c.uid}
                   className={(cross ? 'vert' : '') + (hover?.col === ci ? ' hl' : '') + (c.targetId && c.targetId === selectedId ? ' sel' : '')}
                   style={!cross ? { minWidth: Math.min(Math.max(c.width || 80, 60), 320), background: c.bg ?? undefined } : undefined}
                   onClick={() => c.targetId && onSelect(c.targetId)}
-                  title={c.label}
+                  title={c.type ? `${c.label} · ${words(c.type)}` : c.label}
                 >
                   {cross ? <span>{c.label}</span> : c.label}
                 </th>
@@ -119,7 +133,7 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
                   className="line-head"
                   style={{ paddingLeft: 8 + 14 * line.depth, background: line.bg ?? undefined }}
                   onClick={() => line.targetId && onSelect(line.targetId)}
-                  title={line.label}
+                  title={line.type ? `${line.label} · ${words(line.type)}` : line.label}
                 >
                   {line.children ? (
                     <button
@@ -172,3 +186,6 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
     </div>
   )
 }
+
+/** "SystemComponent" → "System Component" */
+const words = (eClass: string) => eClass.replace(/([a-z])([A-Z])/g, '$1 $2')

@@ -294,6 +294,22 @@ export default function App() {
   )
 
   const current = diagrams.find((d) => d.uid === diagram)
+  // a representation we don't know yet (the list predates it, e.g. made elsewhere, or a table from before tables were
+  // listed): re-read the list instead of guessing it is a diagram
+  const [relisted, setRelisted] = useState<string | null>(null)
+  const relisting = useRef<string | null>(null)
+  useEffect(() => {
+    if (diagram && !current && relisted !== diagram && relisting.current !== diagram && diagrams.length) {
+      const asked = diagram
+      relisting.current = asked
+      api
+        .diagrams()
+        .then(setDiagrams)
+        .catch(() => {})
+        .finally(() => setRelisted(asked))
+    }
+  }, [diagram, current, relisted, diagrams.length])
+  const unknownYet = !!diagram && !current && relisted !== diagram
   const elkAllowed = !!current && !/scenario|sequence/i.test(current.kind ?? '')
 
   const run = async (label: string, f: () => Promise<string>) => {
@@ -440,7 +456,9 @@ export default function App() {
       </aside>
 
       <main>
-        {diagram && current && current.diagram === false ? (
+        {unknownYet ? (
+          <div className="muted" style={{ padding: 16 }}>opening…</div>
+        ) : diagram && current && current.diagram === false ? (
           <TableView
             uid={diagram}
             version={version}

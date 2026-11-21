@@ -177,8 +177,14 @@ export type ChangeEvent =
 export type TableCell = { label: string | null; uid: string | null; targetId: string | null; bg: string | null; fg: string | null; edit?: boolean | null } | null
 export type TableData = {
   uid: string; name: string; kind: 'cross' | 'edition'; description: string; headerWidth: number; editableCells: number
-  columns: { uid: string; label: string; width: number; targetId: string | null; feature: string | null; bg: string | null }[]
-  lines: { uid: string; label: string; parent: string | null; depth: number; children: boolean; targetId: string | null; bg: string | null; cells: TableCell[] }[]
+  /** what lines, columns and marks are, from the table's description ("Lines - Columns" title, mapping domain classes) */
+  hint?: TableHint
+  columns: { uid: string; label: string; width: number; type?: string | null; targetId: string | null; feature: string | null; bg: string | null }[]
+  lines: { uid: string; label: string; parent: string | null; depth: number; children: boolean; type?: string | null; targetId: string | null; bg: string | null; cells: TableCell[] }[]
+}
+export type TableHint = {
+  title: string; lines: string | null; columns: string | null; lineTypes: string[]; columnTypes: string[]
+  marks: { what: string; direction: string | null }[]; doc: string | null
 }
 export type DiagramFilterState = { filters: { name: string; label: string; active: boolean }[]; layers: { name: string; label: string; active: boolean }[] }
 
