@@ -76,6 +76,8 @@ type Gesture = {
   moved: boolean
   el: MapElement | null
   start: [number, number]
+  /** held by the middle button: a pure pan, whatever the pointer mode, tool or element under it */
+  middle?: boolean
 }
 
 /**
@@ -101,6 +103,7 @@ export function DiagramView(props: Props) {
   /** multi-selection (Ctrl/⌘+click, Ctrl/⌘+drag): view uids; the properties keep showing the last one clicked */
   const [multi, setMulti] = useState<Set<string>>(new Set())
   const [marquee, setMarquee] = useState<Box | null>(null)
+  const [midPan, setMidPan] = useState(false)
   /** what a drag on the background does: pan the view, or draw a selection rectangle */
   const [pointerMode, setPointerMode] = useState<'pan' | 'select'>(() => {
     try {
@@ -365,7 +368,20 @@ export function DiagramView(props: Props) {
 
   const onMouseDown = (e: React.MouseEvent) => {
     host.current?.focus()
+    // the wheel button pans from anywhere, as in most canvas tools; preventDefault stops the browser's autoscroll
+    if (e.button === 1) {
+      e.preventDefault()
+      if (gesture.current && !gesture.current.middle) return
+      gesture.current = { mode: 'pan', middle: true, x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty, moved: false, el: null, start: [0, 0] }
+      setMidPan(true)
+      return
+    }
     if (e.button !== 0) return
+    if (gesture.current?.middle) {
+      if (e.buttons & 4) return
+      // its release happened outside the window: drop the stale pan
+      setMidPan(false)
+    }
     const p = toDiagram(e.clientX, e.clientY)
     const el = hit(p[0], p[1])
     let mode: Gesture['mode'] = 'pan'
@@ -409,7 +425,7 @@ export function DiagramView(props: Props) {
   const onMouseMove = (e: React.MouseEvent) => {
     const g = gesture.current
     const p = toDiagram(e.clientX, e.clientY)
-    if (g && e.buttons === 1) {
+    if (g && (g.middle ? e.buttons & 4 : e.buttons === 1)) {
       const dx = e.clientX - g.x
       const dy = e.clientY - g.y
       if (Math.abs(dx) + Math.abs(dy) > 3) g.moved = true
@@ -449,6 +465,13 @@ export function DiagramView(props: Props) {
 
   const onMouseUp = (e: React.MouseEvent) => {
     const g = gesture.current
+    if (g?.middle) {
+      // other buttons released mid-pan must neither end it nor click
+      if (e.button !== 1) return
+      gesture.current = null
+      setMidPan(false)
+      return
+    }
     gesture.current = null
     if (!g) return
     const p = toDiagram(e.clientX, e.clientY)
@@ -596,7 +619,7 @@ export function DiagramView(props: Props) {
   const target = tool && pointer ? toolTarget(hover) : null
   const targetEl = target ? byUid.get(target) : null
   const sourceEl = tool?.source ? byUid.get(tool.source) : null
-  const cursor = busy ? 'progress' : tool ? (target !== null ? 'crosshair' : 'not-allowed') : hover ? 'pointer' : pointerMode === 'select' ? 'default' : 'grab'
+  const cursor = midPan ? 'grabbing' : busy ? 'progress' : tool ? (target !== null ? 'crosshair' : 'not-allowed') : hover ? 'pointer' : pointerMode === 'select' ? 'default' : 'grab'
 
   return (
     <div
@@ -612,6 +635,10 @@ export function DiagramView(props: Props) {
       onContextMenu={onContextMenu}
       onMouseMove={onMouseMove}
       onMouseUp={onMouseUp}
+      onAuxClick={(e) => {
+        // Linux pastes the primary selection on middle click
+        if (e.button === 1) e.preventDefault()
+      }}
       onDragOver={(e) => {
         const t = dnd.current
         if (!t || !props.dropTargets || busy) return
@@ -641,6 +668,7 @@ export function DiagramView(props: Props) {
       }}
       onMouseLeave={() => {
         gesture.current = null
+        setMidPan(false)
         setGhost(null)
         setHover(null)
         setPointer(null)
