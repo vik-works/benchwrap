@@ -53,6 +53,11 @@ import org.eclipse.uml2.uml.NamedElement;
 import org.eclipse.uml2.uml.ProfileApplication;
 import org.eclipse.uml2.uml.Stereotype;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+import benchwrap.puppet.core.Ids;
+
 /**
  * Papyrus models. A model is a {@code .di} file; opening it builds a Papyrus {@link ServicesRegistry} with its
  * {@link ModelSet} (the .di/.uml/.notation resources) and the {@link TransactionalEditingDomain} every change goes
@@ -223,7 +228,7 @@ final class ModelService {
     }
     sessions.put(di, s);
     RenderOps.warmUp(s, Integer.getInteger("puppet.warmUpDiagrams", 100));
-    ChangeFeed.attach(s);
+    ChangeRecorder.attach(s);
     return describe(s, (System.nanoTime() - t) / 1_000_000);
   }
 
@@ -294,7 +299,7 @@ final class ModelService {
   static Object close(String di) throws Exception {
     Session s = session(di);
     sessions.remove(di);
-    ChangeFeed.detach(s);
+    ChangeRecorder.detach(s);
     RenderOps.disposeAll(s);
     if (s.editor != null) {
       s.editor.getSite().getPage().closeEditor(s.editor, false);
@@ -319,7 +324,7 @@ final class ModelService {
         Ui.drainEvents());
   }
 
-  /** Undo the top of the model's command stack (anonymous undo; per-user undo is {@link UndoOps}). */
+  /** Undo the top of the model's command stack (anonymous undo; per-user undo is {@link benchwrap.puppet.core.Undo}). */
   static Object undo(String di) {
     Session s = session(di);
     Object[] r = StackGroups.undo(s); // the whole request on top (Papyrus may push several operations for one)
@@ -343,12 +348,8 @@ final class ModelService {
     if (o == null) {
       return null;
     }
-    String id = org.eclipse.emf.ecore.util.EcoreUtil.getID(o);
-    if (id != null) {
-      return id;
-    }
-    if (o.eResource() != null) {
-      return o.eResource().getURIFragment(o);
+    if (o.eResource() != null || org.eclipse.emf.ecore.util.EcoreUtil.getID(o) != null) {
+      return Ids.id(o); // the EMF id, else the URI fragment
     }
     return DetachedIds.of(o); // just deleted: XMI resources remember the id of detached objects (for undo)
   }
@@ -361,7 +362,7 @@ final class ModelService {
   }
 
   static String name(EObject o) {
-    o = ChangeFeed.base(o);
+    o = ChangeRecorder.base(o);
     if (o instanceof NamedElement) {
       return ((NamedElement) o).getName();
     }

@@ -12,9 +12,13 @@ Later, apply ELK layouts (from capellambse-context-diagrams) back into the Siriu
 ## Layout
 
 ```
-puppet/            OSGi bundle modelspaces.capella.puppet (IApplication + HTTP server)
-docker/            Dockerfile (Capella + Xvfb + bundle) and entrypoint
-scripts/build.sh   compile the bundle with Capella's bundled JDK against its plugins (no Tycho)
+puppet-core/       OSGi bundle benchwrap.puppet.core: the tool-independent puppet (HTTP server, UI-thread queue, JSON,
+                   change feed, per-user undo, search, properties, icon cache) and its Tool SPI
+puppet/            OSGi bundle modelspaces.capella.puppet (IApplication, the Capella routes, Sirius/Capella parts)
+puppet-papyrus/    OSGi bundle benchwrap.papyrus.puppet (the same for Papyrus/SysML on GMF)
+docker/            Dockerfiles (tool + Xvfb + both bundles) and entrypoints
+scripts/build.sh   compile core + Capella bundle with Capella's bundled JDK against its plugins (no Tycho)
+scripts/build-core.sh   compile the core bundle against a tool's plugins (called by build.sh, build-papyrus.sh)
 scripts/smoke.py   import/open a model, render one diagram per kind, timings
 scripts/multi.py   per-model memory cost in one JVM + render soak
 scripts/elk_layout.py   notation dump -> ELK graph (1:1 with Sirius) -> contextdiagrams' elkjs -> /layout body

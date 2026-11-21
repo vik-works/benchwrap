@@ -36,6 +36,10 @@ import org.polarsys.capella.core.compare.CapellaMatchPolicy;
 import org.polarsys.capella.core.compare.CapellaMergePolicy;
 import org.polarsys.capella.core.compare.CapellaScope;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * Multiplayer M5: the supervised import of work done outside the live session (desktop Capella, capellambse scripts,
  * git branches). A 3-way comparison with Capella's own EMF Diff/Merge policies:

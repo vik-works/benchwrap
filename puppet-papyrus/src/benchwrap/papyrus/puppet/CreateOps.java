@@ -33,6 +33,10 @@ import org.eclipse.papyrus.infra.services.edit.service.ElementEditServiceUtils;
 import org.eclipse.papyrus.infra.services.edit.service.IElementEditService;
 import org.eclipse.uml2.uml.NamedElement;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * "What can I create under this element" and "create it": the model explorer's New Child menu, without the menu.
  * Papyrus builds that menu from creation menu models ({@code .creationmenumodel}, e.g. SysML 1.6's "SysML 1.6 Child"

@@ -25,6 +25,9 @@ import org.eclipse.sirius.viewpoint.DRepresentationDescriptor;
 import org.eclipse.sirius.viewpoint.description.TypedVariable;
 import org.eclipse.sirius.viewpoint.description.tool.SelectModelElementVariable;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+
 /**
  * Answers every question Sirius tools would ask a human. Answers come from the current request ({@link #name},
  * {@link #pickIds}, {@link #confirm}); every question is recorded as an interaction event. No answer => cancel.

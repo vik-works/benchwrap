@@ -3,8 +3,8 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Build the puppet bundle against an unpacked Capella, no Tycho/Maven.
-# Output: build/modelspaces.capella.puppet_0.1.0.jar
+# Build the puppet bundles (benchwrap.puppet.core + the Capella bundle) against an unpacked Capella, no Tycho/Maven.
+# Output: build/benchwrap.puppet.core_0.1.0.jar, build/modelspaces.capella.puppet_0.1.0.jar
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CAPELLA="${CAPELLA_HOME:-$ROOT/vendor/capella}"
@@ -18,7 +18,10 @@ CP+=$(find "$CAPELLA/plugins" -mindepth 2 -maxdepth 3 -name '*.jar' | tr '\n' ':
 
 # javac keeps every classpath jar open (over a thousand); container builds default to a low limit
 ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
-"$JDK/javac" --release 17 -nowarn -encoding UTF-8 -cp "$CP" -d "$OUT/classes" \
+printf -- '-cp\n%s\n' "$CP" > "$OUT/javac.args"
+bash "$ROOT/scripts/build-core.sh" "$JDK" "$OUT/javac.args" "$OUT"
+printf -- '-cp\n%s\n' "$OUT/core-classes:$CP" > "$OUT/javac.args"
+"$JDK/javac" --release 17 -nowarn -encoding UTF-8 @"$OUT/javac.args" -d "$OUT/classes" \
   $(find "$ROOT/puppet/src" -name '*.java')
 
 cp "$ROOT/puppet/plugin.xml" "$OUT/classes/"

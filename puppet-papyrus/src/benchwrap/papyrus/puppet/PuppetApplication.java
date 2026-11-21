@@ -19,6 +19,8 @@ import org.eclipse.ui.ide.IDE;
 import org.eclipse.ui.statushandlers.AbstractStatusHandler;
 import org.eclipse.ui.statushandlers.StatusAdapter;
 
+import benchwrap.puppet.core.Log;
+
 /**
  * Boots Eclipse Papyrus without a human in front of it and exposes it over HTTP.
  *
@@ -75,8 +77,7 @@ public class PuppetApplication implements IApplication {
   }
 
   static void log(String msg) {
-    System.out.println("[puppet] " + msg);
-    System.out.flush();
+    Log.log(msg);
   }
 
   static class Advisor extends WorkbenchAdvisor {

@@ -18,6 +18,8 @@ import org.eclipse.ui.navigator.INavigatorContentService;
 import org.eclipse.ui.navigator.INavigatorFilterService;
 import org.eclipse.ui.navigator.NavigatorContentServiceFactory;
 
+import benchwrap.puppet.core.Json;
+
 /**
  * Capella Project Explorer filters ("Hide technical elements", ...), exactly as the explorer defines them: we create
  * the explorer's navigator content service ({@code capella.project.explorer}) and use its filter service, so names,

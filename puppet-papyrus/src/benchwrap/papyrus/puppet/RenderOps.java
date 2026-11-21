@@ -34,6 +34,8 @@ import org.eclipse.swt.graphics.Rectangle;
 import org.eclipse.swt.widgets.Shell;
 import org.eclipse.uml2.uml.NamedElement;
 
+import benchwrap.puppet.core.Json;
+
 /**
  * SVG and hit-test map of a Papyrus GMF diagram, both from one offscreen edit-part tree built by GMF's public
  * {@link OffscreenEditPartFactory} (what {@code CopyToImageUtil} and Papyrus' "export all diagrams" use). The SVG comes

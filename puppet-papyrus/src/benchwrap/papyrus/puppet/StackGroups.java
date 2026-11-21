@@ -16,6 +16,8 @@ import org.eclipse.core.commands.operations.IUndoContext;
 import org.eclipse.core.commands.operations.IUndoableOperation;
 import org.eclipse.emf.workspace.IWorkspaceCommandStack;
 
+import benchwrap.puppet.core.Json;
+
 /**
  * One request = one undo step. Papyrus sometimes puts more than one operation on the stack for one gesture (a drop
  * executes the drop, then its edit policies execute their own follow-ups, such as the stereotype label views), and
@@ -82,7 +84,7 @@ final class StackGroups {
     if (before == null) {
       return;
     }
-    boolean housekeeping = route != null && ChangeFeed.READ_ONLY.contains(route);
+    boolean housekeeping = route != null && PuppetServer.READ_ONLY.contains(route);
     for (ModelService.Session s : ModelService.sessions.values()) {
       Set<IUndoableOperation> was = before.get(s);
       List<IUndoableOperation> added = new ArrayList<>();

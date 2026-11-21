@@ -106,11 +106,16 @@ def python(lock: Path, project: str) -> list[dict]:
     return out
 
 
-def eclipse(manifest: Path) -> list[dict]:
-    """The puppet bundle's Require-Bundle: provided by the user's Capella, never shipped by us."""
-    text = manifest.read_text(encoding="utf-8").replace("\n ", "")
-    req = re.search(r"^Require-Bundle:\s*(.*)$", text, re.M)
-    names = [b.split(";")[0].strip() for b in re.split(r",(?![^\"]*\")", req.group(1))] if req else []
+def eclipse(*manifests: Path) -> list[dict]:
+    """The puppet bundles' Require-Bundle: provided by the user's Capella, never shipped by us (our own bundles aside)."""
+    names = []
+    for manifest in manifests:
+        text = manifest.read_text(encoding="utf-8").replace("\n ", "")
+        req = re.search(r"^Require-Bundle:\s*(.*)$", text, re.M)
+        for b in re.split(r",(?![^\"]*\")", req.group(1)) if req else []:
+            n = b.split(";")[0].strip()
+            if n not in names and not n.startswith("benchwrap."):
+                names.append(n)
     plugins = ROOT / "vendor/capella/plugins"
     out = []
     for n in names:
@@ -171,7 +176,7 @@ def main() -> int:
     components = (npm(ROOT / "app/frontend/package-lock.json", "frontend")
                   + npm(ROOT / "app/router/package-lock.json", "router")
                   + python(ROOT / "app/backend/uv.lock", "capella-app")
-                  + eclipse(ROOT / "puppet/META-INF/MANIFEST.MF")
+                  + eclipse(ROOT / "puppet-core/META-INF/MANIFEST.MF", ROOT / "puppet/META-INF/MANIFEST.MF")
                   + image_contents())
     bom = {
         "bomFormat": "CycloneDX",

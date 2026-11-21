@@ -37,6 +37,9 @@ import org.eclipse.sirius.viewpoint.DRepresentation;
 import org.eclipse.sirius.viewpoint.DRepresentationDescriptor;
 import org.eclipse.sirius.viewpoint.description.RepresentationDescription;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+
 /** Model operations. Every method here must run on the UI thread (see {@link Ui#call}). */
 final class ModelService {
 
@@ -119,7 +122,7 @@ final class ModelService {
       s.open(new NullProgressMonitor());
     }
     DiagramOps.configureUndo(s);
-    ChangeFeed.attach(s, aird);
+    ChangeRecorder.attach(s, aird);
     long ms = (System.nanoTime() - t) / 1_000_000;
     int reps = DialectManager.INSTANCE.getAllRepresentationDescriptors(s).size();
     return Json.obj("aird", aird, "openMs", ms, "representations", reps, "heapDeltaMbNoGc",
@@ -129,7 +132,7 @@ final class ModelService {
   static Object close(String aird) {
     Session s = session(aird);
     org.eclipse.emf.transaction.TransactionalEditingDomain domain = s.getTransactionalEditingDomain();
-    ChangeFeed.detach(s);
+    ChangeRecorder.detach(s);
     s.close(new NullProgressMonitor());
     // Offscreen export edit parts register the domain with GMF's static DiagramEventBroker registry; desktop editors
     // unregister on close, the puppet has to do it, or one render pins the whole notation model after close.

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package modelspaces.capella.puppet;
+package benchwrap.puppet.core;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -13,22 +13,14 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
-import org.eclipse.emf.common.notify.Notification;
 import org.eclipse.emf.ecore.EObject;
-import org.eclipse.emf.ecore.EReference;
-import org.eclipse.emf.ecore.EStructuralFeature;
-import org.eclipse.emf.ecore.resource.Resource;
-import org.eclipse.emf.ecore.util.EcoreUtil;
 import org.eclipse.emf.transaction.ResourceSetChangeEvent;
 import org.eclipse.emf.transaction.ResourceSetListener;
 import org.eclipse.emf.transaction.ResourceSetListenerImpl;
-import org.eclipse.gmf.runtime.notation.Diagram;
-import org.eclipse.gmf.runtime.notation.View;
-import org.eclipse.sirius.business.api.query.DRepresentationQuery;
-import org.eclipse.sirius.business.api.session.Session;
-import org.eclipse.sirius.viewpoint.DRepresentation;
-import org.eclipse.sirius.viewpoint.DRepresentationDescriptor;
+import org.eclipse.emf.transaction.TransactionalEditingDomain;
 
 /**
  * M1 of multiplayer: every committed EMF transaction of an open session becomes one journal entry with a global
@@ -36,18 +28,18 @@ import org.eclipse.sirius.viewpoint.DRepresentationDescriptor;
  * tree levels to refresh, and the representations whose picture changed. Served as a long-poll ({@link #since}), so a
  * backend can fan it out to all browsers. Transactions caused by read-only requests (lazy refresh during a render) are
  * not published: they are consequences of an earlier change that was.
+ * <p>
+ * The tool turns the notifications of a transaction into a {@link Batch} (which objects are semantic, which diagram a
+ * notation object belongs to, how features are named) and hands it to {@link #record}; the journal, the per-object
+ * versions and the undo bookkeeping are shared.
  */
-final class ChangeFeed {
+public final class ChangeFeed {
 
   private static final int MAX = 2000;
-  private static final Set<String> READ_ONLY = Set.of("/palette", "/search", "/scenario", "/home", "/filters", "/table", "/toolTargets", "/dropTargets", "/reconnectTargets", "/diagramKinds", "/svg", "/svgmap", "/notation", "/elements", "/tree", "/object",
-      "/browse", "/tools", "/diagrams", "/icon", "/file", "/stack", "/models", "/stats", "/openEditor",
-      "/treeFilters", "/health", "/save", "/changes", "/probe");
-
   private static final Deque<Map<String, Object>> log = new ArrayDeque<>();
   private static long seq = 0;
   private static final Object LOCK = new Object();
-  private static final Map<Session, ResourceSetListener> listeners = new HashMap<>();
+  private static final Map<Object, ResourceSetListener> listeners = new HashMap<>();
 
   /**
    * One request = one entry: transactions of the request running on the UI thread are accumulated here and published
@@ -58,9 +50,9 @@ final class ChangeFeed {
   private static final Map<String, Long> versions = new java.util.concurrent.ConcurrentHashMap<>();
   private static final Map<String, Entry> lastBy = new java.util.concurrent.ConcurrentHashMap<>();
 
-  static final class Entry {
-    final String user;
-    final String route;
+  public static final class Entry {
+    public final String user;
+    public final String route;
 
     Entry(String user, String route) {
       this.user = user;
@@ -69,16 +61,16 @@ final class ChangeFeed {
   }
 
   /** Undo bookkeeping per published operation (in memory, last {@link #MAX_OPS}). */
-  static final class Op {
-    final long seq;
-    final String user;
-    final String route;
-    final Set<String> objects;
-    final Set<String> diagrams;
+  public static final class Op {
+    public final long seq;
+    public final String user;
+    public final String route;
+    public final Set<String> objects;
+    public final Set<String> diagrams;
     /** exact inverse for attribute / single-reference sets: {EObject, feature, old value}, first old value wins */
-    final List<Object[]> inverses;
-    final boolean structural;
-    volatile boolean undone;
+    public final List<Object[]> inverses;
+    public final boolean structural;
+    public volatile boolean undone;
     /** for an undo: the seq of the operation it undid */
     Long undoes;
     /** for an undo: done by popping the command stack (not by applying an inverse on top) */
@@ -118,7 +110,7 @@ final class ChangeFeed {
   private static boolean pendingStructural;
 
   /** UI thread. The user's latest operation that is not an undo and not undone. */
-  static Op lastOpOf(String user) {
+  public static Op lastOpOf(String user) {
     Op found = null;
     for (Op o : ops.values()) {
       if (!o.isUndo() && !o.isAuxiliary() && !o.undone && java.util.Objects.equals(o.user, user)) {
@@ -129,7 +121,7 @@ final class ChangeFeed {
   }
 
   /** UI thread. Operations after {@code op} touching any of its elements or diagrams (excluding undos of op itself). */
-  static List<Op> laterOverlapping(Op op) {
+  public static List<Op> laterOverlapping(Op op) {
     List<Op> out = new ArrayList<>();
     for (Op o : ops.values()) {
       // an undone operation and its undo cancel out: neither blocks undoing an earlier one
@@ -147,7 +139,7 @@ final class ChangeFeed {
    * UI thread. Is {@code op}'s command on top of the stack? True if it is the last operation, or if everything after
    * it was taken back by stack undos (the undone operations and those undos then left the stack together).
    */
-  static boolean isLatest(Op op) {
+  public static boolean isLatest(Op op) {
     for (Op o : ops.values()) {
       if (o.seq <= op.seq) {
         continue;
@@ -160,36 +152,36 @@ final class ChangeFeed {
     return true;
   }
 
-  static void annotate(String key, Object value) {
+  public static void annotate(String key, Object value) {
     if (pending != null) {
       pending.put(key, value);
     }
   }
 
-  /** Mark the element the user acted on (the rest are side effects, e.g. Capella renaming a Part). UI thread. */
-  static void annotateTarget(String id) {
+  /** Mark the element the user acted on (the rest are side effects, e.g. the tool renaming a Part). UI thread. */
+  public static void annotateTarget(String id) {
     if (pending != null) {
       pending.put("target", id);
     }
   }
 
   /** UI thread. Has the current request changed anything yet (any recorded, not yet flushed transaction)? */
-  static boolean hasPending() {
+  public static boolean hasPending() {
     return pending != null;
   }
 
   /** The latest published seq (what a save made right now contains). */
-  static long currentSeq() {
+  public static long currentSeq() {
     synchronized (LOCK) {
       return seq;
     }
   }
 
-  static long version(String id) {
+  public static long version(String id) {
     return versions.getOrDefault(id, 0L);
   }
 
-  static Entry lastChange(String id) {
+  public static Entry lastChange(String id) {
     return lastBy.get(id);
   }
 
@@ -199,8 +191,12 @@ final class ChangeFeed {
   private ChangeFeed() {
   }
 
-  static void attach(Session s, String aird) {
-    if (listeners.containsKey(s)) {
+  /**
+   * Listen to the committed transactions of a model's editing domain; {@code recorder} classifies each event's
+   * notifications and calls {@link #record}. Its failures are logged, never thrown into the commit.
+   */
+  public static void attach(Object key, TransactionalEditingDomain domain, Consumer<ResourceSetChangeEvent> recorder) {
+    if (listeners.containsKey(key)) {
       return;
     }
     ResourceSetListener l = new ResourceSetListenerImpl() {
@@ -212,74 +208,60 @@ final class ChangeFeed {
       @Override
       public void resourceSetChanged(ResourceSetChangeEvent event) {
         try {
-          record(s, aird, event.getNotifications());
+          recorder.accept(event);
         } catch (RuntimeException e) {
-          PuppetApplication.log("change feed: " + e);
+          Log.log("change feed: " + e);
         }
       }
     };
-    s.getTransactionalEditingDomain().addResourceSetListener(l);
-    listeners.put(s, l);
+    domain.addResourceSetListener(l);
+    listeners.put(key, l);
   }
 
-  static void detach(Session s) {
-    ResourceSetListener l = listeners.remove(s);
-    if (l != null && s.getTransactionalEditingDomain() != null) {
-      s.getTransactionalEditingDomain().removeResourceSetListener(l);
+  public static void detach(Object key, TransactionalEditingDomain domain) {
+    ResourceSetListener l = listeners.remove(key);
+    if (l != null && domain != null) {
+      domain.removeResourceSetListener(l);
     }
   }
 
-  private static void record(Session s, String aird, List<Notification> notifications) {
+  /** What one transaction changed, as the tool classified it. */
+  public static final class Batch {
+    /** semantic object id -> names of the features that changed */
+    public final Map<String, Set<String>> objects = new LinkedHashMap<>();
+    /** tree levels to refresh: parent ids, "" for the roots */
+    public final Set<String> treeParents = new LinkedHashSet<>();
+    /** representations whose picture changed */
+    public final Set<String> diagrams = new LinkedHashSet<>();
+    /** human-readable facts (see {@link #text}) */
+    public final List<Map<String, Object>> details = new ArrayList<>();
+    /** {EObject, EStructuralFeature, old value} of single-valued sets */
+    public final List<Object[]> inverses = new ArrayList<>();
+    /** anything but single-valued sets: only undoable from the stack top */
+    public boolean structural;
+  }
+
+  /** UI thread. Whether the request running now may publish changes (false for read-only routes). */
+  public static boolean recording() {
     String[] tag = Ui.currentTag;
     String route = tag == null ? null : tag[0];
-    if (route != null && READ_ONLY.contains(route)) {
+    Tool tool = Server.tool();
+    return route == null || tool == null || !tool.readOnlyRoutes().contains(route);
+  }
+
+  /** UI thread. Add a transaction's changes to the entry of the request running now. */
+  public static void record(String model, Batch b) {
+    String[] tag = Ui.currentTag;
+    String route = tag == null ? null : tag[0];
+    if (!recording()) {
       return;
     }
-    Map<String, Set<String>> objects = new LinkedHashMap<>();
-    Set<String> treeParents = new LinkedHashSet<>();
-    Set<String> diagrams = new LinkedHashSet<>();
-    Map<EObject, String> repCache = new HashMap<>();
-    List<Map<String, Object>> details = new ArrayList<>();
-    List<Object[]> inverses = new ArrayList<>(); // {EObject, EStructuralFeature, old value}
-    boolean[] structural = { false };
-    for (Notification n : notifications) {
-      if (n.isTouch() || !(n.getNotifier() instanceof EObject)) {
-        continue;
-      }
-      EObject o = (EObject) n.getNotifier();
-      String f = n.getFeature() instanceof EStructuralFeature ? ((EStructuralFeature) n.getFeature()).getName() : "?";
-      if (isSemantic(s, o)) {
-        String id = EcoreUtil.getID(o);
-        if (id == null) {
-          continue;
-        }
-        objects.computeIfAbsent(id, k -> new LinkedHashSet<>()).add(f);
-        describe(n, o, id, f, details);
-        Object feat = n.getFeature();
-        boolean singleSet = n.getEventType() == Notification.SET && feat instanceof EStructuralFeature
-            && !((EStructuralFeature) feat).isMany()
-            && !(feat instanceof EReference && (((EReference) feat).isContainment() || ((EReference) feat).isContainer()));
-        if (singleSet) {
-          inverses.add(new Object[] { o, feat, n.getOldValue() });
-        } else {
-          structural[0] = true;
-        }
-        if (o.eContainer() != null && EcoreUtil.getID(o.eContainer()) != null) {
-          treeParents.add(EcoreUtil.getID(o.eContainer())); // its row (label, count) lives in the parent's level
-        } else if (o.eContainer() == null) {
-          treeParents.add(""); // a root
-        }
-        if (n.getFeature() instanceof EReference && ((EReference) n.getFeature()).isContainment()) {
-          treeParents.add(id); // its children changed
-        }
-      } else {
-        String rep = representationOf(o, repCache);
-        if (rep != null) {
-          diagrams.add(rep);
-          structural[0] = true; // notation changes (layouts, created views) are only undoable from the stack top
-        }
-      }
-    }
+    Map<String, Set<String>> objects = b.objects;
+    Set<String> treeParents = b.treeParents;
+    Set<String> diagrams = b.diagrams;
+    List<Map<String, Object>> details = b.details;
+    List<Object[]> inverses = b.inverses;
+    boolean[] structural = { b.structural };
     if (objects.isEmpty() && diagrams.isEmpty()) {
       return;
     }
@@ -292,7 +274,7 @@ final class ChangeFeed {
     flush();
     pending = new LinkedHashMap<>();
     pendingTag = tag;
-    pending.put("aird", aird);
+    pending.put("model", model);
     pending.put("route", route);
     pending.put("user", tag == null ? null : tag[1]);
     pending.put("client", tag == null ? null : tag[2]);
@@ -331,31 +313,12 @@ final class ChangeFeed {
 
   private static final int MAX_DETAILS = 100;
 
-  /** Human-readable facts for history messages: attribute sets (old -> new), contained elements added / removed. */
-  private static void describe(Notification n, EObject o, String id, String f, List<Map<String, Object>> out) {
-    Object feature = n.getFeature();
-    if (feature instanceof org.eclipse.emf.ecore.EAttribute && !((EStructuralFeature) feature).isMany()
-        && n.getEventType() == Notification.SET) {
-      out.add(Json.obj("op", "set", "id", id, "name", DiagramOps.semanticName(o), "type", o.eClass().getName(),
-          "feature", f, "old", text(n.getOldValue()), "new", text(n.getNewValue())));
-    } else if (feature instanceof EReference && ((EReference) feature).isContainment()) {
-      if (n.getEventType() == Notification.ADD && n.getNewValue() instanceof EObject) {
-        EObject c = (EObject) n.getNewValue();
-        out.add(Json.obj("op", "add", "id", EcoreUtil.getID(c), "name", DiagramOps.semanticName(c), "type",
-            c.eClass().getName(), "parent", id, "parentName", DiagramOps.semanticName(o), "feature", f));
-      } else if (n.getEventType() == Notification.REMOVE && n.getOldValue() instanceof EObject) {
-        EObject c = (EObject) n.getOldValue();
-        out.add(Json.obj("op", "remove", "id", EcoreUtil.getID(c), "name", DiagramOps.semanticName(c), "type",
-            c.eClass().getName(), "parent", id, "parentName", DiagramOps.semanticName(o), "feature", f));
-      }
-    }
-  }
-
-  private static String text(Object v) {
+  /** A value as history messages show it: objects by name, rich text as plain text, at most 140 characters. */
+  public static String text(Object v, Function<EObject, String> name) {
     if (v == null) {
       return null;
     }
-    String t = v instanceof EObject ? DiagramOps.semanticName((EObject) v) : String.valueOf(v);
+    String t = v instanceof EObject ? name.apply((EObject) v) : String.valueOf(v);
     if (t != null && t.indexOf('<') >= 0) {
       t = t.replaceAll("<[^>]*>", " ").replaceAll("&nbsp;", " ").replaceAll("\\s+", " ").trim(); // rich text
     }
@@ -364,7 +327,7 @@ final class ChangeFeed {
 
   /** Publish the accumulated entry of the request that just finished. UI thread. */
   @SuppressWarnings("unchecked")
-  static void flush() {
+  public static void flush() {
     if (pending == null) {
       return;
     }
@@ -374,9 +337,12 @@ final class ChangeFeed {
     Map<String, Object> objs = new LinkedHashMap<>();
     ((Map<String, Set<String>>) p.get("objects")).forEach((k, v) -> objs.put(k, new ArrayList<>(v)));
     synchronized (LOCK) {
-      Map<String, Object> e = Json.obj("seq", ++seq, "time", System.currentTimeMillis(), "aird", p.get("aird"),
-          "route", p.get("route"), "user", p.get("user"), "client", p.get("client"), "objects", objs, "treeParents",
-          new ArrayList<>((Set<String>) p.get("treeParents")), "diagrams", new ArrayList<>((Set<String>) p.get("diagrams")), "details", p.get("details"), "target", p.get("target"), "undoes", p.get("undoes"), "branch", p.get("branch"), "summary", p.get("summary"));
+      Map<String, Object> e = Json.obj("seq", ++seq, "time", System.currentTimeMillis());
+      Tool tool = Server.tool();
+      e.putAll(tool != null ? tool.feedHead((String) p.get("model"), (String) p.get("route"))
+          : Json.obj("model", p.get("model"), "route", p.get("route")));
+      e.putAll(Json.obj("user", p.get("user"), "client", p.get("client"), "objects", objs, "treeParents",
+          new ArrayList<>((Set<String>) p.get("treeParents")), "diagrams", new ArrayList<>((Set<String>) p.get("diagrams")), "details", p.get("details"), "target", p.get("target"), "undoes", p.get("undoes"), "branch", p.get("branch"), "summary", p.get("summary")));
       log.addLast(e);
       Op op = new Op(seq, (String) p.get("user"), (String) p.get("route"), objs.keySet(),
           (Set<String>) p.get("diagrams"), pendingInverses, pendingStructural);
@@ -401,38 +367,8 @@ final class ChangeFeed {
     }
   }
 
-  private static boolean isSemantic(Session s, EObject o) {
-    if (o instanceof View || o instanceof DRepresentation || o instanceof DRepresentationDescriptor) {
-      return false;
-    }
-    Resource r = o.eResource();
-    if (r == null) {
-      return EcoreUtil.getID(o) != null && !(o.eClass().getEPackage().getNsURI().contains("sirius"));
-    }
-    String ext = r.getURI().fileExtension();
-    return ext != null && (ext.equals("capella") || ext.equals("capellafragment") || ext.equals("melodymodeller")
-        || s.getSemanticResources().contains(r));
-  }
-
-  /** The descriptor uid of the representation an aird object belongs to (GMF view or Sirius diagram element). */
-  private static String representationOf(EObject o, Map<EObject, String> cache) {
-    for (EObject p = o; p != null; p = p.eContainer()) {
-      if (p instanceof DRepresentationDescriptor) {
-        return ((DRepresentationDescriptor) p).getUid();
-      }
-      EObject rep = p instanceof Diagram ? ((Diagram) p).getElement() : p instanceof DRepresentation ? p : null;
-      if (rep instanceof DRepresentation) {
-        return cache.computeIfAbsent(rep, r -> {
-          DRepresentationDescriptor d = new DRepresentationQuery((DRepresentation) r).getRepresentationDescriptor();
-          return d == null ? null : d.getUid();
-        });
-      }
-    }
-    return null;
-  }
-
   /** Long-poll: entries after {@code since}; waits up to {@code timeoutMs} for the first one. HTTP thread, not UI. */
-  static Object since(long since, long timeoutMs) throws InterruptedException {
+  public static Object since(long since, long timeoutMs) throws InterruptedException {
     long deadline = System.currentTimeMillis() + timeoutMs;
     synchronized (LOCK) {
       // wait only while the client is exactly up to date; a client ahead of us means we restarted: answer now

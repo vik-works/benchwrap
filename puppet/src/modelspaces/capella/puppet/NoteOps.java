@@ -30,6 +30,10 @@ import org.eclipse.sirius.diagram.DDiagram;
 import org.eclipse.sirius.diagram.ui.business.api.view.SiriusGMFHelper;
 import org.eclipse.sirius.diagram.ui.provider.DiagramUIPlugin;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * Notes and texts: pure GMF views on a diagram (no Sirius element, no semantic target), so they are edited on the
  * notation directly: text, place, size, delete, create. Addressed as {@code gmf:<xmi:id>} next to Sirius view uids.

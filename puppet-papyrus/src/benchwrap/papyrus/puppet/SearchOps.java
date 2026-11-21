@@ -5,19 +5,20 @@
 package benchwrap.papyrus.puppet;
 
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
+import java.util.Map;
 
-import org.eclipse.emf.ecore.EClass;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.resource.Resource;
 import org.eclipse.uml2.uml.Element;
 import org.eclipse.uml2.uml.Stereotype;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Search;
+
 /**
- * Find model elements by name (and type), same ranking and result shape as the Capella puppet: exact names first,
- * then prefixes, then substrings; shorter paths win ties. {@code type} matches the metaclass or any supertype
+ * {@code /search} on a Papyrus model ({@link Search} does the ranking: exact names first, then prefixes, then
+ * substrings; shorter paths win ties). {@code type} matches the metaclass or any supertype
  * ("Classifier" finds Blocks) or an applied stereotype or any of its generals ("Block", "Requirement").
  * {@code layer}: the element's top-level package below the model (Capella's layer has no UML counterpart).
  */
@@ -26,52 +27,46 @@ final class SearchOps {
   private SearchOps() {
   }
 
-  private record Hit(int rank, int depth, EObject o) {
-  }
-
   static Object search(String di, String query, String type, int limit) {
     ModelService.Session s = ModelService.session(di);
-    String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
-    String t = type == null || type.isBlank() ? null : type.trim();
-    List<Hit> hits = new ArrayList<>();
-    int scanned = 0;
-    for (Resource r : new ArrayList<>(s.modelSet.getResources())) {
-      if (!r.getURI().isPlatformResource() || !"uml".equals(r.getURI().fileExtension())) {
-        continue;
-      }
-      for (var it = r.getAllContents(); it.hasNext();) {
-        EObject o = it.next();
-        if (!(o instanceof Element)) {
-          it.prune(); // stereotype applications, annotations' contents
-          continue;
-        }
-        scanned++;
-        if (t != null && !isA(o, t)) {
-          continue;
-        }
-        String name = ModelService.name(o);
-        if (name == null || name.isEmpty()) {
-          continue;
-        }
-        String n = name.toLowerCase(Locale.ROOT);
-        int rank = q.isEmpty() ? 3 : n.equals(q) ? 0 : n.startsWith(q) ? 1 : n.contains(q) ? 2 : -1;
-        if (rank >= 0 && ModelService.id(o) != null) {
-          int depth = 0;
-          for (EObject c = o.eContainer(); c != null; c = c.eContainer()) {
-            depth++;
+    return Search.search(new Search.Scope() {
+      @Override
+      public Iterable<Resource> resources() {
+        List<Resource> out = new ArrayList<>();
+        for (Resource r : new ArrayList<>(s.modelSet.getResources())) {
+          if (r.getURI().isPlatformResource() && "uml".equals(r.getURI().fileExtension())) {
+            out.add(r);
           }
-          hits.add(new Hit(rank, depth, o));
         }
+        return out;
       }
-    }
-    hits.sort(Comparator.comparingInt(Hit::rank).thenComparingInt(Hit::depth));
-    List<Object> out = new ArrayList<>();
-    for (Hit h : hits.subList(0, Math.min(limit, hits.size()))) {
-      EObject o = h.o();
-      out.add(Json.obj("id", ModelService.id(o), "name", ModelService.name(o), "type", ModelService.typeName(o),
-          "path", path(o), "layer", layer(o), "metaclass", o.eClass().getName(), "icon", Icons.key(s, o)));
-    }
-    return Json.obj("query", query, "type", t, "total", hits.size(), "scanned", scanned, "results", out);
+
+      @Override
+      public boolean prune(EObject o) {
+        return !(o instanceof Element); // stereotype applications, annotations' contents
+      }
+
+      @Override
+      public boolean isA(EObject o, String t) {
+        return SearchOps.isA(o, t);
+      }
+
+      @Override
+      public String name(EObject o) {
+        return ModelService.name(o);
+      }
+
+      @Override
+      public String id(EObject o) {
+        return ModelService.id(o);
+      }
+
+      @Override
+      public Map<String, Object> row(EObject o) {
+        return Json.obj("id", ModelService.id(o), "name", ModelService.name(o), "type", ModelService.typeName(o),
+            "path", path(o), "layer", layer(o), "metaclass", o.eClass().getName(), "icon", Icons.key(s, o));
+      }
+    }, query, type, limit);
   }
 
   static String path(EObject o) {
@@ -94,7 +89,7 @@ final class SearchOps {
   }
 
   static boolean isA(EObject o, String type) {
-    if (isA(o.eClass(), type)) {
+    if (Search.isA(o.eClass(), type)) {
       return true;
     }
     for (Stereotype st : ((Element) o).getAppliedStereotypes()) {
@@ -105,18 +100,6 @@ final class SearchOps {
         if (type.equalsIgnoreCase(g.getName())) {
           return true;
         }
-      }
-    }
-    return false;
-  }
-
-  static boolean isA(EClass c, String type) {
-    if (c.getName().equalsIgnoreCase(type)) {
-      return true;
-    }
-    for (EClass sup : c.getEAllSuperTypes()) {
-      if (sup.getName().equalsIgnoreCase(type)) {
-        return true;
       }
     }
     return false;

@@ -14,6 +14,8 @@ import org.eclipse.papyrus.infra.gmfdiag.representation.PapyrusDiagram;
 import org.eclipse.papyrus.infra.viewpoints.policy.PolicyChecker;
 import org.eclipse.papyrus.infra.viewpoints.policy.ViewPrototype;
 
+import benchwrap.puppet.core.Json;
+
 /**
  * Diagram kinds that can be created on an element: the architecture framework's view prototypes for it (what
  * Papyrus' "New Diagram" menu offers), GMF diagrams only (Papyrus' Sirius diagrams and tables are left out).

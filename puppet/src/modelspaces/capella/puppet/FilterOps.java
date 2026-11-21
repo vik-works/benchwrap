@@ -29,6 +29,10 @@ import org.eclipse.sirius.diagram.business.api.helper.display.DisplayServiceMana
 import org.eclipse.sirius.diagram.ui.business.api.helper.graphicalfilters.CompositeFilterApplicationBuilder;
 import org.eclipse.sirius.diagram.ui.business.api.view.SiriusGMFHelper;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * The diagram's own visibility switches, as the editor's tab bar offers them: the description's filters (e.g. "Hide
  * Functional Exchanges") and its optional layers. Toggling one is the editor's command (one undoable step); Sirius

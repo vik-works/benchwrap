@@ -26,6 +26,10 @@ import org.polarsys.capella.common.libraries.AccessPolicy;
 import org.polarsys.capella.common.libraries.ILibraryManager;
 import org.polarsys.capella.common.libraries.IModel;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Resources;
+import benchwrap.puppet.core.Ui;
+
 /**
  * Model federation: which resources make up an open model (the main .capella, its .capellafragments, referenced
  * Capella libraries, the .aird and its .airdfragments), whether each can be edited here and whether it has unsaved
@@ -36,14 +40,17 @@ final class ResourceOps {
 
   private static final int MAX_ROOTS = 20;
 
-  /** 403: the element lives in a resource this session must not change. */
-  static final class ReadOnly extends RuntimeException {
+  /** 403: the element lives in a resource this session must not change (the body lists the data last). */
+  static final class ReadOnly extends Resources.ReadOnly {
     private static final long serialVersionUID = 1L;
-    final Map<String, Object> data;
 
     ReadOnly(String message, Map<String, Object> data) {
-      super(message);
-      this.data = data;
+      super(message, data);
+    }
+
+    @Override
+    public Map<String, Object> body(String trace) {
+      return Json.obj("error", getMessage(), "trace", trace, "interactions", Ui.drainEvents(), "readOnly", data);
     }
   }
 
@@ -166,8 +173,7 @@ final class ResourceOps {
   }
 
   static String path(Resource r) {
-    URI u = r.getURI();
-    return u != null && u.isPlatformResource() ? u.toPlatformString(true) : null;
+    return Resources.path(r);
   }
 
   /**

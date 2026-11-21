@@ -4,42 +4,26 @@
 
 package benchwrap.papyrus.puppet;
 
-import java.io.ByteArrayOutputStream;
 import java.net.URL;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
-import java.util.IdentityHashMap;
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 import org.eclipse.emf.common.util.URI;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.gmf.runtime.notation.Diagram;
-import org.eclipse.jface.resource.ImageDescriptor;
 import org.eclipse.jface.viewers.ILabelProvider;
 import org.eclipse.papyrus.infra.architecture.ArchitectureDomainManager;
 import org.eclipse.papyrus.infra.core.architecture.RepresentationKind;
 import org.eclipse.papyrus.infra.gmfdiag.common.utils.DiagramUtils;
 import org.eclipse.papyrus.infra.services.labelprovider.service.LabelProviderService;
-import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.Image;
-import org.eclipse.swt.graphics.ImageData;
-import org.eclipse.swt.graphics.ImageLoader;
+
+import benchwrap.puppet.core.IconCache;
 
 /**
  * Element icons as Papyrus' model explorer shows them: the model's {@link LabelProviderService} (UML item providers,
- * stereotype icons such as SysML's Block, diagram kinds). Each distinct image is encoded to PNG once and addressed by
- * a content hash (first 12 hex chars of SHA-1 of the PNG), so clients can cache {@code /icon?key=} forever; same
- * scheme as the Capella puppet. UI thread only (SWT images).
+ * stereotype icons such as SysML's Block, diagram kinds). The images are keyed and served by the core's
+ * {@link IconCache}, so clients can cache {@code /icon?key=} forever. UI thread only (SWT images).
  */
 final class Icons {
-
-  /** Label providers cache their images, so identity is a cheap first-level key. */
-  private static final Map<Image, String> keyByImage = new IdentityHashMap<>();
-  private static final Map<String, byte[]> pngByKey = new ConcurrentHashMap<>();
-  /** Images we created ourselves (from URLs: element types, representation kinds), kept for the puppet's lifetime. */
-  private static final Map<String, Image> byUrl = new ConcurrentHashMap<>();
 
   private Icons() {
   }
@@ -113,58 +97,11 @@ final class Icons {
 
   /** @return icon key for an image URL (element types, creation menus); null-safe */
   static String key(URL url) {
-    if (url == null) {
-      return null;
-    }
-    try {
-      Image img = byUrl.computeIfAbsent(url.toString(), k -> {
-        Image i = ImageDescriptor.createFromURL(url).createImage(false);
-        return i == null ? NONE : i;
-      });
-      return img == NONE ? null : key(img);
-    } catch (RuntimeException e) {
-      return null;
-    }
+    return IconCache.key(url);
   }
-
-  private static final Image NONE = null;
 
   /** @return icon key for an image; null-safe */
   static String key(Image img) {
-    if (img == null || img.isDisposed()) {
-      return null;
-    }
-    try {
-      String k = keyByImage.get(img);
-      if (k == null) {
-        byte[] png = png(img.getImageData());
-        k = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(png), 0, 6);
-        pngByKey.putIfAbsent(k, png);
-        keyByImage.put(img, k);
-      }
-      return k;
-    } catch (RuntimeException | NoSuchAlgorithmException e) {
-      return null;
-    }
-  }
-
-  static byte[] png(String key) {
-    byte[] b = pngByKey.get(key);
-    if (b == null) {
-      throw new IllegalArgumentException("unknown icon " + key);
-    }
-    return b;
-  }
-
-  private static byte[] png(ImageData data) {
-    ImageLoader l = new ImageLoader();
-    l.data = new ImageData[] { data };
-    ByteArrayOutputStream out = new ByteArrayOutputStream();
-    l.save(out, SWT.IMAGE_PNG);
-    return out.toByteArray();
-  }
-
-  static int size() {
-    return pngByKey.size();
+    return IconCache.key(img);
   }
 }

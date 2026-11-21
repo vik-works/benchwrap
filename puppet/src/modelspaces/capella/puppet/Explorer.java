@@ -24,6 +24,8 @@ import org.eclipse.sirius.viewpoint.DRepresentationDescriptor;
 import org.polarsys.capella.core.platform.sirius.ui.navigator.viewer.CapellaNavigatorContentProvider;
 import org.polarsys.capella.core.platform.sirius.ui.navigator.viewer.CapellaNavigatorLabelProvider;
 
+import benchwrap.puppet.core.Json;
+
 /**
  * The model tree as Capella's Project Explorer builds it: Capella's own navigator content provider for the structure
  * (Project concept hidden, Part implicit views, representations under their targets, viewpoint folders, resources)

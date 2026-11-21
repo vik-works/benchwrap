@@ -31,6 +31,9 @@ import org.polarsys.capella.core.sirius.analysis.commands.NewScenarioRepresentat
 import org.eclipse.sirius.business.api.query.DRepresentationQuery;
 import org.eclipse.sirius.viewpoint.DRepresentation;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+
 /**
  * Capella's home screen (the Activity Explorer) as data: its pages (one per ARCADIA layer), sections (the method's
  * steps) and activities, read from the extension registry, so titles, order and descriptions are Capella's own and

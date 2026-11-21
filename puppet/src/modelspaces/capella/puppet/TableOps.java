@@ -41,6 +41,10 @@ import org.eclipse.sirius.table.tools.api.command.TableCommandFactoryService;
 import org.eclipse.sirius.viewpoint.RGBValues;
 import org.eclipse.sirius.tools.api.SiriusPlugin;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * Sirius tables (Capella's matrices and edition tables) as data: columns, the line tree, cells with Capella's styles.
  * Cross-table cells are edited through the table's own cell tools, exactly as the table editor does: an empty cell runs

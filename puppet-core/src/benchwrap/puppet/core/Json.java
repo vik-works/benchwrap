@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package benchwrap.papyrus.puppet;
+package benchwrap.puppet.core;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -11,12 +11,12 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /** Minimal JSON writer + parser; avoids dragging a JSON library into the OSGi wiring for a spike. */
-final class Json {
+public final class Json {
 
   private Json() {
   }
 
-  static Map<String, Object> obj(Object... kv) {
+  public static Map<String, Object> obj(Object... kv) {
     Map<String, Object> m = new LinkedHashMap<>();
     for (int i = 0; i + 1 < kv.length; i += 2) {
       m.put(String.valueOf(kv[i]), kv[i + 1]);
@@ -24,7 +24,7 @@ final class Json {
     return m;
   }
 
-  static String write(Object o) {
+  public static String write(Object o) {
     StringBuilder sb = new StringBuilder();
     write(o, sb);
     return sb.toString();
@@ -99,7 +99,7 @@ final class Json {
 
   // ---------------------------------------------------------------- parser (objects, arrays, strings, numbers as Double)
 
-  static Object parse(String s) {
+  public static Object parse(String s) {
     int[] i = { 0 };
     Object v = value(s, i);
     ws(s, i);

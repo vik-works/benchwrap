@@ -37,6 +37,9 @@ import org.eclipse.sirius.diagram.tools.api.layout.PinHelper;
 import org.eclipse.sirius.viewpoint.DSemanticDecorator;
 import org.eclipse.sirius.viewpoint.description.tool.DragSource;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * Drag and drop and reconnect, the way the Sirius editor decides them: the odesign's drop tools
  * ({@code ContainerDropDescription}, chosen by Sirius' own best-tool lookup with the drag source, old and new

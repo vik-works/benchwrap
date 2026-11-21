@@ -6,6 +6,8 @@
 # context. Local downloads are handed over separately: --build-context downloads=vendor/downloads
 *
 !docker/
+!puppet-core/
+!scripts/build-core.sh
 !puppet/
 !scripts/build.sh
 !puppet-papyrus/

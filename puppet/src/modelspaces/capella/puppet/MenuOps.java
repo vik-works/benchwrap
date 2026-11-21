@@ -47,6 +47,10 @@ import org.polarsys.capella.common.ef.ExecutionManager;
 import org.polarsys.capella.common.helpers.TransactionHelper;
 import org.polarsys.capella.core.platform.sirius.ui.commands.CapellaDeleteCommand;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * Capella's own context menus, read from the real widgets: the element is selected in Capella's Project Explorer, or
  * its view in the real diagram editor (both in the hidden workbench window), the popup menu populates itself as it

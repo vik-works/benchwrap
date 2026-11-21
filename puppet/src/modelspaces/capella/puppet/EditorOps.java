@@ -22,6 +22,9 @@ import org.eclipse.sirius.ui.business.api.dialect.DialectUIManager;
 import org.eclipse.swt.widgets.Display;
 import org.eclipse.ui.IEditorPart;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+
 /**
  * The "desktop check" for spike 3: open the real Sirius diagram editor (in the hidden workbench window), let it do
  * whatever it does on opening (refresh, canonical sync, arrange of pending views, figure-driven fix-ups), and record

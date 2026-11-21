@@ -36,6 +36,8 @@ import org.polarsys.capella.core.data.interaction.SequenceMessage;
 import org.polarsys.capella.core.data.interaction.StateFragment;
 import org.polarsys.capella.core.data.interaction.TimeLapse;
 
+import benchwrap.puppet.core.Json;
+
 /**
  * A scenario as a step outline: the projection of Capella's ordered semantic lists (instance roles = lifeline order,
  * interaction fragments = time order) into rows. Read only. The graphical layout of a scenario diagram is derived from

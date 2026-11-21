@@ -45,6 +45,9 @@ import org.eclipse.sirius.diagram.ui.provider.DiagramUIPlugin;
 import org.eclipse.sirius.diagram.ui.tools.internal.part.OffscreenEditPartFactory;
 import org.eclipse.swt.widgets.Shell;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+
 /**
  * Spike 3: layout write-back. Reads the stored GMF notation together with the geometry the real Sirius figures give it
  * (offscreen edit parts, the same ones the SVG export builds), and writes an externally computed layout (ELK) back

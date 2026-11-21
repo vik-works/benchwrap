@@ -23,6 +23,9 @@ import org.polarsys.capella.common.ui.toolkit.dialogs.TransferTreeListDialog;
 import org.polarsys.capella.common.ui.toolkit.viewers.data.AbstractData;
 import org.polarsys.capella.common.ui.toolkit.viewers.transfer.TransferTreeListViewer;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+
 /**
  * Answers known Capella dialogs instead of cancelling them. Today: the insert/remove TransferTreeListDialog
  * ("Selection Wizard"): elements listed in {@link HeadlessCallBack#show} move to the right (shown) side, those in

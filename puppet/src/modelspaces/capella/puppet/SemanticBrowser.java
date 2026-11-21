@@ -18,6 +18,8 @@ import org.polarsys.capella.common.ui.toolkit.browser.content.provider.wrapper.C
 import org.polarsys.capella.core.ui.semantic.browser.model.SemanticBrowserModel;
 import org.polarsys.capella.core.ui.semantic.browser.sirius.content.provider.SiriusSemanticBrowserContentProviderFactory;
 
+import benchwrap.puppet.core.Json;
+
 /**
  * Capella's Semantic Browser, headless: the very content providers its view uses (Referencing / Current /
  * Referenced, with Capella's curated categories and queries, diagrams included), serialized one level deep:

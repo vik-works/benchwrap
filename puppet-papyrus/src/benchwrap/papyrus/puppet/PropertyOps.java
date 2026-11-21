@@ -28,6 +28,10 @@ import org.eclipse.papyrus.infra.services.edit.service.IElementEditService;
 import org.eclipse.uml2.uml.Element;
 import org.eclipse.uml2.uml.Stereotype;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.ChangeFeed;
+import benchwrap.puppet.core.Properties;
+
 /**
  * /object and /set in the Capella puppet's shapes (PropertyOps + ModelTree.object there): reflective EMF properties,
  * a {@code version} per object (the change-feed seq of its last change) and the 409 check on {@code /set}.
@@ -41,17 +45,6 @@ final class PropertyOps {
 
   private static final int MAX_REF_TARGETS = 50;
   private static final int MAX_VALUE = 2000;
-
-  /** 409: the object changed after the client loaded it. */
-  static final class Conflict extends RuntimeException {
-    private static final long serialVersionUID = 1L;
-    final Map<String, Object> data;
-
-    Conflict(Map<String, Object> data) {
-      super("conflict: " + data);
-      this.data = data;
-    }
-  }
 
   private PropertyOps() {
   }
@@ -212,12 +205,8 @@ final class PropertyOps {
       throw new IllegalArgumentException(featureName
           + " is not editable here (derived, unchangeable, containment, many-valued or read-only resource)");
     }
-    long current = ChangeFeed.version(id);
-    if (!force && current > base) {
-      ChangeFeed.Entry last = ChangeFeed.lastChange(id);
-      throw new Conflict(Json.obj("id", id, "feature", featureName, "baseVersion", base, "version", current, "value",
-          display(o.eGet(f)), "by", last == null ? null : last.user, "route", last == null ? null : last.route));
-    }
+    EObject target = o;
+    Properties.checkVersion(id, featureName, base, force, () -> display(target.eGet(f)));
     Object value = convert(s, f, in.get("value"));
     long t = System.nanoTime();
     Command cmd = null;
@@ -235,18 +224,11 @@ final class PropertyOps {
       throw new IllegalArgumentException("Papyrus refused to set " + featureName + " to " + value);
     }
     s.stack().execute(cmd);
-    ChangeFeed.annotateTarget(id);
-    ChangeFeed.flush(); // publish now, so the version below is the one this edit produced
-    return Json.obj("id", id, "feature", featureName, "value", display(o.eGet(f)), "version", ChangeFeed.version(id),
-        "ms", (System.nanoTime() - t) / 1_000_000, "interactions", Ui.drainEvents());
+    return Properties.published(id, featureName, display(o.eGet(f)), t);
   }
 
   static boolean editable(ModelService.Session s, EObject o, EStructuralFeature f) {
-    if (f.isDerived() || !f.isChangeable() || f.isMany() || f.isTransient()
-        || f instanceof EAttribute && ((EAttribute) f).isID()) {
-      return false;
-    }
-    if (f instanceof EReference && (((EReference) f).isContainment() || ((EReference) f).isContainer())) {
+    if (!Properties.settable(f)) {
       return false;
     }
     if (f.getName().startsWith("base_") && !(o instanceof Element)) {
@@ -256,27 +238,7 @@ final class PropertyOps {
   }
 
   static String kind(EStructuralFeature f) {
-    if (f instanceof EReference) {
-      return "reference";
-    }
-    EDataType t = ((EAttribute) f).getEAttributeType();
-    if (t instanceof EEnum) {
-      return "enum";
-    }
-    Class<?> c = t.getInstanceClass();
-    if (c == String.class) {
-      return "string";
-    }
-    if (c == boolean.class || c == Boolean.class) {
-      return "boolean";
-    }
-    if (c == int.class || c == Integer.class || c == long.class || c == Long.class || c == short.class) {
-      return "integer";
-    }
-    if (c == double.class || c == Double.class || c == float.class || c == Float.class) {
-      return "number";
-    }
-    return "other";
+    return Properties.kind(f);
   }
 
   private static Object convert(ModelService.Session s, EStructuralFeature f, Object v) {
@@ -284,29 +246,16 @@ final class PropertyOps {
       return v == null || "".equals(v) ? null : ModelService.find(s, String.valueOf(v));
     }
     EDataType t = ((EAttribute) f).getEAttributeType();
-    if (v == null) {
-      return null;
-    }
-    if (t instanceof EEnum) {
-      EEnumLiteral l = ((EEnum) t).getEEnumLiteral(String.valueOf(v));
-      if (l == null) {
-        throw new IllegalArgumentException("no literal " + v + " in " + t.getName());
-      }
-      return l.getInstance();
-    }
-    String sv = String.valueOf(v);
-    if (v instanceof Double && ((Double) v) == Math.rint((Double) v) && t.getInstanceClass() != null
+    if (v instanceof Double && !(t instanceof EEnum) && ((Double) v) == Math.rint((Double) v)
+        && t.getInstanceClass() != null
         && !(t.getInstanceClass() == double.class || t.getInstanceClass() == Double.class
             || t.getInstanceClass() == float.class || t.getInstanceClass() == Float.class)) {
-      sv = String.valueOf(((Double) v).longValue()); // JSON numbers arrive as doubles; "3.0" is no integer literal
+      v = ((Double) v).longValue(); // JSON numbers arrive as doubles; "3.0" is no integer literal
     }
-    return EcoreUtil.createFromString(t, sv);
+    return Properties.attributeValue((EAttribute) f, v);
   }
 
   static String display(Object v) {
-    if (v instanceof EObject) {
-      return ModelService.id((EObject) v);
-    }
-    return v == null ? null : String.valueOf(v);
+    return Properties.display(v, ModelService::id);
   }
 }

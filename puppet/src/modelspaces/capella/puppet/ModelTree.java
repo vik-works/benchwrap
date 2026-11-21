@@ -30,6 +30,9 @@ import org.eclipse.sirius.business.api.dialect.DialectManager;
 import org.eclipse.sirius.business.api.session.Session;
 import org.eclipse.sirius.viewpoint.DRepresentationDescriptor;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * Lazy model browsing for a UI over models with millions of objects: one request per drill-down step, paginated,
  * O(1) id lookup through the resources' XMI id maps. Representations hang under their target element, like Capella's

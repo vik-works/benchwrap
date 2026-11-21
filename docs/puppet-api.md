@@ -4,7 +4,11 @@
 # Puppet HTTP API: the contract a second puppet must meet
 
 Status: this describes the Capella puppet as it is (`puppet/src/modelspaces/capella/puppet/`). It is the contract
-the Papyrus/SysML (GMF, no Sirius) puppet has to meet. Nothing here has been refactored yet.
+the Papyrus/SysML (GMF, no Sirius) puppet has to meet. Since then the tool-independent parts moved into the core
+bundle (`puppet-core/src/benchwrap/puppet/core/`: `Server` = the HTTP skeleton and error format, `Ui`, `Json`,
+`ChangeFeed` = journal and undo bookkeeping, `Undo` = `/undoMine`, `Search`, `Properties`, `IconCache`, `Ids`), and
+each tool implements the `Tool` SPI (in its `PuppetServer.java`: routes, `/capabilities`, the read-only route list,
+model handle). File and line references below are to the code before that move.
 
 Path references are relative to `puppet/src/modelspaces/capella/puppet/` for `*.java`, to `app/backend/capella_app/`
 for `*.py` (unless the path says `scripts/`), and to `app/frontend/src/` for `*.ts(x)`.

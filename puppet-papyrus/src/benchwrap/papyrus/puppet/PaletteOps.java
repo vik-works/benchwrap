@@ -39,6 +39,10 @@ import org.eclipse.papyrus.infra.gmfdiag.paletteconfiguration.ToolKind;
 import org.eclipse.papyrus.infra.gmfdiag.representation.PapyrusDiagram;
 import org.eclipse.uml2.uml.NamedElement;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * The diagram palette from the representation kind's Papyrus palette configurations ({@code .paletteconfiguration}:
  * drawers, stacks, tools, each tool a list of element types), and /tool, which does what the palette's tools do:

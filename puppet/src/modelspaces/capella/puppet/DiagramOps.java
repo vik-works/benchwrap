@@ -62,6 +62,10 @@ import org.polarsys.capella.common.ef.ExecutionManager;
 import org.polarsys.capella.common.helpers.TransactionHelper;
 import org.polarsys.capella.core.platform.sirius.ui.commands.CapellaDeleteCommand;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /** Diagram-level operations: inspect elements/tools, run palette tools, delete, undo, save. UI thread only. */
 final class DiagramOps {
 

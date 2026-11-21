@@ -3,9 +3,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Build the Papyrus puppet bundle against an unpacked Papyrus (with SysML 1.6 installed), no Tycho/Maven.
+# Build the Papyrus puppet bundles (benchwrap.puppet.core + the Papyrus bundle) against an unpacked Papyrus (with
+# SysML 1.6 installed), no Tycho/Maven.
 # Its JustJ JRE is a full JDK (javac included).
-# Output: build/papyrus/benchwrap.papyrus.puppet_0.1.0.jar
+# Output: build/papyrus/benchwrap.puppet.core_0.1.0.jar, build/papyrus/benchwrap.papyrus.puppet_0.1.0.jar
 #   PAPYRUS_HOME=vendor/papyrus scripts/build-papyrus.sh     # locally (docker/install-papyrus.sh with DEST=vendor/papyrus)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,6 +23,8 @@ CP+=$(find "$PAPYRUS/plugins" -mindepth 2 -maxdepth 3 -name '*.jar' ! -path '*/j
 ulimit -n "$(ulimit -Hn)" 2>/dev/null || true
 # the classpath is longer than the kernel's argument limit: hand it over in an argument file
 printf -- '-cp\n%s\n' "$CP" > "$OUT/javac.args"
+bash "$ROOT/scripts/build-core.sh" "$JDK" "$OUT/javac.args" "$OUT"
+printf -- '-cp\n%s\n' "$OUT/core-classes:$CP" > "$OUT/javac.args"
 "$JDK/javac" --release 17 -nowarn -encoding UTF-8 @"$OUT/javac.args" -d "$OUT/classes" \
   $(find "$ROOT/puppet-papyrus/src" -name '*.java')
 

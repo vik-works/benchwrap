@@ -34,9 +34,10 @@ ARG DROPINS=all
 COPY --from=downloads / /tmp/downloads/
 COPY docker/install-capella.sh docker/capella/${CAPELLA_VERSION}/sources.txt /tmp/install/
 RUN bash /tmp/install/install-capella.sh /tmp/install/sources.txt "${DROPINS}" && rm -rf /tmp/downloads /tmp/install
-# The puppet, compiled against the Capella just installed (its bundled JDK).
+# The puppet (core bundle + Capella bundle), compiled against the Capella just installed (its bundled JDK).
+COPY puppet-core /src/puppet-core
 COPY puppet /src/puppet
-COPY scripts/build.sh /src/scripts/build.sh
+COPY scripts/build-core.sh scripts/build.sh /src/scripts/
 RUN CAPELLA_HOME=/opt/capella bash /src/scripts/build.sh
 
 FROM runtime
@@ -44,11 +45,13 @@ ARG CAPELLA_VERSION
 ARG REVISION=unknown
 ARG VERSION=dev
 COPY --from=capella /opt/capella /opt/capella
-# Register the bundle directly in the simpleconfigurator (deterministic; avoids dropins reconciliation at startup).
-COPY --from=capella /src/build/modelspaces.capella.puppet_0.1.0.jar /opt/capella/plugins/
+# Register the bundles directly in the simpleconfigurator (deterministic; avoids dropins reconciliation at startup).
+COPY --from=capella /src/build/benchwrap.puppet.core_0.1.0.jar /src/build/modelspaces.capella.puppet_0.1.0.jar \
+     /opt/capella/plugins/
 ARG XMX=3000m
 ARG XMS=256m
-RUN echo 'modelspaces.capella.puppet,0.1.0,plugins/modelspaces.capella.puppet_0.1.0.jar,4,false' \
+RUN printf '%s\n' 'benchwrap.puppet.core,0.1.0,plugins/benchwrap.puppet.core_0.1.0.jar,4,false' \
+      'modelspaces.capella.puppet,0.1.0,plugins/modelspaces.capella.puppet_0.1.0.jar,4,false' \
       >> /opt/capella/configuration/org.eclipse.equinox.simpleconfigurator/bundles.info \
  && sed -i -e "s/^-Xmx.*/-Xmx${XMX}/" -e "s/^-Xms.*/-Xms${XMS}/" /opt/capella/capella.ini \
  && printf -- '-XX:G1PeriodicGCInterval=15000\n-XX:MaxHeapFreeRatio=30\n-XX:MinHeapFreeRatio=10\n' >> /opt/capella/capella.ini

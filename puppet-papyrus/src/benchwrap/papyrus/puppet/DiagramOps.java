@@ -33,6 +33,10 @@ import org.eclipse.papyrus.infra.emf.gmf.command.GMFtoEMFCommandWrapper;
 import org.eclipse.papyrus.infra.services.edit.service.ElementEditServiceUtils;
 import org.eclipse.papyrus.infra.services.edit.service.IElementEditService;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * Diagram edits in the Capella puppet's route shapes: /delete (view from the diagram, or its element from the model),
  * /deleteElement, /move (absolute coordinates, written back as notation {@link Bounds} through GMF's

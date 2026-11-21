@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-package modelspaces.capella.puppet;
+package benchwrap.puppet.core;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -26,7 +26,7 @@ import org.eclipse.ui.IWorkbenchWindow;
 import org.eclipse.ui.PlatformUI;
 
 /**
- * Everything that touches Sirius/GMF/SWT runs on the single UI thread. This is the one choke point, so it also:
+ * Everything that touches the modelling tool (EMF/GMF/SWT) runs on the single UI thread. This is the one choke point, so it also:
  * <ul>
  * <li>measures queue vs. work time,</li>
  * <li>records "interaction events" (dialogs, UI callback questions) raised during the call,</li>
@@ -34,38 +34,40 @@ import org.eclipse.ui.PlatformUI;
  * so a dialog on the invisible screen can never hang the puppet,</li>
  * <li>times out with the UI thread's stack if the call is stuck for another reason.</li>
  * </ul>
+ * The tool plugs in around each request ({@link Tool#beginRequest}, {@link Tool#endRequest}) and may handle known
+ * dialogs itself ({@link Tool#handleDialog}).
  */
-final class Ui {
+public final class Ui {
 
-  static final AtomicLong calls = new AtomicLong();
-  static final AtomicLong queueNanos = new AtomicLong();
-  static final AtomicLong workNanos = new AtomicLong();
-  static final AtomicLong dialogsClosed = new AtomicLong();
+  public static final AtomicLong calls = new AtomicLong();
+  public static final AtomicLong queueNanos = new AtomicLong();
+  public static final AtomicLong workNanos = new AtomicLong();
+  public static final AtomicLong dialogsClosed = new AtomicLong();
 
   /** Per-call timing of the last call on this HTTP worker thread. */
-  static final ThreadLocal<long[]> last = ThreadLocal.withInitial(() -> new long[2]);
+  public static final ThreadLocal<long[]> last = ThreadLocal.withInitial(() -> new long[2]);
 
   /** Interaction events of the call currently running on the UI thread (UI work is serialized, so one is enough). */
   private static final List<Map<String, Object>> events = new ArrayList<>();
 
   /** Who asked: {route, user, client}, set by the HTTP thread; carried onto the UI thread for the change feed. */
-  static final ThreadLocal<String[]> TAG = new ThreadLocal<>();
+  public static final ThreadLocal<String[]> TAG = new ThreadLocal<>();
   /** The tag of the request whose work is running on the UI thread right now (UI work is serialized). */
-  static volatile String[] currentTag;
+  public static volatile String[] currentTag;
 
-  static final long DEFAULT_TIMEOUT_MS = Long.getLong("puppet.callTimeoutMs", 60_000);
+  public static final long DEFAULT_TIMEOUT_MS = Long.getLong("puppet.callTimeoutMs", 60_000);
 
   private Ui() {
   }
 
-  static synchronized void event(Map<String, Object> e) {
+  public static synchronized void event(Map<String, Object> e) {
     synchronized (events) {
       events.add(e);
     }
-    PuppetApplication.log("interaction: " + Json.write(e));
+    Log.log("interaction: " + Json.write(e));
   }
 
-  static List<Map<String, Object>> drainEvents() {
+  public static List<Map<String, Object>> drainEvents() {
     synchronized (events) {
       List<Map<String, Object>> copy = new ArrayList<>(events);
       events.clear();
@@ -76,11 +78,11 @@ final class Ui {
   /** a request is running on the UI thread (only touched there) */
   private static boolean inRequest;
 
-  static <T> T call(Callable<T> work) throws Exception {
+  public static <T> T call(Callable<T> work) throws Exception {
     return call(work, DEFAULT_TIMEOUT_MS);
   }
 
-  static <T> T call(Callable<T> work, long timeoutMs) throws Exception {
+  public static <T> T call(Callable<T> work, long timeoutMs) throws Exception {
     Display display = Display.getDefault();
     if (display.getThread() == Thread.currentThread()) {
       return work.call();
@@ -89,7 +91,7 @@ final class Ui {
     long enqueued = System.nanoTime();
     long[] started = new long[1];
     String[] tag = TAG.get();
-    // One request at a time, start to finish. A request that pumps the event loop (letting Capella's async work
+    // One request at a time, start to finish. A request that pumps the event loop (letting the tool's async work
     // finish) or sits in a modal dialog's nested loop would otherwise run the next queued request inside itself:
     // mixed selections, mixed change-feed attribution. Such a request steps back and retries shortly (FIFO otherwise).
     Runnable[] self = new Runnable[1];
@@ -101,11 +103,18 @@ final class Ui {
       inRequest = true;
       started[0] = System.nanoTime();
       currentTag = tag;
+      Tool tool = Server.tool();
+      if (tool != null) {
+        tool.beginRequest();
+      }
       try {
         future.complete(work.call());
       } catch (Throwable t) {
         future.completeExceptionally(t);
       } finally {
+        if (tool != null) {
+          tool.endRequest(tag);
+        }
         ChangeFeed.flush(); // one request = one change-feed entry
         currentTag = null;
         inRequest = false;
@@ -146,7 +155,7 @@ final class Ui {
   }
 
   /** Close every visible modal shell that is not a workbench window, recording what it said. UI thread only. */
-  static void sweepDialogs() {
+  public static void sweepDialogs() {
     Display display = Display.getCurrent();
     if (display == null) {
       return;
@@ -159,7 +168,8 @@ final class Ui {
       if ((shell.getStyle() & modal) == 0) {
         continue;
       }
-      if (CapellaDialogs.handle(shell)) {
+      Tool tool = Server.tool();
+      if (tool != null && tool.handleDialog(shell)) {
         dialogsClosed.incrementAndGet();
         continue;
       }
@@ -202,7 +212,7 @@ final class Ui {
     }
   }
 
-  static final class UiTimeoutException extends Exception {
+  public static final class UiTimeoutException extends Exception {
     private static final long serialVersionUID = 1L;
 
     UiTimeoutException(long ms, Thread uiThread) {

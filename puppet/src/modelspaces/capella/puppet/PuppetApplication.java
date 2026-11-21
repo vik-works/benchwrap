@@ -14,6 +14,8 @@ import org.eclipse.ui.statushandlers.AbstractStatusHandler;
 import org.eclipse.ui.statushandlers.StatusAdapter;
 import org.polarsys.capella.core.platform.sirius.ui.app.CapellaWorkbenchAdvisor;
 
+import benchwrap.puppet.core.Log;
+
 /**
  * Boots Capella without a human in front of it and exposes it over HTTP.
  *
@@ -88,8 +90,7 @@ public class PuppetApplication implements IApplication {
   }
 
   static void log(String msg) {
-    System.out.println("[puppet] " + msg);
-    System.out.flush();
+    Log.log(msg);
   }
 
   /** Capella's own advisor, minus everything that could block on a human. */

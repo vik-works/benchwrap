@@ -46,6 +46,9 @@ import org.eclipse.sirius.viewpoint.description.tool.ToolDescription;
 import org.eclipse.sirius.viewpoint.description.tool.ToolEntry;
 import org.eclipse.swt.graphics.Image;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+
 /**
  * The diagram palette, headless. Sirius computes the palette itself ({@code ToolManagement}: sections, groups, layer
  * activation, tool filters), exactly as the desktop editor does when it opens; we only read the result. Tools run

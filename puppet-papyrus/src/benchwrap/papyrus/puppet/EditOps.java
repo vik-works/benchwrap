@@ -49,6 +49,10 @@ import org.eclipse.uml2.uml.Class;
 import org.eclipse.uml2.uml.Property;
 import org.eclipse.uml2.uml.UMLPackage;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
+import benchwrap.puppet.core.ChangeFeed;
+
 /**
  * Creating things the way the Papyrus UI does: semantic elements through Papyrus element types and the edit service,
  * diagrams through the architecture framework's {@link ViewPrototype}, views through GEF requests (drop, create
@@ -393,7 +397,7 @@ final class EditOps {
     ModelService.registerNoEditor(reg);
     ModelService.Session s = new ModelService.Session(di, reg, ms, null);
     ModelService.sessions.put(di, s);
-    ChangeFeed.attach(s);
+    ChangeRecorder.attach(s);
     s.stack().execute(new ArchitectureDescriptionUtils(ms).createNewModel(SYSML16_CONTEXT,
         new String[] { SYSML16_VIEWPOINT }));
     ModelService.rename(s, ModelService.root(s), name);

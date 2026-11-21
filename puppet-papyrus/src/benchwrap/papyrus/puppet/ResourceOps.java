@@ -21,6 +21,9 @@ import org.eclipse.uml2.uml.PackageImport;
 import org.eclipse.uml2.uml.Profile;
 import org.eclipse.uml2.uml.ProfileApplication;
 
+import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Resources;
+
 /**
  * The model as a federation of files (/resources): what the session's {@link org.eclipse.papyrus.infra.core.resource.ModelSet}
  * holds, classified with generic EMF rules, plus the read-only guard of the mutating routes.
@@ -41,23 +44,11 @@ final class ResourceOps {
 
   private static final int MAX_ROOTS = 20;
 
-  /** 403: the element lives in a read-only resource (an imported model, a profile, a library). */
-  static final class ReadOnly extends RuntimeException {
-    private static final long serialVersionUID = 1L;
-    final Map<String, Object> data;
-
-    ReadOnly(String message, Map<String, Object> data) {
-      super(message);
-      this.data = data;
-    }
-  }
-
   private ResourceOps() {
   }
 
   static String uri(EObject o) {
-    Resource r = o == null ? null : o.eResource();
-    return r == null ? null : r.getURI().toString();
+    return Resources.uri(o);
   }
 
   static boolean readOnly(ModelService.Session s, Resource r) {
@@ -75,7 +66,10 @@ final class ResourceOps {
     return o != null && readOnly(s, o.eResource());
   }
 
-  /** Refuse to change {@code o} (or create under it) when its resource is read-only; before any command runs. */
+  /**
+   * Refuse to change {@code o} (or create under it) when its resource is read-only (an imported model, a profile, a
+   * library): 403 ({@link Resources.ReadOnly}), before any command runs.
+   */
   static void guard(ModelService.Session s, EObject o, String action) {
     if (!readOnly(s, o)) {
       return;
@@ -83,7 +77,7 @@ final class ResourceOps {
     Resource r = o.eResource();
     String where = r.getURI().isPlatformResource() ? r.getURI().toPlatformString(true) : r.getURI().toString();
     String what = ModelService.name(o);
-    throw new ReadOnly("read-only: cannot " + action + " “" + (what == null || what.isEmpty() ? ModelService.id(o)
+    throw new Resources.ReadOnly("read-only: cannot " + action + " “" + (what == null || what.isEmpty() ? ModelService.id(o)
         : what) + "”, it is in " + where + " (" + kind(s, r, main(s)) + "), which is read-only in this model",
         Json.obj("id", ModelService.id(o), "resource", r.getURI().toString(), "kind", kind(s, r, main(s))));
   }
