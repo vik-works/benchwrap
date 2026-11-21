@@ -30,7 +30,7 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Version
         id: v
@@ -95,7 +95,10 @@ jobs:
         run: |
           curl -fsSL -o "dist/sbom/${{ steps.v.outputs.version }}/capella-${CAPELLA_VERSION}.bom.json" \
             "https://download.eclipse.org/capella/core/products/releases/${CAPELLA_VERSION}/bom.json"
+      # GitHub stores attestations for public repositories (private ones need a paid plan); until then the image scan
+      # travels as a release asset only.
       - name: Attach the image SBOM to the image
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-sbom@v2
         with:
           subject-name: ${{ env.IMAGE }}
