@@ -34,7 +34,7 @@ scripts/smoke.py http://localhost:8642 "/models/In-Flight Entertainment System" 
 ```
 
 The image build downloads Capella 7.0.1 and its common add-ons (PVMT, DiagramStyler, Filtering, Requirements,
-SubsystemTransition, ModelsImporter) from where their authors publish them, checks each against the checksum pinned in
+SubsystemTransition) from where their authors publish them, checks each against the checksum pinned in
 `docker/capella/7.0.1/sources.txt`, and compiles the puppet against that Capella. `DROPINS=none` or a comma-separated
 selection narrows the add-ons. Files already in `vendor/downloads/` are used instead of downloading.
 
