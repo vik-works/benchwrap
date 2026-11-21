@@ -127,7 +127,7 @@ Legend:
 
 | Id | What it is now | Where | Papyrus equivalent / note |
 |---|---|---|---|
-| element `id` | `EcoreUtil.getID(o)`: Capella's `id` EAttribute (UUID). Resolved by `Resource.getEObject(id)` over the semantic resources, then over all resources | ModelTree.java:46-60 | **UML has no ID attribute, so `EcoreUtil.getID` returns null.** Use `XMLResource.getID(o)` (xmi:id). The feed drops objects without an id (ChangeFeed.java:252-255), and so does search (SearchOps.java:51). |
+| element `id` | `EcoreUtil.getID(o)`: Capella's `id` EAttribute (UUID). Resolved by `Resource.getEObject(id)` over the semantic resources, then over all resources | ModelTree.java:46-60 | **UML has no ID attribute, so `EcoreUtil.getID` returns null.** One helper for both tools: `getID(o)`, else `o.eResource().getURIFragment(o)` (the in-memory xmi:id for XMI resources, no XML parsing; for Capella it equals the `id`). Resolve with `Resource.getEObject(id)` as today. The feed drops objects without an id (ChangeFeed.java:252-255), and so does search (SearchOps.java:51). |
 | diagram `uid` | Sirius `DRepresentationDescriptor.getUid()`. This is not the `DDiagram` uid and not the GMF `Diagram` id | ModelService.java:149, ChangeFeed.java:418-432 | the GMF `Diagram` xmi:id in `.notation` |
 | view `uid` (svgmap/notation/tool targets) | Sirius `DDiagramElement.getUid()` for nodes, ports and edges | LayoutOps.java:168,299 | GMF `View` xmi:id |
 | note `uid` | the GMF `View` XMI id (no Sirius element) | NoteOps.java:47 | same scheme. NoteOps is already the Papyrus model |

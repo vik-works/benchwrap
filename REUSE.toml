@@ -20,7 +20,7 @@ SPDX-License-Identifier = "Apache-2.0"
 
 # JSON has no comment syntax; a jar manifest allows no comments either.
 [[annotations]]
-path = ["app/frontend/package.json", "app/router/package.json", "puppet/META-INF/MANIFEST.MF"]
+path = ["app/frontend/package.json", "app/router/package.json", "puppet/META-INF/MANIFEST.MF", "puppet-papyrus/META-INF/MANIFEST.MF"]
 SPDX-FileCopyrightText = "2026 vikworks UG (haftungsbeschränkt)"
 SPDX-License-Identifier = "Apache-2.0"
 
