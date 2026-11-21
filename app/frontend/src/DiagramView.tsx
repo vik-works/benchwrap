@@ -49,6 +49,8 @@ type Props = {
   onPinMany?: (uids: string[], pinned: boolean) => void
   /** right-click: the view under the pointer (selected first) or null for the diagram background; screen position */
   onContextMenu?: (el: MapElement | null, x: number, y: number) => void
+  /** move several views by the same offset (a multi-selection dragged); boxes in absolute diagram coordinates */
+  onMoveMany?: (moves: { el: MapElement; box: Box }[]) => void
   /** select these model elements' views (e.g. what Capella Select ▸ … picked); nonce re-applies the same list */
   selectSemantic?: { ids: string[]; nonce: number } | null
 }
@@ -58,7 +60,9 @@ type Drag = { key: string; targets: Set<string> | null; over: string | null }
 
 type View = { scale: number; tx: number; ty: number }
 type Gesture = {
-  mode: 'pan' | 'move' | 'resize' | 'reconnect' | 'marquee'
+  mode: 'pan' | 'move' | 'resize' | 'reconnect' | 'marquee' | 'group'
+  /** group move: the views that move (outermost selected boxes; children travel with their container) */
+  movers?: MapElement[]
   additive?: boolean
   end?: 'source' | 'target'
   x: number
@@ -86,6 +90,7 @@ export function DiagramView(props: Props) {
   const [hover, setHover] = useState<MapElement | null>(null)
   const [pointer, setPointer] = useState<[number, number] | null>(null)
   const [ghost, setGhost] = useState<Box | null>(null)
+  const [groupGhost, setGroupGhost] = useState<Box[] | null>(null)
   const [selUid, setSelUid] = useState<string | null>(null)
   const [editing, setEditing] = useState<{ el: MapElement; text: string } | null>(null)
   const [drag, setDrag] = useState<Drag | null>(null)
@@ -154,6 +159,7 @@ export function DiagramView(props: Props) {
           return kept.length === cur.size ? cur : new Set(kept)
         })
         setGhost(null)
+        setGroupGhost(null)
         setDrag(null)
         const ids = new Set<string>()
         m.elements.forEach((e) => {
@@ -360,7 +366,19 @@ export function DiagramView(props: Props) {
     const el = hit(p[0], p[1])
     let mode: Gesture['mode'] = 'pan'
     const additive = e.ctrlKey || e.metaKey || e.shiftKey
-    const onSelectedBox = !!el && !!selEl && el.uid === selEl.uid && el.kind !== 'edge'
+    const onMultiMember = !!el && el.kind !== 'edge' && multi.size > 1 && multi.has(el.uid)
+    const onSelectedBox = (!!el && !!selEl && el.uid === selEl.uid && el.kind !== 'edge') || onMultiMember
+    if (!tool && !busy && !spaceDown.current && !additive && onMultiMember && props.onMoveMany) {
+      const sel = [...multi].map((u) => byUid.get(u)).filter((x): x is MapElement => !!x && x.kind !== 'edge' && !!x.box)
+      const ids = new Set(sel.map((x) => x.uid))
+      const insideSelected = (x: MapElement) => {
+        for (let q = x.parent ? byUid.get(x.parent) : undefined; q; q = q.parent ? byUid.get(q.parent) : undefined) if (ids.has(q.uid)) return true
+        return false
+      }
+      const movers = sel.filter((x) => !insideSelected(x))
+      gesture.current = { mode: 'group', movers, x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty, moved: false, el, start: p }
+      return
+    }
     if (!tool && !busy && !spaceDown.current && (additive || (pointerMode === 'select' && !onSelectedBox && !nearHandle(p)))) {
       gesture.current = { mode: 'marquee', additive, x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty, moved: false, el, start: p }
       return
@@ -394,6 +412,12 @@ export function DiagramView(props: Props) {
       if (!g.moved) return
       if (g.mode === 'marquee') {
         setMarquee([Math.min(g.start[0], p[0]), Math.min(g.start[1], p[1]), Math.abs(p[0] - g.start[0]), Math.abs(p[1] - g.start[1])])
+        return
+      }
+      if (g.mode === 'group' && g.movers) {
+        const ddx = p[0] - g.start[0]
+        const ddy = p[1] - g.start[1]
+        setGroupGhost(g.movers.map((m) => [m.box![0] + ddx, m.box![1] + ddy, m.box![2], m.box![3]]))
         return
       }
       if (g.mode === 'pan') setView((v) => ({ ...v, tx: g.tx + dx, ty: g.ty + dy }))
@@ -464,6 +488,25 @@ export function DiagramView(props: Props) {
         if (only) {
           setSelUid(only.uid)
           onPick(only)
+        }
+      }
+      return
+    }
+    if (g.mode === 'group') {
+      if (g.moved && g.movers && groupGhost) {
+        props.onMoveMany?.(
+          g.movers.map((m, i) => {
+            const [ax, ay] = abs([groupGhost[i][0], groupGhost[i][1]])
+            return { el: m, box: [Math.round(ax), Math.round(ay), Math.round(m.box![2]), Math.round(m.box![3])] as Box }
+          }),
+        )
+      } else {
+        setGroupGhost(null)
+        // a click on a member without dragging selects just that one (as in most editors)
+        if (g.el) {
+          setMulti(new Set())
+          setSelUid(g.el.uid)
+          onPick(g.el)
         }
       }
       return
@@ -692,6 +735,7 @@ export function DiagramView(props: Props) {
                 strokeWidth={1 / view.scale}
               />
             )}
+            {groupGhost?.map((b, i) => <rect key={i} className="ghost" x={b[0]} y={b[1]} width={b[2]} height={b[3]} strokeWidth={1.5 / view.scale} />)}
             {ghost && <rect className={'ghost' + (moveStatus === 'drop' ? ' ok' : moveStatus === 'none' ? ' bad' : '')} x={ghost[0]} y={ghost[1]} width={ghost[2]} height={ghost[3]} strokeWidth={1.5 / view.scale} />}
             {cursors.map((c) => (
               <g key={'cur' + c.client} transform={`translate(${c.x}, ${c.y}) scale(${1 / view.scale})`} className="peer-cursor">

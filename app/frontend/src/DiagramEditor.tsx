@@ -269,6 +269,22 @@ export function DiagramEditor(props: Props) {
                 })
             : undefined
         }
+        onMoveMany={
+          editable
+            ? (moves) =>
+                !full && moves.some((m) => m.el.kind !== 'note')
+                  ? onChanged('on sequence diagrams the vertical position is the order of events: moving is not supported yet')
+                  : act('Moving…', async () => {
+                      const nodes: Record<string, { x: number; y: number }> = {}
+                      for (const m of moves) if (m.el.kind !== 'note') nodes[m.el.uid] = { x: m.box[0], y: m.box[1] }
+                      const r = Object.keys(nodes).length ? ((await api.move(uid, nodes)) as { route?: { edges: number; error?: string } | null }) : null
+                      // notes are GMF-only views: their own requests
+                      for (const m of moves) if (m.el.kind === 'note') await api.noteMove(uid, m.el.uid, m.box[0], m.box[1])
+                      const n = moves.length
+                      return `moved ${n} element${n === 1 ? '' : 's'} together${Object.keys(nodes).length ? ' and pinned them' : ''}${routed(r?.route)}`
+                    })
+            : undefined
+        }
         onRename={
           editable
             ? (el, text) =>

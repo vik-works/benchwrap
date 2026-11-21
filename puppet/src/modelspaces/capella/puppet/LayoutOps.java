@@ -455,6 +455,8 @@ final class LayoutOps {
     // edges only (routing): no empty node command on the stack; the settle command carries the label instead, so a
     // stack undo takes back exactly this operation
     java.util.Set<String> shifted = new java.util.LinkedHashSet<>(); // containers grown + boxes pushed aside
+    Map<String, int[]> setAt = new java.util.LinkedHashMap<>(); // relative bounds x/y as placed, per moved node
+    Map<String, double[]> intended = new java.util.HashMap<>(); // absolute box as asked, per moved node
     RecordingCommand nodeCmd = new RecordingCommand(domain, label) {
       @Override
       protected void doExecute() {
@@ -489,8 +491,48 @@ final class LayoutOps {
             b.setHeight((int) Math.round(tr[3]));
           }
           counts[0]++;
+          setAt.put(en.getKey(), new int[] { b.getX(), b.getY() });
+          intended.put(en.getKey(), tr.clone());
+        }
+        // before growing: where the placed boxes' containers are (grow() may push one aside to make room)
+        Map<String, double[]> before = new java.util.HashMap<>();
+        for (String uid : setAt.keySet()) {
+          for (EObject pe = byUid.get(uid).eContainer(); pe instanceof DDiagramElement; pe = pe.eContainer()) {
+            String pu = ((DDiagramElement) pe).getUid();
+            if (target.get(pu) != null) {
+              before.putIfAbsent(pu, target.get(pu).clone());
+            }
+          }
         }
         grow(nodesIn.keySet(), byUid, target, shifted);
+        // several boxes placed at once (a group move): one container growing may push another placed box's container;
+        // the user put that box somewhere, so it stays there (if it still fits), and its containers grow around it
+        java.util.Set<String> corrected = new java.util.LinkedHashSet<>();
+        for (Map.Entry<String, int[]> en : setAt.entrySet()) {
+          DDiagramElement e = byUid.get(en.getKey());
+          double dx = 0, dy = 0;
+          for (EObject pe = e.eContainer(); pe instanceof DDiagramElement; pe = pe.eContainer()) {
+            String pu = ((DDiagramElement) pe).getUid();
+            double[] b0 = before.get(pu), b1 = target.get(pu);
+            if (b0 != null && b1 != null) {
+              dx += b1[0] - b0[0];
+              dy += b1[1] - b0[1];
+            }
+          }
+          Bounds b = (Bounds) ((Node) SiriusGMFHelper.getGmfView(e)).getLayoutConstraint();
+          int nx = (int) Math.round(en.getValue()[0] - dx);
+          int ny = (int) Math.round(en.getValue()[1] - dy);
+          // pushed itself (beside a grown box) or carried by a pushed container: back to where it was put
+          if ((b.getX() != nx || b.getY() != ny) && nx >= 0 && ny >= 0) {
+            b.setX(nx);
+            b.setY(ny);
+            target.put(en.getKey(), intended.get(en.getKey()));
+            corrected.add(en.getKey());
+          }
+        }
+        if (!corrected.isEmpty()) {
+          grow(corrected, byUid, target, shifted);
+        }
       }
     };
     if (!nodesIn.isEmpty()) {
