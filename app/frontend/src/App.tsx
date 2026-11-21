@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Eye, GitCommitHorizontal, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
+import { Eye, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
 import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ObjectProps, type TreeFilter } from './api'
 import { FilterMenu } from './FilterMenu'
 import { History } from './History'
@@ -19,6 +19,7 @@ import { TableView } from './TableView'
 import { Home, rememberRecent } from './Home'
 import { ModelTree, type Refresh, type Reveal } from './ModelTree'
 import { Properties } from './Properties'
+import { Assistant } from './Assistant'
 import { Splitter, useStoredFlag, useStoredWidth } from './Splitter'
 
 const LEFT_W = 340
@@ -91,6 +92,7 @@ export default function App() {
   // collapsible side panels (stored per browser); collapsed they keep their content mounted, just hidden
   const [leftOpen, setLeftOpen] = useStoredFlag('puppet.leftOpen', true)
   const [rightOpen, setRightOpen] = useStoredFlag('puppet.rightOpen', true)
+  const [assistantTab, setAssistantTab] = useStoredFlag('puppet.assistantTab', false)
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return
@@ -629,7 +631,7 @@ export default function App() {
         {!rightOpen && (
           <button className="rail" onClick={() => setRightOpen(true)} title="Show the panel (])">
             <PanelRightOpen size={15} />
-            <span>Properties</span>
+            <span>{assistantTab ? 'Assistant' : 'Properties'}</span>
           </button>
         )}
         {rightOpen && <Splitter edge="left" width={rightW} min={260} max={1100} initial={RIGHT_W} onChange={setRightW} />}
@@ -637,8 +639,26 @@ export default function App() {
           <button className="collapse" onClick={() => setRightOpen(false)} title="Hide this panel (])">
             <PanelRightClose size={15} />
           </button>
-          <button className="on"><SlidersHorizontal size={14} /> Properties</button>
+          <button className={assistantTab ? '' : 'on'} onClick={() => setAssistantTab(false)}>
+            <SlidersHorizontal size={14} /> Properties
+          </button>
+          <button className={assistantTab ? 'on' : ''} onClick={() => setAssistantTab(true)}>
+            <Sparkles size={14} /> Assistant
+          </button>
         </div>
+        <div className="assistant-wrap" style={{ display: assistantTab ? 'contents' : 'none' }}>
+          <Assistant
+            diagram={diagram}
+            selectedId={selectedId}
+            onSelect={selectAndReveal}
+            onChanged={(msg) => {
+              setLog(msg)
+              setVersion((v) => v + 1)
+              setPropsVersion((v) => v + 1)
+            }}
+          />
+        </div>
+        <div style={{ display: assistantTab ? 'none' : 'contents' }}>
         <Properties
           obj={obj}
           loading={objLoading}
@@ -657,6 +677,7 @@ export default function App() {
             setTreeRefresh((r) => ({ ids: [owner], token: (r?.token ?? 0) + 1 }))
           }}
         />
+        </div>
       </aside>
 
       {!user && <NameDialog onDone={(n) => {

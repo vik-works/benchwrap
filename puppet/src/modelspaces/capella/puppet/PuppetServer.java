@@ -200,6 +200,10 @@ final class PuppetServer {
       case "/object":
         result = Ui.call(() -> ModelTree.object(req(q, "aird"), req(q, "id"), q.get("filters")));
         break;
+      case "/search":
+        result = Ui.call(() -> SearchOps.search(req(q, "aird"), q.getOrDefault("q", ""), q.get("type"),
+            Integer.parseInt(q.getOrDefault("limit", "25"))));
+        break;
       case "/menu":
         result = Ui.call(() -> MenuOps.list(req(q, "aird"), q.getOrDefault("where", "tree"), q.get("uid"),
             q.get("target")));

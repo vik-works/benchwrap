@@ -240,6 +240,16 @@ export type CapellaMenuItem = {
 export type MenuTarget = { where: 'tree'; target: string } | { where: 'diagram'; diagram: string; target: string | null; targetId?: string | null }
 export type MenuRunResult = { changed: boolean; created?: string[]; selection: string[]; text: string | null; interactions: Interaction[] }
 
+/** The modelling assistant (backend agent.py): plan -> approve -> apply -> verify. */
+export type AgentStep = { op: 'create' | 'rename' | 'set' | 'delete'; ref?: string; parent?: string; type?: string; name?: string; id?: string; feature?: string; value?: string; why?: string; label?: string }
+export type AgentTraceTurn = { turn: number; llm_s: number; text: string | null; calls: { name: string; args: string }[]; plan_ok?: boolean; plan_problems?: string[] }
+export type AgentPlanResult =
+  | { kind: 'plan'; plan: { summary: string; steps: AgentStep[] }; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
+  | { kind: 'answer'; text: string; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
+  | { kind: 'error'; error: string; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
+export type AgentApplied = { results: { step: number; ok: boolean; id?: string; error?: string }[]; refs: Record<string, string>; done: boolean }
+export type AgentVerified = { checks: { step: number; ok: boolean; detail: string }[]; ok: boolean; verdict: string | null }
+
 async function json<T>(r: Response): Promise<T> {
   if (!r.ok) {
     let detail = r.statusText
@@ -348,6 +358,11 @@ export const api = {
   kinds: (id: string) => fetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
   home: () => fetch('/api/home').then(json<HomeData>),
   table: (uid: string) => fetch(`/api/table/${encodeURIComponent(uid)}`).then(json<TableData>),
+  agentInfo: () => fetch('/api/agent').then(json<{ baseUrl: string; default: string; models: string[] }>),
+  agentPlan: (body: { message: string; history: { role: string; content: string }[]; diagram: string | null; selection: string | null; model: string | null }) =>
+    post<AgentPlanResult>('/api/agent/plan', body),
+  agentApply: (steps: AgentStep[]) => post<AgentApplied>('/api/agent/apply', { steps }),
+  agentVerify: (body: { request: string; steps: AgentStep[]; applied: AgentApplied; model: string | null }) => post<AgentVerified>('/api/agent/verify', body),
   menu: (t: MenuTarget) => {
     const q = new URLSearchParams({ where: t.where })
     if (t.target) q.set('target', t.target)

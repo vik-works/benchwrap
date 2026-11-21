@@ -32,6 +32,7 @@ import elk_layout  # noqa: E402  (the same builder scripts/roundtrip.sh uses)
 from capellambse_context_diagrams import _elkjs  # noqa: E402
 
 from .historian import Historian  # noqa: E402
+from . import agent  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
 PUPPET = os.environ.get("PUPPET_URL", "http://localhost:8642")
@@ -476,6 +477,48 @@ def delete_model_element(id: str, x_client_id: str | None = Header(None), x_user
     if refused:
         return refused
     return puppet("POST", "/deleteElement", id=id, client_id=x_client_id, user=x_user)
+
+
+# ---------------------------------------------------------------- the modelling assistant (agent.py)
+
+
+@app.get("/api/search")
+def search(q: str = "", type: str | None = None, limit: int = 25):
+    """Model elements by name (exact, prefix, substring), optionally of a metaclass or any of its subtypes."""
+    params = {"q": q, "limit": limit}
+    if type:
+        params["type"] = type
+    return puppet("GET", "/search", **params)
+
+
+@app.get("/api/agent")
+def agent_info():
+    """Where the assistant's language model lives and which models it offers."""
+    return agent.models()
+
+
+@app.post("/api/agent/plan")
+def agent_plan(body: dict):
+    """Understand, discover (read-only tools), propose a checked plan; or answer / ask back in text."""
+    return agent.plan(puppet, body["message"], body.get("history") or [], body.get("diagram"), body.get("selection"),
+                      body.get("model"))
+
+
+@app.post("/api/agent/apply")
+def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Run an approved plan as ordinary operations (attributed to the user, marked as the assistant's)."""
+    steps = body["steps"]
+    ids = [s.get(k) for s in steps for k in ("id", "parent") if s.get(k) and not str(s.get(k)).startswith("$")]
+    refused = _locked_by_other(ids, x_client_id)
+    if refused:
+        return refused
+    return agent.apply(puppet, steps, x_client_id, x_user)
+
+
+@app.post("/api/agent/verify")
+def agent_verify(body: dict):
+    """Re-read what the plan touched, compare, and let the model judge whether the request is fulfilled."""
+    return agent.verify(puppet, body["request"], body["steps"], body["applied"], body.get("model"))
 
 
 @app.get("/api/table/{uid}")

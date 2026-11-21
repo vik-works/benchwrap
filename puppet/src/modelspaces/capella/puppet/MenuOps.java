@@ -144,7 +144,7 @@ final class MenuOps {
 
   /** "tree" for a model element, "rep" for a representation in the tree (its delete is not the element delete) */
   private static String kindOf(Session s, String where, String target) {
-    return "tree".equals(where) && ModelTree.find(s, target) == null ? "rep" : where;
+    return "tree".equals(where) && element(s, target) == null ? "rep" : where;
   }
 
   /** what the browser may do with a leaf item (see the class comment) */
@@ -208,7 +208,7 @@ final class MenuOps {
       throw new IllegalStateException("Capella has “" + String.join(" ▸ ", path) + "” disabled here");
     }
     String what = targetName(s, where, rep, target);
-    EObject owner = "tree".equals(where) ? ModelTree.find(s, target) : null;
+    EObject owner = "tree".equals(where) ? element(s, target) : null;
     List<EObject> kids0 = owner == null ? List.of() : new ArrayList<>(owner.eContents());
     CommandStack stack = s.getTransactionalEditingDomain().getCommandStack();
     Command top0 = stack.getUndoCommand();
@@ -298,7 +298,7 @@ final class MenuOps {
       gv.select((EditPart) ep);
       return gv.getControl().getMenu();
     }
-    Object o = ModelTree.find(s, target);
+    Object o = element(s, target);
     if (o == null) {
       o = ModelService.descriptor(s, target); // a representation in the tree
     }
@@ -397,10 +397,19 @@ final class MenuOps {
         DDiagramElement e = DiagramOps.element(d, target);
         return e.getTarget() == null ? e.getName() : name(e.getTarget());
       }
-      EObject o = ModelTree.find(s, target);
+      EObject o = element(s, target);
       return o != null ? name(o) : ModelService.descriptor(s, target).getName();
     } catch (RuntimeException e) {
       return target;
+    }
+  }
+
+  /** the model element with this id, or null (a representation's uid, say): ModelTree.find throws instead */
+  private static EObject element(Session s, String id) {
+    try {
+      return ModelTree.find(s, id);
+    } catch (IllegalArgumentException e) {
+      return null;
     }
   }
 

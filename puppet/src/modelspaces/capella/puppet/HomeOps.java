@@ -266,7 +266,7 @@ final class HomeOps {
     return false;
   }
 
-  private static String path(EObject o) {
+  static String path(EObject o) {
     List<String> parts = new ArrayList<>();
     for (EObject c = o.eContainer(); c != null && !(c instanceof Project); c = c.eContainer()) {
       String n = ScenarioOps.name(c);
