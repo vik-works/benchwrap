@@ -134,7 +134,7 @@ export function DiagramEditor(props: Props) {
         return
       }
       onChanged(describe(tool, r, toolInfo.name))
-      const created = r.added.find((a) => a.uid === r.placed) ?? r.added.find((a) => a.kind !== 'DEdge' && !r.added.some((b) => b.uid === a.parent)) ?? r.added[0]
+      const created = r.added.find((a) => a.uid === r.placed) ?? r.added.find((a) => a.kind !== 'DEdge' && a.kind !== 'edge' && !r.added.some((b) => b.uid === a.parent)) ?? r.added[0]
       if (created?.targetId) onSelect(created.targetId)
     } catch (e) {
       onChanged(`${tool.label} failed: ${e}`)

@@ -102,10 +102,21 @@ final class Ui {
       started[0] = System.nanoTime();
       currentTag = tag;
       try {
+        StackGroups.begin();
+      } catch (RuntimeException e) {
+        PuppetApplication.log("stack groups: " + e);
+      }
+      try {
         future.complete(work.call());
       } catch (Throwable t) {
         future.completeExceptionally(t);
       } finally {
+        try {
+          StackGroups.end(tag == null ? null : tag[0]); // one request = one undo step
+        } catch (RuntimeException e) {
+          PuppetApplication.log("stack groups: " + e);
+        }
+        ChangeFeed.flush(); // one request = one change-feed entry
         currentTag = null;
         inRequest = false;
       }

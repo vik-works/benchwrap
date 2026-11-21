@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executors;
 
@@ -19,29 +20,17 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 
 /**
- * HTTP/JSON surface of the Papyrus puppet. Spike-grade: query parameters in, JSON or SVG out.
- *
- * <pre>
- * GET  /health
- * GET  /stats
- * POST /shutdown
- * POST /import?path=/abs/project/dir                import an existing project into the workspace (in place)
- * POST /sample?dir=/models/SysMLDemo[&amp;name=SysMLDemo]  create (or open) the SysML 1.6 sample model there
- * GET  /models                                       workspace .di files, open or not
- * POST /open?di=/Project/model.di[&amp;editor=true]      open: headless ServicesRegistry, or the Papyrus editor
- * POST /close?di=...
- * GET  /tree?di=...[&amp;id=]                            children of id (no id: the root)
- * GET  /diagrams?di=...                              GMF (notation) diagrams
- * GET  /svg?di=...&amp;uid=...                           one diagram as SVG
- * GET  /svgmap?di=...&amp;uid=...                        its views with boxes/polylines in SVG coordinates
- * POST /set?di&amp;id&amp;value[&amp;feature=name][&amp;save=true]    set an attribute through Papyrus' edit service
- * POST /create?di&amp;parent&amp;type=ELEMENT_TYPE_ID[&amp;name]   create an element through a Papyrus element type
- * POST /diagram?di&amp;owner&amp;kind=REPRESENTATION_KIND[&amp;name]  create a diagram (architecture framework)
- * POST /drop?di&amp;uid&amp;elements=id,id[&amp;into=viewUid][&amp;x&amp;y]  show elements on a diagram (model explorer drop)
- * POST /undo?di, POST /save?di
- * </pre>
+ * HTTP/JSON surface of the Papyrus puppet, following the Capella puppet's contract (docs/puppet-api.md). Dispatch by
+ * path only; every model route runs serialized on the UI thread ({@link Ui#call}), and one request is one change-feed
+ * entry. The model handle parameter is {@code model}, with {@code di} and {@code aird} as aliases. See
+ * puppet-papyrus/README.md for the route list and the deviations.
  */
 final class PuppetServer {
+
+  static final String TOOL_VERSION = "7.1.0";
+  /** What actually works here (the /capabilities contract agreed with the app). */
+  static final List<String> FEATURES = List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes",
+      "move", "delete", "creatable", "createDiagram", "drop", "palette");
 
   private static HttpServer server;
 
@@ -67,19 +56,66 @@ final class PuppetServer {
     }
   }
 
+  /** The model handle: {@code model}, {@code di} or {@code aird} (a sibling .aird path maps to its .di). */
+  static String model(Map<String, String> q) {
+    String v = q.get("model");
+    if (v == null || v.isEmpty()) {
+      v = q.get("di");
+    }
+    if (v == null || v.isEmpty()) {
+      v = q.get("aird");
+    }
+    if (v == null || v.isEmpty()) {
+      throw new IllegalArgumentException("missing parameter: model (or di, aird)");
+    }
+    if (v.endsWith(".aird") && !ModelService.sessions.containsKey(v)) {
+      v = v.substring(0, v.length() - ".aird".length()) + ".di";
+    }
+    return v;
+  }
+
+  private static String header(HttpExchange ex, String... names) {
+    for (String n : names) {
+      String v = ex.getRequestHeaders().getFirst(n);
+      if (v != null) {
+        return v;
+      }
+    }
+    return null;
+  }
+
+  private static String body(HttpExchange ex) throws IOException {
+    return new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+  }
+
+  private static int intParam(Map<String, String> q, String key, int dflt) {
+    String v = q.get(key);
+    return v == null || v.isEmpty() ? dflt : (int) Math.round(Double.parseDouble(v));
+  }
+
   private static void handle(HttpExchange ex) throws IOException {
     long t = System.nanoTime();
     String path = ex.getRequestURI().getPath();
     Map<String, String> q = query(ex.getRequestURI().getRawQuery());
-    Ui.TAG.set(new String[] { path, ex.getRequestHeaders().getFirst("X-Puppet-User"),
-        ex.getRequestHeaders().getFirst("X-Puppet-Client") });
+    // attribution, opaque: the backend forwards X-Puppet-User/-Client; X-User/X-Client-Id are accepted too
+    String user = header(ex, "X-Puppet-User", "X-User");
+    String client = header(ex, "X-Puppet-Client", "X-Client-Id");
+    Ui.TAG.set(new String[] { path, user, client });
     try {
       Object result;
       switch (path) {
       case "/health":
-        result = Json.obj("ok", true, "product", "papyrus");
+        result = Json.obj("ok", true, "mode", "headless", "product", "papyrus");
+        break;
+      case "/capabilities":
+        result = Json.obj("tool", "papyrus", "toolName", "Papyrus SysML", "toolVersion", TOOL_VERSION, "modelHandle",
+            "di", "modelFiles", List.of(".di"), "features", FEATURES);
         break;
       case "/stats":
+        result = ModelService.stats();
+        break;
+      case "/gc":
+        System.gc();
         result = ModelService.stats();
         break;
       case "/shutdown":
@@ -96,49 +132,100 @@ final class PuppetServer {
         result = Ui.call(ModelService::models);
         break;
       case "/open":
-        result = Ui.call(() -> ModelService.open(req(q, "di"), "true".equals(q.get("editor"))), 300_000);
+        result = Ui.call(() -> ModelService.open(model(q), "true".equals(q.get("editor"))), 300_000);
         break;
       case "/close":
-        result = Ui.call(() -> ModelService.close(req(q, "di")));
+        result = Ui.call(() -> ModelService.close(model(q)));
+        break;
+      case "/save":
+        result = Ui.call(() -> ModelService.save(model(q)));
         break;
       case "/tree":
-        result = Ui.call(() -> ModelService.tree(req(q, "di"), q.get("id")));
+        result = Ui.call(() -> ModelService.tree(model(q), q.get("id"), intParam(q, "offset", 0),
+            intParam(q, "limit", 200)));
         break;
+      case "/object":
+        result = Ui.call(() -> PropertyOps.object(model(q), req(q, "id")));
+        break;
+      case "/search":
+        result = Ui.call(() -> SearchOps.search(model(q), q.getOrDefault("q", ""), q.get("type"),
+            intParam(q, "limit", 25)));
+        break;
+      case "/icon": {
+        byte[] png = Ui.call(() -> Icons.png(req(q, "key")));
+        ex.getResponseHeaders().add("Cache-Control", "public, max-age=31536000, immutable");
+        send(ex, 200, "image/png", png, t);
+        return;
+      }
       case "/diagrams":
-        result = Ui.call(() -> ModelService.diagrams(req(q, "di")));
+        result = Ui.call(() -> ModelService.diagrams(model(q)));
         break;
       case "/svg": {
-        byte[] svg = Ui.call(() -> RenderOps.svg(req(q, "di"), req(q, "uid")));
+        byte[] svg = Ui.call(() -> RenderOps.svg(model(q), req(q, "uid")));
         send(ex, 200, "image/svg+xml", svg, t);
         return;
       }
       case "/svgmap":
-        result = Ui.call(() -> RenderOps.svgmap(req(q, "di"), req(q, "uid")));
+        result = Ui.call(() -> RenderOps.svgmap(model(q), req(q, "uid")));
         break;
-      case "/set":
-        result = Ui.call(() -> {
-          Object r = ModelService.set(req(q, "di"), req(q, "id"), q.getOrDefault("feature", "name"), req(q, "value"));
-          if ("true".equals(q.get("save"))) {
-            ModelService.save(req(q, "di"));
-          }
-          return r;
-        });
+      case "/set": {
+        String body = body(ex);
+        result = Ui.call(() -> PropertyOps.set(model(q), body));
+        break;
+      }
+      case "/deleteElement":
+        result = Ui.call(() -> DiagramOps.deleteElement(model(q), req(q, "id")));
+        break;
+      case "/delete":
+        result = Ui.call(() -> DiagramOps.delete(model(q), req(q, "uid"), req(q, "element"),
+            !"false".equals(q.get("fromModel"))));
+        break;
+      case "/move": {
+        String body = body(ex);
+        result = Ui.call(() -> DiagramOps.move(model(q), req(q, "uid"), body));
+        break;
+      }
+      case "/undo":
+        result = Ui.call(() -> ModelService.undo(model(q)));
+        break;
+      case "/undoMine":
+        result = Ui.call(() -> UndoOps.undoMine(model(q), user));
+        break;
+      case "/stack":
+        result = Ui.call(() -> StackGroups.describe(ModelService.session(model(q))));
+        break;
+      case "/changes": // long poll on the HTTP thread; never touches the UI thread
+        result = ChangeFeed.since(Long.parseLong(q.getOrDefault("since", "-1")),
+            Long.parseLong(q.getOrDefault("timeoutMs", "25000")));
+        break;
+      case "/creatable":
+        result = Ui.call(() -> CreateOps.creatable(model(q), req(q, "id")));
         break;
       case "/create":
-        result = Ui.call(() -> EditOps.createRoute(req(q, "di"), req(q, "parent"), req(q, "type"), q.get("name")));
+        result = Ui.call(() -> CreateOps.createRoute(model(q), req(q, "parent"), req(q, "type"), q.get("name"),
+            q.get("role")));
         break;
-      case "/diagram":
-        result = Ui.call(() -> EditOps.createDiagramRoute(req(q, "di"), req(q, "owner"), req(q, "kind"), q.get("name")));
+      case "/diagramKinds":
+        result = Ui.call(() -> KindOps.kinds(model(q), req(q, "id")));
+        break;
+      case "/createDiagram":
+      case "/diagram": // the spike's name
+        result = Ui.call(() -> EditOps.createDiagramRoute(model(q), q.containsKey("id") ? req(q, "id")
+            : req(q, "owner"), req(q, "kind"), q.get("name")));
+        break;
+      case "/palette":
+        result = Ui.call(() -> PaletteOps.palette(model(q), req(q, "uid")));
+        break;
+      case "/tool":
+        result = Ui.call(() -> PaletteOps.apply(model(q), req(q, "uid"), req(q, "tool"), q));
         break;
       case "/drop":
-        result = Ui.call(() -> EditOps.dropRoute(req(q, "di"), req(q, "uid"), q.get("into"), req(q, "elements"),
-            Integer.parseInt(q.getOrDefault("x", "40")), Integer.parseInt(q.getOrDefault("y", "40"))));
-        break;
-      case "/undo":
-        result = Ui.call(() -> ModelService.undo(req(q, "di")));
-        break;
-      case "/save":
-        result = Ui.call(() -> ModelService.save(req(q, "di")));
+        if (q.get("element") != null && q.get("id") == null && q.get("elements") == null) {
+          throw new IllegalArgumentException("moving a view into another container (element=) is not supported");
+        }
+        result = Ui.call(() -> EditOps.dropRoute(model(q), req(q, "uid"),
+            q.containsKey("target") ? q.get("target") : q.get("into"),
+            q.containsKey("id") ? req(q, "id") : req(q, "elements"), intParam(q, "x", 40), intParam(q, "y", 40)));
         break;
       default:
         send(ex, 404, "application/json", bytes(Json.write(Json.obj("error", "no route " + path))), t);
@@ -149,6 +236,11 @@ final class PuppetServer {
       StringWriter sw = new StringWriter();
       e.printStackTrace(new PrintWriter(sw));
       PuppetApplication.log("error on " + path + ": " + e);
+      if (e instanceof PropertyOps.Conflict) {
+        send(ex, 409, "application/json", bytes(Json.write(Json.obj("error", "conflict", "conflict",
+            ((PropertyOps.Conflict) e).data))), t);
+        return;
+      }
       int code = e instanceof IllegalArgumentException ? 400 : e instanceof Ui.UiTimeoutException ? 504 : 500;
       send(ex, code, "application/json", bytes(Json.write(Json.obj("error", String.valueOf(e), "trace", sw.toString(),
           "interactions", Ui.drainEvents()))), t);

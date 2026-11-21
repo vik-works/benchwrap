@@ -74,6 +74,8 @@ final class ModelService {
     final ModelSet modelSet;
     final TransactionalEditingDomain domain;
     final IEditorPart editor; // null when headless
+    /** the model explorer's label provider (icons), looked up lazily */
+    org.eclipse.jface.viewers.ILabelProvider labels;
 
     Session(String di, ServicesRegistry registry, ModelSet modelSet, IEditorPart editor) throws ServiceException {
       this.di = di;
@@ -136,7 +138,8 @@ final class ModelService {
       if (p.isOpen()) {
         for (String di : dis(p)) {
           Session s = sessions.get(di);
-          out.add(Json.obj("di", di, "open", s != null, "editor", s != null && s.editor != null));
+          // "model" is the contract's handle name (docs/puppet-api.md §2.2); "aird" and "di" are aliases
+          out.add(Json.obj("model", di, "aird", di, "di", di, "open", s != null, "editor", s != null && s.editor != null));
         }
       }
     }
@@ -190,6 +193,8 @@ final class ModelService {
       s = openHeadless(di);
     }
     sessions.put(di, s);
+    RenderOps.warmUp(s, Integer.getInteger("puppet.warmUpDiagrams", 100));
+    ChangeFeed.attach(s);
     return describe(s, (System.nanoTime() - t) / 1_000_000);
   }
 
@@ -208,12 +213,60 @@ final class ModelService {
     } catch (ServiceException e) {
       PuppetApplication.log("registry started with errors (UI services in headless mode): " + e.getMessage());
     }
+    registerNoEditor(reg);
     return new Session(di, reg, ms, null);
+  }
+
+  /**
+   * Headless, nothing provides Papyrus' IMultiDiagramEditor service, and Papyrus' diagram edit part asks for it on
+   * every refresh only to learn the active nested editor; each refresh then logs a ServiceNotFoundException with its
+   * stack. Register a stand-in that has no active editor (and answers null/false/0 to everything else), which is what
+   * the edit part handles anyway. Off with {@code -Dpuppet.noEditorStub=true}.
+   */
+  static void registerNoEditor(ServicesRegistry reg) {
+    if (Boolean.getBoolean("puppet.noEditorStub")) {
+      return;
+    }
+    try {
+      reg.getService(IMultiDiagramEditor.class);
+      return; // a real one
+    } catch (ServiceException expected) {
+      // none: add the stand-in
+    }
+    Object stub = java.lang.reflect.Proxy.newProxyInstance(ModelService.class.getClassLoader(),
+        new Class<?>[] { IMultiDiagramEditor.class }, (proxy, m, args) -> {
+          switch (m.getName()) {
+          case "equals":
+            return proxy == args[0];
+          case "hashCode":
+            return System.identityHashCode(proxy);
+          case "toString":
+            return "headless puppet: no editor";
+          case "getServicesRegistry":
+            return reg;
+          default:
+            Class<?> r = m.getReturnType();
+            return r.isPrimitive() && r != void.class ? java.lang.reflect.Array.get(java.lang.reflect.Array.newInstance(r, 1), 0)
+                : null;
+          }
+        });
+    try {
+      reg.add(IMultiDiagramEditor.class, 1, stub);
+      reg.startServicesByClassKeys(IMultiDiagramEditor.class);
+      PuppetApplication.log("editor stand-in registered: " + reg.getService(IMultiDiagramEditor.class));
+    } catch (ServiceException e) {
+      PuppetApplication.log("could not register the editor stand-in: " + e);
+    } catch (RuntimeException e) {
+      PuppetApplication.log("could not register the editor stand-in: " + e);
+      e.printStackTrace();
+    }
   }
 
   static Object close(String di) throws Exception {
     Session s = session(di);
     sessions.remove(di);
+    ChangeFeed.detach(s);
+    RenderOps.disposeAll(s);
     if (s.editor != null) {
       s.editor.getSite().getPage().closeEditor(s.editor, false);
     } else {
@@ -223,23 +276,26 @@ final class ModelService {
   }
 
   private static Object describe(Session s, long ms) {
-    return Json.obj("di", s.di, "openMs", ms, "editor", s.editor != null, "resources",
-        s.modelSet.getResources().size(), "diagrams", diagramsOf(s).size(), "root", item(root(s)));
+    return Json.obj("model", s.di, "aird", s.di, "di", s.di, "openMs", ms, "representations", diagramsOf(s).size(), "editor", s.editor != null, "resources",
+        s.modelSet.getResources().size(), "diagrams", diagramsOf(s).size(), "root", item(s, root(s)));
   }
 
   static Object save(String di) throws Exception {
     Session s = session(di);
+    ChangeFeed.flush();
+    long seq = ChangeFeed.currentSeq();
+    long t = System.nanoTime();
     s.modelSet.save(new NullProgressMonitor());
-    return Json.obj("saved", di);
+    return Json.obj("saved", di, "seq", seq, "ms", (System.nanoTime() - t) / 1_000_000, "interactions",
+        Ui.drainEvents());
   }
 
+  /** Undo the top of the model's command stack (anonymous undo; per-user undo is {@link UndoOps}). */
   static Object undo(String di) {
     Session s = session(di);
-    boolean can = s.stack().canUndo();
-    if (can) {
-      s.stack().undo();
-    }
-    return Json.obj("undone", can);
+    Object[] r = StackGroups.undo(s); // the whole request on top (Papyrus may push several operations for one)
+    return Json.obj("undone", r[0] != null, "label", r[0], "housekeeping", r[1], "operations", r[2], "interactions",
+        Ui.drainEvents());
   }
 
   // ---------------------------------------------------------------- elements
@@ -262,7 +318,48 @@ final class ModelService {
     if (id != null) {
       return id;
     }
-    return o.eResource() == null ? null : o.eResource().getURIFragment(o);
+    if (o.eResource() != null) {
+      return o.eResource().getURIFragment(o);
+    }
+    return DetachedIds.of(o); // just deleted: XMI resources remember the id of detached objects (for undo)
+  }
+
+  /** XMLResourceImpl keeps the xmi:ids of detached objects (so an undo restores them); read them for the feed. */
+  private static final class DetachedIds extends org.eclipse.emf.ecore.xmi.impl.XMLResourceImpl {
+    static String of(EObject o) {
+      return DETACHED_EOBJECT_TO_ID_MAP.get(o);
+    }
+  }
+
+  static String name(EObject o) {
+    o = ChangeFeed.base(o);
+    if (o instanceof NamedElement) {
+      return ((NamedElement) o).getName();
+    }
+    if (o instanceof Diagram) {
+      return ((Diagram) o).getName();
+    }
+    if (o instanceof org.eclipse.uml2.uml.Comment) {
+      String b = ((org.eclipse.uml2.uml.Comment) o).getBody();
+      return b == null ? null : b.length() > 60 ? b.substring(0, 60) + "…" : b;
+    }
+    return null;
+  }
+
+  /** The metaclass, or for a stereotyped element its first applied stereotype (Block, Requirement, ...). */
+  static String typeName(EObject o) {
+    if (o instanceof Element) {
+      List<Stereotype> st = ((Element) o).getAppliedStereotypes();
+      if (!st.isEmpty()) {
+        return st.get(0).getName();
+      }
+    }
+    return o.eClass().getName();
+  }
+
+  /** Short reference: what Capella's Ref is ({id, name, type, icon}). */
+  static Map<String, Object> ref(Session s, EObject o) {
+    return Json.obj("id", id(o), "name", name(o), "type", typeName(o), "icon", Icons.key(s, o));
   }
 
   /** Find an element by its xmi:id in any of the model's own resources (.uml, .notation, .di). */
@@ -275,7 +372,7 @@ final class ModelService {
         }
       }
     }
-    throw new IllegalArgumentException("no element " + id);
+    throw new IllegalArgumentException("no object " + id);
   }
 
   /** Children as the model explorer shows them: owned UML elements (stereotype applications go on their base). */
@@ -291,56 +388,86 @@ final class ModelService {
     return out;
   }
 
-  static Map<String, Object> item(EObject o) {
-    if (o == null) {
-      return null;
-    }
-    Map<String, Object> m = new LinkedHashMap<>();
-    m.put("id", id(o));
-    m.put("name", o instanceof NamedElement ? ((NamedElement) o).getName() : null);
-    m.put("type", o.eClass().getName());
+  static List<String> stereotypes(EObject o) {
     List<String> st = new ArrayList<>();
     if (o instanceof Element) {
       for (Stereotype t : ((Element) o).getAppliedStereotypes()) {
         st.add(t.getQualifiedName());
       }
     }
-    m.put("stereotypes", st);
-    m.put("hasChildren", !children(o).isEmpty());
+    return st;
+  }
+
+  /** A tree row in the Capella puppet's shape ({kind:object, id, name, type, childCount, icon}) plus UML extras. */
+  static Map<String, Object> item(Session s, EObject o) {
+    if (o == null) {
+      return null;
+    }
+    Map<String, Object> m = new LinkedHashMap<>();
+    m.put("kind", "object");
+    m.put("id", id(o));
+    String n = name(o);
+    m.put("name", n == null || n.isEmpty() ? Icons.text(s, o) : n);
+    m.put("type", typeName(o));
+    m.put("childCount", children(o).size() + ownedDiagrams(s, o).size());
+    m.put("icon", Icons.key(s, o));
+    m.put("metaclass", o.eClass().getName());
+    m.put("stereotypes", stereotypes(o));
     return m;
   }
 
-  static Object tree(String di, String id) {
-    Session s = session(di);
-    if (id == null || id.isEmpty()) {
-      return List.of(item(root(s)));
-    }
-    List<Object> out = new ArrayList<>();
-    for (EObject c : children(find(s, id))) {
-      out.add(item(c));
+  /** A diagram as a tree row / representation reference ({kind:representation, id = diagram uid, name, type}). */
+  static Map<String, Object> repItem(Session s, Diagram d) {
+    return Json.obj("kind", "representation", "id", id(d), "name", d.getName(), "type", kindName(d), "icon",
+        Icons.key(s, d), "childCount", 0);
+  }
+
+  /** Diagrams shown under an element in the model explorer: those it owns (Papyrus' owner, else the context). */
+  static List<Diagram> ownedDiagrams(Session s, EObject o) {
+    List<Diagram> out = new ArrayList<>();
+    for (Diagram d : diagramsOf(s)) {
+      EObject owner = DiagramUtils.getOwner(d);
+      if ((owner != null ? owner : d.getElement()) == o) {
+        out.add(d);
+      }
     }
     return out;
   }
 
-  /** Rename (or set another single-valued attribute) through Papyrus' edit service, on the model's command stack. */
-  static Object set(String di, String id, String feature, String value) {
+  /**
+   * Lazy tree, Capella's shape: {parent, offset, total, hidden, items}. No id: the model root(s). Children of an
+   * element: its owned elements (not profile applications), then the diagrams it owns.
+   */
+  static Object tree(String di, String id, int offset, int limit) {
     Session s = session(di);
-    EObject o = find(s, id);
-    EStructuralFeature f = o.eClass().getEStructuralFeature(feature);
-    if (f == null) {
-      throw new IllegalArgumentException(o.eClass().getName() + " has no feature " + feature);
+    List<Map<String, Object>> all = new ArrayList<>();
+    if (id == null || id.isEmpty()) {
+      if (root(s) != null) {
+        all.add(item(s, root(s)));
+      }
+    } else {
+      EObject o = find(s, id);
+      for (EObject c : children(o)) {
+        all.add(item(s, c));
+      }
+      for (Diagram d : ownedDiagrams(s, o)) {
+        all.add(repItem(s, d));
+      }
     }
-    SetRequest req = new SetRequest(s.domain, o, f, value);
+    List<Object> items = new ArrayList<>(all.subList(Math.min(offset, all.size()), Math.min(all.size(), offset + limit)));
+    return Json.obj("parent", id == null || id.isEmpty() ? null : id, "offset", offset, "total", all.size(), "hidden",
+        0, "items", items);
+  }
+
+  /** Internal helper (sample building): set a name through the edit service, as its own command. */
+  static void rename(Session s, EObject o, String name) {
+    SetRequest req = new SetRequest(s.domain, o, org.eclipse.uml2.uml.UMLPackage.Literals.NAMED_ELEMENT__NAME, name);
     IElementEditService svc = ElementEditServiceUtils.getCommandProvider(o);
-    if (svc == null) {
-      throw new IllegalStateException("no edit service for " + o.eClass().getName());
-    }
-    ICommand cmd = svc.getEditCommand(req);
+    ICommand cmd = svc == null ? null : svc.getEditCommand(req);
     if (cmd == null || !cmd.canExecute()) {
-      throw new IllegalStateException("set " + feature + " not executable on " + id);
+      throw new IllegalStateException("cannot rename " + id(o));
     }
     s.stack().execute(GMFtoEMFCommandWrapper.wrap(cmd));
-    return Json.obj("element", item(o), "canUndo", s.stack().canUndo());
   }
 
   // ---------------------------------------------------------------- diagrams
@@ -372,33 +499,55 @@ final class ModelService {
     Session s = session(di);
     List<Object> out = new ArrayList<>();
     for (Diagram d : diagramsOf(s)) {
-      out.add(describe(d));
+      out.add(describe(s, d));
     }
     return out;
   }
 
-  static Map<String, Object> describe(Diagram d) {
+  static String kindId(Diagram d) {
     var style = DiagramUtils.getPapyrusDiagramStyle(d);
-    String kindId = style == null ? null : style.getDiagramKindId();
-    RepresentationKind kind = kindId == null ? null : ArchitectureDomainManager.getInstance().getRepresentationKindById(kindId);
+    return style == null ? null : style.getDiagramKindId();
+  }
+
+  static RepresentationKind kind(Diagram d) {
+    String kindId = kindId(d);
+    return kindId == null ? null : ArchitectureDomainManager.getInstance().getRepresentationKindById(kindId);
+  }
+
+  /** The representation kind's name ("SysML 1.6 Block Definition Diagram"), else the GMF type. */
+  static String kindName(Diagram d) {
+    RepresentationKind k = kind(d);
+    return k != null && k.getName() != null ? k.getName() : d.getType();
+  }
+
+  /**
+   * Capella's /diagrams item ({uid, name, kind, diagram, loaded, targetId, icon}); kind = the representation kind's
+   * name. Extras: kindId, shortKind, gmfType, ownerId, nodes, edges.
+   */
+  static Map<String, Object> describe(Session s, Diagram d) {
+    String kindId = kindId(d);
+    RepresentationKind kind = kind(d);
     EObject owner = DiagramUtils.getOwner(d);
     Map<String, Object> m = new LinkedHashMap<>();
     m.put("uid", id(d));
     m.put("name", d.getName());
-    m.put("type", shortKind(kindId, d.getType()));
-    m.put("kind", kindId);
-    m.put("kindName", kind == null ? null : kind.getName());
+    m.put("kind", kindName(d));
+    m.put("diagram", true);
+    m.put("loaded", true);
+    m.put("targetId", id(d.getElement()));
+    m.put("icon", Icons.key(s, d));
+    m.put("kindId", kindId);
+    m.put("shortKind", shortKind(kindId, d.getType()));
     m.put("gmfType", d.getType());
     m.put("gmf", kind == null || kind instanceof PapyrusDiagram); // the GMF (notation) family, not Sirius
-    m.put("context", item(d.getElement()));
-    m.put("owner", owner == null || owner == d.getElement() ? null : item(owner));
+    m.put("ownerId", owner == null ? id(d.getElement()) : id(owner));
     m.put("nodes", d.getChildren().size());
     m.put("edges", d.getEdges().size());
     return m;
   }
 
   /** "org.eclipse.papyrus.sysml16.diagram.blockdefinition" -> "BlockDefinition"; else the GMF type. */
-  private static String shortKind(String kindId, String gmfType) {
+  static String shortKind(String kindId, String gmfType) {
     if (kindId != null) {
       switch (kindId.substring(kindId.lastIndexOf('.') + 1)) {
       case "blockdefinition": return "BlockDefinition";

@@ -46,21 +46,110 @@ final class RenderOps {
   private RenderOps() {
   }
 
+  /** A diagram's offscreen edit-part tree, kept alive like an open editor's (see {@link #withEditParts}). */
+  private static final class Live {
+    final Shell shell;
+    final DiagramEditPart dep;
+
+    Live(Shell shell, DiagramEditPart dep) {
+      this.shell = shell;
+      this.dep = dep;
+    }
+  }
+
+  private static final java.util.Map<Diagram, Live> live = new java.util.IdentityHashMap<>();
+
+  /**
+   * Run {@code f} on the diagram's offscreen edit parts. The tree is created once per diagram and kept, like the edit
+   * parts of an open Papyrus editor: Papyrus' edit policies make unprotected notation writes when edit parts come
+   * and go (stereotype comment shapes, automatic notation), so recreating them for every request would rewrite the
+   * notation behind the command stack's back and later undos would fail ("rolled back, concurrent write"). Kept
+   * edit parts follow the model through GMF's DiagramEventBroker, as in the desktop editor.
+   */
   static <T> T withEditParts(ModelService.Session s, Diagram d, BiFunction<DiagramEditPart, DiagramSVGGenerator, T> f) {
-    Shell shell = new Shell();
-    try {
-      DiagramEditPart dep = OffscreenEditPartFactory.getInstance().createDiagramEditPart(d, shell);
-      dep.getViewer().flush();
-      dep.getFigure().validate();
-      return f.apply(dep, new DiagramSVGGenerator(dep));
-    } finally {
-      shell.dispose();
-      // offscreen edit parts register listeners with GMF's static broker; leaving them pins the model (see Capella
-      // puppet, ModelService.close). The broker is per domain: only stop it when no editor shares this domain.
-      if (s.editor == null) {
-        DiagramEventBroker.stopListening(s.domain);
+    sweep();
+    Live l = live.get(d);
+    if (l == null) {
+      Shell shell = new Shell();
+      try {
+        l = new Live(shell, OffscreenEditPartFactory.getInstance().createDiagramEditPart(d, shell));
+      } catch (RuntimeException e) {
+        shell.dispose();
+        throw e;
+      }
+      live.put(d, l);
+    }
+    l.dep.getViewer().flush();
+    hideScrollBars(l.dep);
+    l.dep.getFigure().validate();
+    return f.apply(l.dep, new DiagramSVGGenerator(l.dep));
+  }
+
+  /**
+   * Shape compartments are scroll panes; offscreen, GMF lays them out without the editor's viewport and often shows
+   * their scroll bars (IBD frames). A picture has nothing to scroll: hide them (figure only, the model is untouched).
+   */
+  private static void hideScrollBars(DiagramEditPart dep) {
+    for (Object ep : dep.getViewer().getEditPartRegistry().values()) {
+      if (ep instanceof IGraphicalEditPart) {
+        IFigure fig = ((IGraphicalEditPart) ep).getFigure();
+        if (fig instanceof org.eclipse.gmf.runtime.diagram.ui.figures.ResizableCompartmentFigure) {
+          org.eclipse.draw2d.ScrollPane sp = ((org.eclipse.gmf.runtime.diagram.ui.figures.ResizableCompartmentFigure) fig)
+              .getScrollPane();
+          if (sp != null && sp.getHorizontalScrollBarVisibility() != org.eclipse.draw2d.ScrollPane.NEVER) {
+            sp.setScrollBarVisibility(org.eclipse.draw2d.ScrollPane.NEVER);
+          }
+        }
       }
     }
+  }
+
+  /** Create the edit parts of every diagram of a model now (at open), so their first-time writes precede any edit. */
+  static void warmUp(ModelService.Session s, int max) {
+    int n = 0;
+    for (Diagram d : ModelService.diagramsOf(s)) {
+      if (n++ >= max) {
+        break;
+      }
+      try {
+        withEditParts(s, d, (dep, gen) -> null);
+      } catch (RuntimeException e) {
+        PuppetApplication.log("warm-up of " + ModelService.id(d) + ": " + e);
+      }
+    }
+  }
+
+  /** Drop the edit parts of diagrams that are gone (deleted, creation undone) or whose model was closed. */
+  static void sweep() {
+    for (java.util.Iterator<java.util.Map.Entry<Diagram, Live>> it = live.entrySet().iterator(); it.hasNext();) {
+      java.util.Map.Entry<Diagram, Live> e = it.next();
+      if (e.getKey().eResource() == null) {
+        dispose(e.getValue());
+        it.remove();
+      }
+    }
+  }
+
+  static void disposeAll(ModelService.Session s) {
+    for (java.util.Iterator<java.util.Map.Entry<Diagram, Live>> it = live.entrySet().iterator(); it.hasNext();) {
+      java.util.Map.Entry<Diagram, Live> e = it.next();
+      if (e.getKey().eResource() == null || e.getKey().eResource().getResourceSet() == s.modelSet) {
+        dispose(e.getValue());
+        it.remove();
+      }
+    }
+    if (s.editor == null) {
+      DiagramEventBroker.stopListening(s.domain);
+    }
+  }
+
+  private static void dispose(Live l) {
+    try {
+      l.dep.deactivate();
+    } catch (RuntimeException e) {
+      PuppetApplication.log("dispose edit parts: " + e);
+    }
+    l.shell.dispose();
   }
 
   @SuppressWarnings("unchecked")
@@ -77,6 +166,32 @@ final class RenderOps {
     });
   }
 
+  /** The printable layers: the coordinate space of the SVG export (before cropping) and of notation bounds. */
+  static IFigure layer(DiagramEditPart dep) {
+    @SuppressWarnings("unchecked")
+    List<IGraphicalEditPart> parts = dep.getPrimaryEditParts();
+    return parts.isEmpty() ? dep.getFigure()
+        : LayerManager.Helper.find(parts.get(0)).getLayer(LayerConstants.PRINTABLE_LAYERS);
+  }
+
+  /** A shape's box in absolute diagram coordinates (the main figure for bordered shapes, i.e. without ports). */
+  static PrecisionRectangle absBox(IGraphicalEditPart ep, IFigure layer) {
+    IFigure fig = ep.getFigure();
+    IFigure main = ep instanceof AbstractBorderedShapeEditPart && !(ep instanceof IBorderItemEditPart)
+        ? ((AbstractBorderedShapeEditPart) ep).getMainFigure() : fig;
+    PrecisionRectangle b = new PrecisionRectangle(main.getBounds());
+    main.translateToAbsolute(b);
+    layer.translateToRelative(b);
+    return b;
+  }
+
+  /**
+   * The hit-test map in the contract's shape (docs/puppet-api.md §2.8): {width, height, origin, elements}, element
+   * coordinates in SVG pixels (absolute diagram coordinate minus origin). MapElement: {uid, name, targetId,
+   * semanticId, type, icon, depth, parent, kind: node|port|edge|note, source?, target?, box? | points?} plus
+   * stereotypes, metaclass and viewType (Papyrus' visual id). semanticId = targetId (a UML part is a model element
+   * of its own, unlike Capella's Part).
+   */
   @SuppressWarnings("unchecked")
   static Object svgmap(String di, String uid) {
     ModelService.Session s = ModelService.session(di);
@@ -84,8 +199,7 @@ final class RenderOps {
     return withEditParts(s, d, (dep, gen) -> {
       List<IGraphicalEditPart> parts = dep.getPrimaryEditParts();
       Rectangle rect = gen.calculateImageRectangle(parts);
-      IFigure layer = parts.isEmpty() ? dep.getFigure()
-          : LayerManager.Helper.find(parts.get(0)).getLayer(LayerConstants.PRINTABLE_LAYERS);
+      IFigure layer = layer(dep);
       List<Object> items = new ArrayList<>();
       for (Object o : dep.getViewer().getEditPartRegistry().entrySet()) {
         Map.Entry<?, ?> en = (Map.Entry<?, ?>) o;
@@ -105,18 +219,30 @@ final class RenderOps {
         EObject sem = v.getElement();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("uid", ModelService.id(v));
-        m.put("semanticId", ModelService.id(sem));
-        m.put("name", sem instanceof NamedElement ? ((NamedElement) sem).getName() : null);
-        m.put("type", sem == null ? null : sem.eClass().getName());
-        m.put("stereotypes", sem == null ? List.of() : ModelService.item(sem).get("stereotypes"));
-        m.put("viewType", v.getType()); // Papyrus visual id, e.g. Class_Shape, Property_Shape, Association_Edge
-        EObject pv = v.eContainer();
-        while (pv instanceof View && !(pv instanceof Diagram) && !isShape(dep, (View) pv)) {
-          pv = pv.eContainer();
+        m.put("name", sem == null ? null : ModelService.name(sem));
+        m.put("targetId", sem == null ? null : ModelService.id(sem));
+        m.put("semanticId", sem == null ? null : ModelService.id(sem));
+        m.put("type", sem == null ? null : ModelService.typeName(sem));
+        m.put("icon", sem == null ? null : Icons.key(s, sem));
+        int depth = 0;
+        View parent = null;
+        for (EObject pv = v.eContainer(); pv instanceof View && !(pv instanceof Diagram); pv = pv.eContainer()) {
+          if (isShape(dep, (View) pv)) {
+            depth++;
+            if (parent == null) {
+              parent = (View) pv;
+            }
+          }
         }
-        m.put("parent", pv instanceof View && !(pv instanceof Diagram) ? ModelService.id(pv) : null);
+        m.put("depth", depth);
+        m.put("parent", parent == null ? null : ModelService.id(parent));
         IFigure fig = ep.getFigure();
         if (edge) {
+          m.put("kind", "edge");
+          View src = ((org.eclipse.gmf.runtime.notation.Edge) v).getSource();
+          View tgt = ((org.eclipse.gmf.runtime.notation.Edge) v).getTarget();
+          m.put("source", ModelService.id(src));
+          m.put("target", ModelService.id(tgt));
           PointList pl = ((Connection) fig).getPoints().getCopy();
           fig.translateToAbsolute(pl);
           layer.translateToRelative(pl);
@@ -124,26 +250,20 @@ final class RenderOps {
           for (int i = 0; i < pl.size(); i++) {
             pts.add(List.of(r2(pl.getPoint(i).preciseX() - rect.x), r2(pl.getPoint(i).preciseY() - rect.y)));
           }
-          m.put("kind", "edge");
-          View src = ((org.eclipse.gmf.runtime.notation.Edge) v).getSource();
-          View tgt = ((org.eclipse.gmf.runtime.notation.Edge) v).getTarget();
-          m.put("source", ModelService.id(src));
-          m.put("target", ModelService.id(tgt));
           m.put("points", pts);
         } else {
-          IFigure main = ep instanceof AbstractBorderedShapeEditPart && !(ep instanceof IBorderItemEditPart)
-              ? ((AbstractBorderedShapeEditPart) ep).getMainFigure() : fig;
-          PrecisionRectangle b = new PrecisionRectangle(main.getBounds());
-          main.translateToAbsolute(b);
-          layer.translateToRelative(b);
-          m.put("kind", ep instanceof IBorderItemEditPart ? "port" : "node");
+          PrecisionRectangle b = absBox(ep, layer);
+          m.put("kind", ep instanceof IBorderItemEditPart ? "port" : sem == null ? "note" : "node");
           m.put("box", List.of(r2(b.preciseX() - rect.x), r2(b.preciseY() - rect.y), r2(b.preciseWidth()),
               r2(b.preciseHeight())));
         }
+        m.put("metaclass", sem == null ? null : sem.eClass().getName());
+        m.put("stereotypes", sem == null ? List.of() : ModelService.stereotypes(sem));
+        m.put("viewType", v.getType()); // Papyrus visual id, e.g. Class_Shape, Property_Shape, Association_Edge
         items.add(m);
       }
-      return Json.obj("diagram", ModelService.describe(d), "context", ModelService.id(DiagramUtils.getOwner(d)), //
-          "width", rect.width, "height", rect.height, "origin", List.of(rect.x, rect.y), "elements", items);
+      return Json.obj("width", rect.width, "height", rect.height, "origin", List.of(rect.x, rect.y), "elements", items,
+          "diagram", ModelService.describe(s, d), "context", ModelService.id(DiagramUtils.getOwner(d)));
     });
   }
 

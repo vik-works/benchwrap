@@ -69,30 +69,13 @@ final class EditOps {
   // ---------------------------------------------------------------- semantic
 
   static EObject create(ModelService.Session s, EObject container, String typeId, String name) {
-    IElementType t = ElementTypeRegistry.getInstance().getType(typeId);
-    if (t == null) {
-      throw new IllegalArgumentException("unknown element type " + typeId);
+    try {
+      return CreateOps.create(s, container, typeId, name, null);
+    } catch (RuntimeException e) {
+      throw e;
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
     }
-    CreateElementRequest req = new CreateElementRequest(s.domain, container, t);
-    IElementEditService svc = ElementEditServiceUtils.getCommandProvider(container);
-    ICommand c = svc == null ? null : svc.getEditCommand(req);
-    if (c == null || !c.canExecute()) {
-      throw new IllegalStateException("cannot create " + typeId + " in " + ModelService.id(container));
-    }
-    s.stack().execute(GMFtoEMFCommandWrapper.wrap(c));
-    EObject o = req.getNewElement();
-    if (o == null) {
-      throw new IllegalStateException("creating " + typeId + " returned nothing");
-    }
-    if (name != null) {
-      ModelService.set(s.di, ModelService.id(o), "name", name);
-    }
-    return o;
-  }
-
-  static Object createRoute(String di, String parent, String type, String name) {
-    ModelService.Session s = ModelService.session(di);
-    return ModelService.item(create(s, ModelService.find(s, parent), type, name));
   }
 
   // ---------------------------------------------------------------- diagrams
@@ -116,9 +99,16 @@ final class EditOps {
         + ok + ", architecture context " + new ArchitectureDescriptionUtils(s.modelSet).getArchitectureContextId() + ")");
   }
 
+  /** /createDiagram?id&kind[&name] → Capella's {uid, name, kind, ms, elements} (+ the /diagrams item). */
   static Object createDiagramRoute(String di, String owner, String kind, String name) {
     ModelService.Session s = ModelService.session(di);
-    return ModelService.describe(createDiagram(s, ModelService.find(s, owner), kind, name));
+    long t = System.nanoTime();
+    Diagram d = createDiagram(s, ModelService.find(s, owner), KindOps.resolve(kind), name);
+    RenderOps.withEditParts(s, d, (dep, gen) -> null); // the new diagram's "editor" (its first-time notation writes)
+    Map<String, Object> m = ModelService.describe(s, d);
+    return Json.obj("uid", m.get("uid"), "name", d.getName(), "kind", m.get("kind"), "ms",
+        (System.nanoTime() - t) / 1_000_000, "elements", DiagramOps.primaryViews(d).size(), "diagram", m,
+        "interactions", Ui.drainEvents());
   }
 
   // ---------------------------------------------------------------- views
@@ -139,7 +129,7 @@ final class EditOps {
         req.setLocation(new Point(x + 220 * i++, y));
         Command c = target.getCommand(req);
         if (c == null || !c.canExecute()) {
-          throw new IllegalStateException("drop of " + ModelService.id(e) + " not possible on " + ModelService.id(
+          throw new IllegalArgumentException("drop of " + ModelService.id(e) + " not possible on " + ModelService.id(
               target.getModel() instanceof EObject ? (EObject) target.getModel() : d));
         }
         s.stack().execute(GEFtoEMFCommandWrapper.wrap(c));
@@ -156,18 +146,57 @@ final class EditOps {
     });
   }
 
-  static Object dropRoute(String di, String uid, String into, String elements, int x, int y) {
+  /**
+   * /drop in the Capella shape: {@code id} = model element(s) (comma-separated), {@code target} = view uid to drop
+   * into ("" or absent = the diagram background), {@code x, y} absolute. Returns a ToolResult (added/removed views).
+   */
+  static Object dropRoute(String di, String uid, String target, String elements, int x, int y) {
     ModelService.Session s = ModelService.session(di);
     Diagram d = ModelService.diagram(s, uid);
     List<EObject> es = new ArrayList<>();
     for (String id : elements.split(",")) {
       es.add(ModelService.find(s, id.trim()));
     }
-    List<Object> out = new ArrayList<>();
-    for (View v : drop(s, d, into, es, x, y)) {
-      out.add(Json.obj("uid", ModelService.id(v), "type", v.getType(), "element", ModelService.id(v.getElement())));
+    Map<String, View> before = DiagramOps.primaryViews(d);
+    int semBefore = DiagramOps.semanticCount(s);
+    long t = System.nanoTime();
+    drop(s, d, target == null || target.isEmpty() ? null : target, es, x, y);
+    List<Object> added = new ArrayList<>();
+    DiagramOps.primaryViews(d).forEach((k, v) -> {
+      if (!before.containsKey(k)) {
+        added.add(DiagramOps.describe(v));
+      }
+    });
+    List<String> addedUids = new ArrayList<>();
+    for (Object a : added) {
+      addedUids.add((String) ((Map<?, ?>) a).get("uid"));
     }
-    return out;
+    StackGroups.setInverse(() -> {
+      org.eclipse.gmf.runtime.common.core.command.CompositeCommand cc =
+          new org.eclipse.gmf.runtime.common.core.command.CompositeCommand("undo drop");
+      for (String u : addedUids) {
+        EObject v = d.eResource() == null ? null : d.eResource().getEObject(u);
+        if (v instanceof View) {
+          cc.add(new org.eclipse.gmf.runtime.diagram.core.commands.DeleteCommand(s.domain, (View) v));
+          // and the stereotype comment shapes attached to it (Papyrus' hidden helpers)
+          for (Object e : ((View) v).getSourceEdges()) {
+            View tv = ((org.eclipse.gmf.runtime.notation.Edge) e).getTarget();
+            if (tv != null && String.valueOf(tv.getType()).startsWith("StereotypeComment")) {
+              cc.add(new org.eclipse.gmf.runtime.diagram.core.commands.DeleteCommand(s.domain, tv));
+            }
+          }
+        }
+      }
+      return cc.isEmpty() ? null : org.eclipse.papyrus.infra.emf.gmf.command.GMFtoEMFCommandWrapper.wrap(cc);
+    });
+    if (!es.isEmpty()) {
+      ChangeFeed.annotateTarget(ModelService.id(es.get(0)));
+      ChangeFeed.annotate("summary", "Show " + es.size() + " element(s) on “" + d.getName() + "”");
+    }
+    return Json.obj("op", "drop", "commandLabel", "drop", "undoLabel", DiagramOps.undoLabel(s), "executed", true,
+        "noop", added.isEmpty(), "ms", (System.nanoTime() - t) / 1_000_000, "added", added, "removed", List.of(),
+        "semanticDelta", DiagramOps.semanticCount(s) - semBefore, "dirty", DiagramOps.dirty(s), "placed", true,
+        "interactions", Ui.drainEvents());
   }
 
   /** What the palette's connection tool does: create the relationship and its edge between two shapes. */
@@ -284,12 +313,14 @@ final class EditOps {
     } catch (ServiceException e) {
       PuppetApplication.log("registry started with errors (UI services in headless mode): " + e.getMessage());
     }
+    ModelService.registerNoEditor(reg);
     ModelService.Session s = new ModelService.Session(di, reg, ms, null);
     ModelService.sessions.put(di, s);
+    ChangeFeed.attach(s);
     s.stack().execute(new ArchitectureDescriptionUtils(ms).createNewModel(SYSML16_CONTEXT,
         new String[] { SYSML16_VIEWPOINT }));
     EObject root = ModelService.root(s);
-    ModelService.set(di, ModelService.id(root), "name", name);
+    ModelService.rename(s, root, name);
 
     Class vehicle = (Class) create(s, root, BLOCK, "Vehicle");
     Class engine = (Class) create(s, root, BLOCK, "Engine");
