@@ -254,7 +254,17 @@ final class TableOps {
       return Json.obj("executed", false);
     }
     domain.getCommandStack().execute(cmd);
+    // Bring the table in line now, inside this request: clearing a cell only deletes the trace, the cell itself goes
+    // with the next refresh. Done here, that change is part of this edit (and of what others are told); done by the
+    // next read, it would be a read's side effect, which the change feed does not publish.
+    domain.getCommandStack().execute(new RecordingCommand(domain, "puppet: refresh table") {
+      @Override
+      protected void doExecute() {
+        DialectManager.INSTANCE.refresh(t, new NullProgressMonitor());
+      }
+    });
     DiagramOps.changes++;
+    refreshedAt.put(t.getUid(), DiagramOps.changes);
     ChangeFeed.annotate("summary", (value == null || value.isEmpty() ? "Clear" : "Set “" + value + "” in") + " cell “"
         + line.getLabel() + "” × “" + col.getLabel() + "” of table “" + ModelService.descriptor(s, uid).getName() + "”"
         + (before != null && !before.isEmpty() && (value == null || value.isEmpty()) ? " (was “" + before + "”)" : ""));

@@ -15,13 +15,15 @@ type Props = {
   onSelect: (semanticId: string) => void
   /** an edit went through (or failed): status line; the table re-reads */
   onChanged: (msg: string) => void
+  /** the model elements the table shows (lines, columns, cell links): others' changes to them re-read it */
+  onLoaded?: (ids: Set<string>) => void
 }
 
 /**
  * A Sirius table: Capella's matrices (cross tables) and edition tables. Lines keep their tree, columns their headers;
  * a matrix cell toggles through Capella's own cell tools ("X" creates the trace, clearing removes it).
  */
-export function TableView({ uid, version, selectedId, editable, onSelect, onChanged }: Props) {
+export function TableView({ uid, version, selectedId, editable, onSelect, onChanged, onLoaded }: Props) {
   const [t, setT] = useState<TableData | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [closed, setClosed] = useState<Set<string>>(new Set())
@@ -127,11 +129,23 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
     let cancelled = false
     api
       .table(uid)
-      .then((r) => !cancelled && (setT(r), setErr(null)))
+      .then((r) => {
+        if (cancelled) return
+        setT(r)
+        setErr(null)
+        const ids = new Set<string>()
+        for (const c of r.columns) if (c.targetId) ids.add(c.targetId)
+        for (const l of r.lines) {
+          if (l.targetId) ids.add(l.targetId)
+          for (const c of l.cells) if (c?.targetId) ids.add(c.targetId)
+        }
+        onLoaded?.(ids)
+      })
       .catch((e) => !cancelled && setErr(String(e)))
     return () => {
       cancelled = true
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [uid, version])
 
   const rows = useMemo(() => {
@@ -167,7 +181,7 @@ export function TableView({ uid, version, selectedId, editable, onSelect, onChan
     const line = t.lines[lineIdx]
     const col = t.columns[colIdx]
     const cell = line.cells[colIdx]
-    if (!editable || !cell?.edit) return
+    if (!editable || !cell?.edit || busy) return // one edit at a time: a second click would be computed from the old state
     const on = !cell.label
     const key = `${line.uid}|${col.uid}`
     setBusy(key)

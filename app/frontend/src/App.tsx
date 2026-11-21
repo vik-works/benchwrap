@@ -542,6 +542,7 @@ export default function App() {
         ) : diagram && current && current.diagram === false ? (
           <TableView
             uid={diagram}
+            onLoaded={(ids) => (diagramIds.current = ids)}
             version={version}
             selectedId={selectedId}
             editable
