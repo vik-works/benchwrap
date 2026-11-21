@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Eye, GitCommitHorizontal, History as HistoryIcon, House, ListTree, LogIn, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
+import { Eye, GitCommitHorizontal, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
 import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ObjectProps, type TreeFilter } from './api'
 import { FilterMenu } from './FilterMenu'
 import { History } from './History'
@@ -19,10 +19,12 @@ import { TableView } from './TableView'
 import { Home, rememberRecent } from './Home'
 import { ModelTree, type Refresh, type Reveal } from './ModelTree'
 import { Properties } from './Properties'
-import { Splitter, useStoredWidth } from './Splitter'
+import { Splitter, useStoredFlag, useStoredWidth } from './Splitter'
 
 const LEFT_W = 340
 const RIGHT_W = 380
+/** a collapsed side panel: a rail with its name */
+const RAIL_W = 30
 
 export default function App() {
   const [status, setStatus] = useState<{ ok: boolean; puppet: string; aird?: string; error?: string } | null>(null)
@@ -86,6 +88,20 @@ export default function App() {
   )
   const [leftW, setLeftW] = useStoredWidth('puppet.leftWidth', LEFT_W)
   const [rightW, setRightW] = useStoredWidth('puppet.rightWidth', RIGHT_W)
+  // collapsible side panels (stored per browser); collapsed they keep their content mounted, just hidden
+  const [leftOpen, setLeftOpen] = useStoredFlag('puppet.leftOpen', true)
+  const [rightOpen, setRightOpen] = useStoredFlag('puppet.rightOpen', true)
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.closest('input, textarea, select, [contenteditable="true"]') || t.isContentEditable)) return
+      if (e.key === '[') setLeftOpen((v) => !v)
+      else if (e.key === ']') setRightOpen((v) => !v)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [setLeftOpen, setRightOpen])
 
   useEffect(() => {
     api.status().then(setStatus).catch((e) => setStatus({ ok: false, puppet: '?', error: String(e) }))
@@ -411,7 +427,7 @@ export default function App() {
   )
 
   return (
-    <div className="app" style={{ gridTemplateColumns: `${leftW}px 1fr ${rightW}px` }}>
+    <div className="app" style={{ gridTemplateColumns: `${leftOpen ? leftW : RAIL_W}px 1fr ${rightOpen ? rightW : RAIL_W}px` }}>
       <header>
         <div className="brand">
           Capella <span className="dim">puppet</span>
@@ -451,8 +467,14 @@ export default function App() {
         </div>
       </header>
 
-      <aside className="left">
-        <Splitter edge="right" width={leftW} min={200} max={700} initial={LEFT_W} onChange={setLeftW} />
+      <aside className={'left' + (leftOpen ? '' : ' collapsed')}>
+        {!leftOpen && (
+          <button className="rail" onClick={() => setLeftOpen(true)} title="Show the panel ([)">
+            <PanelLeftOpen size={15} />
+            <span>{tab === 'model' ? 'Model' : tab === 'diagrams' ? 'Diagrams' : 'History'}</span>
+          </button>
+        )}
+        {leftOpen && <Splitter edge="right" width={leftW} min={200} max={700} initial={LEFT_W} onChange={setLeftW} />}
         <div className="tabs">
           <button className={tab === 'model' ? 'on' : ''} onClick={() => setTab('model')}>
             <ListTree size={14} /> Model
@@ -465,6 +487,9 @@ export default function App() {
           </button>
           <span className="spacer" />
           {tab === 'model' && filterDefs.length > 0 && <FilterMenu filters={filterDefs} active={activeFilters} onChange={setFilters} />}
+          <button className="collapse" onClick={() => setLeftOpen(false)} title="Hide this panel ([)">
+            <PanelLeftClose size={15} />
+          </button>
         </div>
         {tab === 'model' && hiddenNotice && (
           <div className="notice">
@@ -599,9 +624,18 @@ export default function App() {
         </div>
       )}
 
-      <aside className="right">
-        <Splitter edge="left" width={rightW} min={260} max={1100} initial={RIGHT_W} onChange={setRightW} />
+      <aside className={'right' + (rightOpen ? '' : ' collapsed')}>
+        {!rightOpen && (
+          <button className="rail" onClick={() => setRightOpen(true)} title="Show the panel (])">
+            <PanelRightOpen size={15} />
+            <span>Properties</span>
+          </button>
+        )}
+        {rightOpen && <Splitter edge="left" width={rightW} min={260} max={1100} initial={RIGHT_W} onChange={setRightW} />}
         <div className="tabs">
+          <button className="collapse" onClick={() => setRightOpen(false)} title="Hide this panel (])">
+            <PanelRightClose size={15} />
+          </button>
           <button className="on"><SlidersHorizontal size={14} /> Properties</button>
         </div>
         <Properties

@@ -28,6 +28,32 @@ export function useStoredWidth(key: string, initial: number): [number, (w: numbe
   return [w, set]
 }
 
+/** An on/off setting that survives reloads (per browser), with a functional setter like useState's. */
+export function useStoredFlag(key: string, initial: boolean): [boolean, (v: boolean | ((cur: boolean) => boolean)) => void] {
+  const [v, setV] = useState(() => {
+    try {
+      const s = localStorage.getItem(key)
+      return s === null ? initial : s === '1'
+    } catch {
+      return initial
+    }
+  })
+  const set = useCallback(
+    (n: boolean | ((cur: boolean) => boolean)) =>
+      setV((cur) => {
+        const next = typeof n === 'function' ? n(cur) : n
+        try {
+          localStorage.setItem(key, next ? '1' : '0')
+        } catch {
+          /* ignore */
+        }
+        return next
+      }),
+    [key],
+  )
+  return [v, set]
+}
+
 type Props = {
   /** which side of its panel the handle sits on: the left panel's handle is on its right edge and vice versa */
   edge: 'left' | 'right'
