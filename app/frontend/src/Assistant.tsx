@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState } from 'react'
-import { Brain, Check, ChevronDown, ChevronRight, CircleAlert, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, CircleAlert, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
 import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified } from './api'
 
 type Props = {
@@ -48,56 +48,22 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
   const [entries, setEntries] = useState<Entry[]>([])
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
-  const [models, setModels] = useState<string[]>([])
-  const [model, setModel] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem('puppet.agentModel')
-    } catch {
-      return null
-    }
-  })
-  const [info, setInfo] = useState<string | null>(null)
-  const [thinking, setThinking] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem('puppet.agentThinking') === '1'
-    } catch {
-      return false
-    }
-  })
-  const toggleThinking = () =>
-    setThinking((t) => {
-      try {
-        localStorage.setItem('puppet.agentThinking', t ? '0' : '1')
-      } catch {
-        /* ignore */
-      }
-      return !t
-    })
+  /** what the deployment configured: model and thinking are the operator's choice (benchwrap.env), not the user's */
+  const [info, setInfo] = useState<{ model: string; thinking: boolean; baseUrl: string } | null>(null)
+  const [infoErr, setInfoErr] = useState<string | null>(null)
+  const thinking = !!info?.thinking
   const end = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     api
       .agentInfo()
-      .then((i) => {
-        setModels(i.models)
-        setInfo(i.baseUrl)
-        setModel((m) => (m && i.models.includes(m) ? m : i.default))
-      })
-      .catch((e) => setInfo(`unavailable: ${String(e).replace(/^Error: /, '')}`))
+      .then((i) => setInfo(i))
+      .catch((e) => setInfoErr(String(e).replace(/^Error: /, '')))
   }, [])
   useEffect(() => {
     // braces: newer browsers return a Promise from scrollIntoView, which React would take for a clean-up
     void end.current?.scrollIntoView({ block: 'end' })
   }, [entries])
-
-  const pickModel = (m: string) => {
-    setModel(m)
-    try {
-      localStorage.setItem('puppet.agentModel', m)
-    } catch {
-      /* ignore */
-    }
-  }
 
   const update = (i: number, patch: Partial<Extract<Entry, { kind: 'plan' }>>) =>
     setEntries((es) => es.map((e, j) => (j === i && e.kind === 'plan' ? { ...e, ...patch } : e)))
@@ -138,7 +104,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
     setEntries((es) => [...es, { kind: 'user', text: msg }])
     setBusy(true)
     try {
-      const res = await api.agentPlan({ message: msg, history: history(before), diagram, selection: selectedId, model, phase, thinking })
+      const res = await api.agentPlan({ message: msg, history: history(before), diagram, selection: selectedId, phase })
       setEntries((es) => [
         ...es,
         res.kind === 'plan'
@@ -191,7 +157,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
       onChanged(`assistant: applied ${applied.results.filter((r) => r.ok).length}/${e.res.plan.steps.length} steps`)
       const firstNew = applied.results.find((r) => r.ok && r.id)?.id
       if (firstNew) onSelect(firstNew)
-      const verified = await api.agentVerify({ request: e.request, steps: e.res.plan.steps, applied, model })
+      const verified = await api.agentVerify({ request: e.request, steps: e.res.plan.steps, applied })
       update(i, { verified, state: 'done' })
     } catch (err) {
       update(i, { state: 'done', verified: { checks: [], ok: false, verdict: String(err).replace(/^Error: /, '') } })
@@ -202,16 +168,9 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
     <div className="assistant">
       <div className="assistant-bar">
         <Sparkles size={13} />
-        <select value={model ?? ''} onChange={(e) => pickModel(e.target.value)} title={info ?? ''}>
-          {models.map((m) => (
-            <option key={m} value={m}>
-              {m}
-            </option>
-          ))}
-        </select>
-        <button className={'plain small think' + (thinking ? ' on' : '')} onClick={toggleThinking} title="Let the model reason before it answers: slower, better with larger models">
-          <Brain size={13} /> {thinking ? 'thinking' : 'no thinking'}
-        </button>
+        <span className="small" title={info ? `${info.baseUrl} · set by the deployment (benchwrap.env)` : infoErr ?? ''}>
+          {info ? `${info.model}${info.thinking ? ' · thinking' : ''}` : infoErr ? 'assistant unavailable' : '…'}
+        </span>
         <span className="spacer" />
         {entries.length > 0 && (
           <button className="plain small" onClick={() => setEntries([])} title="Start over">

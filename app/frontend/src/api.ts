@@ -360,19 +360,17 @@ export const api = {
   kinds: (id: string) => fetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
   home: () => fetch('/api/home').then(json<HomeData>),
   table: (uid: string) => fetch(`/api/table/${encodeURIComponent(uid)}`).then(json<TableData>),
-  agentInfo: () => fetch('/api/agent').then(json<{ baseUrl: string; default: string; models: string[]; thinking: boolean }>),
+  agentInfo: () => fetch('/api/agent').then(json<{ baseUrl: string; model: string; thinking: boolean; override: boolean; models?: string[] }>),
   agentPlan: (body: {
     message: string
     history: { role: string; content: string }[]
     diagram: string | null
     selection: string | null
-    model: string | null
     phase: 'understand' | 'plan'
-    thinking: boolean
   }) =>
     post<AgentPlanResult>('/api/agent/plan', body),
   agentApply: (steps: AgentStep[]) => post<AgentApplied>('/api/agent/apply', { steps }),
-  agentVerify: (body: { request: string; steps: AgentStep[]; applied: AgentApplied; model: string | null }) => post<AgentVerified>('/api/agent/verify', body),
+  agentVerify: (body: { request: string; steps: AgentStep[]; applied: AgentApplied }) => post<AgentVerified>('/api/agent/verify', body),
   menu: (t: MenuTarget) => {
     const q = new URLSearchParams({ where: t.where })
     if (t.target) q.set('target', t.target)

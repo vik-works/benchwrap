@@ -16,3 +16,4 @@ __pycache__/
 # third-party sample model (ships with Capella): not part of this work; scripts/fresh.sh expects a copy here
 models/
 dist/
+app/backend/benchwrap.env

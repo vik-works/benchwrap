@@ -34,6 +34,15 @@ MAX_TURNS = int(os.environ.get("AGENT_MAX_TURNS", "10"))
 TIMEOUT_S = float(os.environ.get("AGENT_TIMEOUT_S", "300"))
 THINKING = os.environ.get("AGENT_THINKING", "off") == "on"
 THINK_BUDGET = int(os.environ.get("AGENT_THINK_BUDGET", "2048"))
+# Which model runs (and whether it thinks) is the deployment's decision; a test deployment may let requests choose
+# (scripts/agent_eval.py compares models that way).
+ALLOW_OVERRIDE = os.environ.get("AGENT_ALLOW_OVERRIDE", "0") == "1"
+
+
+def _choose(model: str | None, thinking: bool | None) -> tuple[str, bool]:
+    if not ALLOW_OVERRIDE:
+        return MODEL, THINKING
+    return model or MODEL, THINKING if thinking is None else thinking
 
 # call(method, route, **params) -> json: the backend's puppet() (aird filled in); body via content=
 Puppet = Callable[..., Any]
@@ -134,13 +143,16 @@ def _llm(messages: list[dict], tools: list[dict] | None, model: str, thinking: b
 
 
 def models() -> dict:
-    headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
-    try:
-        r = httpx.get(f"{BASE_URL}/models", headers=headers, timeout=10)
-        ids = [m["id"] for m in r.json().get("data", [])]
-    except (httpx.HTTPError, ValueError, KeyError):
-        ids = []
-    return {"baseUrl": BASE_URL, "default": MODEL, "models": ids, "thinking": THINKING}
+    """What the deployment configured (and, where overrides are allowed, what the endpoint offers)."""
+    out: dict[str, Any] = {"baseUrl": BASE_URL, "model": MODEL, "thinking": THINKING, "override": ALLOW_OVERRIDE}
+    if ALLOW_OVERRIDE:
+        headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+        try:
+            r = httpx.get(f"{BASE_URL}/models", headers=headers, timeout=10)
+            out["models"] = [m["id"] for m in r.json().get("data", [])]
+        except (httpx.HTTPError, ValueError, KeyError):
+            out["models"] = []
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ read tools
@@ -295,8 +307,7 @@ def _label(puppet: Puppet, plan: dict) -> None:
 def plan(puppet: Puppet, request: str, history: list[dict], diagram: str | None, selection: str | None,
          model: str | None = None, phase: str = "understand", thinking: bool | None = None) -> dict:
     """One phase of the conversation. Returns {"kind": "confirm"|"plan"|"answer"|"error", ...}, trace and usage."""
-    model = model or MODEL
-    thinking = THINKING if thinking is None else thinking
+    model, thinking = _choose(model, thinking)
     tools = _tools(phase)
     context = []
     if diagram:
@@ -461,7 +472,7 @@ def verify(puppet: Puppet, request: str, steps: list[dict], applied: dict, model
                                           "with 'Yes' or 'No'."},
             {"role": "user", "content": f"Request: {request}\nSteps: {json.dumps(steps, ensure_ascii=False)}\n"
                                         f"Checks after applying: {json.dumps(checks, ensure_ascii=False)}\n"
-                                        "Does the model now do what was requested?"}], None, model or MODEL)
+                                        "Does the model now do what was requested?"}], None, _choose(model, None)[0])
         verdict = (msg.get("content") or "").strip()
     except httpx.HTTPError as e:
         verdict = f"(no verdict: {e})"
