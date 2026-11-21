@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, CircleAlert, Loader, Send, Sparkles, X } from 'lucide-react'
-import { api, type AgentApplied, type AgentPlanResult, type AgentStep, type AgentVerified } from './api'
+import { Brain, Check, ChevronDown, ChevronRight, CircleAlert, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
+import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified } from './api'
 
 type Props = {
   diagram: string | null
@@ -18,19 +18,30 @@ type Props = {
 type Entry =
   | { kind: 'user'; text: string }
   | { kind: 'answer'; text: string; res: AgentPlanResult }
+  | { kind: 'confirm'; res: Extract<AgentPlanResult, { kind: 'confirm' }>; state: 'open' | 'confirmed' | 'corrected' }
   | { kind: 'error'; text: string; res?: AgentPlanResult }
   | {
       kind: 'plan'
       request: string
       res: Extract<AgentPlanResult, { kind: 'plan' }>
       state: 'proposed' | 'applying' | 'verifying' | 'done' | 'rejected'
+      comment?: string
       applied?: AgentApplied
       verified?: AgentVerified
     }
 
+/** How a confirm step reads in the conversation history (scripts/agent_eval.py sends the same). */
+function understood(n: AgentNeeds): string {
+  const parts = [`Understood: ${n.understanding}`]
+  if (n.assumptions.length) parts.push('Assumptions: ' + n.assumptions.join('; '))
+  if (n.questions.length) parts.push('Questions: ' + n.questions.join('; '))
+  return parts.join('\n')
+}
+
 /**
- * The modelling assistant: you say what you want; it looks things up in the model (read-only), proposes a plan, and
- * nothing changes until you approve it. Approved steps run as ordinary, undoable operations in your name ("(assistant)"),
+ * The modelling assistant, in two phases. Understand: you say what you want, it looks things up (read-only) and says
+ * what it understood, with its assumptions and questions; you confirm or correct. Plan: it proposes the changes, and
+ * nothing changes until you approve; reject with a comment and it revises. Approved steps run as ordinary, undoable operations in your name ("(assistant)"),
  * then each is checked against the model and the language model says whether the request is met.
  */
 export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
@@ -46,6 +57,22 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
     }
   })
   const [info, setInfo] = useState<string | null>(null)
+  const [thinking, setThinking] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('puppet.agentThinking') === '1'
+    } catch {
+      return false
+    }
+  })
+  const toggleThinking = () =>
+    setThinking((t) => {
+      try {
+        localStorage.setItem('puppet.agentThinking', t ? '0' : '1')
+      } catch {
+        /* ignore */
+      }
+      return !t
+    })
   const end = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -74,27 +101,84 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
 
   const update = (i: number, patch: Partial<Extract<Entry, { kind: 'plan' }>>) =>
     setEntries((es) => es.map((e, j) => (j === i && e.kind === 'plan' ? { ...e, ...patch } : e)))
+  const settle = (i: number, state: 'confirmed' | 'corrected') =>
+    setEntries((es) => es.map((e, j) => (j === i && e.kind === 'confirm' ? { ...e, state } : e)))
 
-  const send = async () => {
-    const msg = text.trim()
-    if (!msg || busy) return
-    setText('')
-    const history = entries.flatMap((e) =>
-      e.kind === 'user' ? [{ role: 'user', content: e.text }] : e.kind === 'answer' ? [{ role: 'assistant', content: e.text }] : e.kind === 'plan' ? [{ role: 'assistant', content: `Proposed: ${e.res.plan.summary} (${e.state})` }] : [],
+  /** the conversation so far, as the model sees it */
+  const history = (es: Entry[]) =>
+    es.flatMap((e) =>
+      e.kind === 'user'
+        ? [{ role: 'user', content: e.text }]
+        : e.kind === 'answer'
+          ? [{ role: 'assistant', content: e.text }]
+          : e.kind === 'confirm'
+            ? [{ role: 'assistant', content: understood(e.res.needs) }]
+            : e.kind === 'plan'
+              ? [{ role: 'assistant', content: `(I proposed a plan with propose_plan: ${e.res.plan.summary} It had these steps: ${JSON.stringify(e.res.plan.steps.map(({ label: _l, ...s }) => s))})` }]
+              : [],
     )
+  /** what a plan answers: the last new request, with the user's answers and corrections since (the verifier judges
+   * the result against all of it, not just the first wording) */
+  const lastRequest = (es: Entry[]) => {
+    const said: string[] = []
+    for (let k = es.length - 1; k >= 0; k--) {
+      const e = es[k]
+      if (e.kind !== 'user' || e.text === 'Confirmed.') continue
+      said.unshift(e.text)
+      const prev = es[k - 1]
+      // a new request, not an answer to an open confirmation or a comment on a plan
+      if (!e.text.startsWith('Rejected:') && !(prev && (prev.kind === 'confirm' || prev.kind === 'plan'))) break
+    }
+    return said.join('\nThen: ')
+  }
+
+  const say = async (msg: string, phase: 'understand' | 'plan') => {
+    if (!msg || busy) return
+    const before = entries
     setEntries((es) => [...es, { kind: 'user', text: msg }])
     setBusy(true)
     try {
-      const res = await api.agentPlan({ message: msg, history, diagram, selection: selectedId, model })
+      const res = await api.agentPlan({ message: msg, history: history(before), diagram, selection: selectedId, model, phase, thinking })
       setEntries((es) => [
         ...es,
-        res.kind === 'plan' ? { kind: 'plan', request: msg, res, state: 'proposed' } : res.kind === 'answer' ? { kind: 'answer', text: res.text, res } : { kind: 'error', text: res.error, res },
+        res.kind === 'plan'
+          ? { kind: 'plan', request: lastRequest([...before, { kind: 'user', text: msg }]), res, state: 'proposed' }
+          : res.kind === 'confirm'
+            ? { kind: 'confirm', res, state: 'open' }
+            : res.kind === 'answer'
+              ? { kind: 'answer', text: res.text, res }
+              : { kind: 'error', text: res.error, res },
       ])
     } catch (e) {
       setEntries((es) => [...es, { kind: 'error', text: String(e).replace(/^Error: /, '') }])
     } finally {
       setBusy(false)
     }
+  }
+
+  /** the input box answers whatever is open: corrects an understanding, comments a plan, or starts a new request */
+  const send = () => {
+    const msg = text.trim()
+    if (!msg || busy) return
+    setText('')
+    const last = entries.length ? entries[entries.length - 1] : null
+    if (last?.kind === 'confirm' && last.state === 'open') {
+      settle(entries.length - 1, 'corrected')
+      void say(msg, 'understand')
+    } else if (last?.kind === 'plan' && last.state === 'proposed') {
+      update(entries.length - 1, { state: 'rejected', comment: msg })
+      void say(`Rejected: ${msg}`, 'plan')
+    } else {
+      void say(msg, 'understand')
+    }
+  }
+  const confirm = (i: number) => {
+    settle(i, 'confirmed')
+    void say('Confirmed.', 'plan')
+  }
+  const reject = (i: number, comment: string) => {
+    update(i, { state: 'rejected', comment })
+    void say(`Rejected: ${comment || 'not like this'}`, 'plan')
   }
 
   const approve = async (i: number) => {
@@ -125,6 +209,9 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
             </option>
           ))}
         </select>
+        <button className={'plain small think' + (thinking ? ' on' : '')} onClick={toggleThinking} title="Let the model reason before it answers: slower, better with larger models">
+          <Brain size={13} /> {thinking ? 'thinking' : 'no thinking'}
+        </button>
         <span className="spacer" />
         {entries.length > 0 && (
           <button className="plain small" onClick={() => setEntries([])} title="Start over">
@@ -152,13 +239,15 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
               <CircleAlert size={13} /> {e.text}
               {e.res && <Trace res={e.res} />}
             </div>
+          ) : e.kind === 'confirm' ? (
+            <ConfirmCard key={i} e={e} onConfirm={() => confirm(i)} />
           ) : (
-            <PlanCard key={i} e={e} onApprove={() => approve(i)} onReject={() => update(i, { state: 'rejected' })} onSelect={onSelect} />
+            <PlanCard key={i} e={e} onApprove={() => approve(i)} onReject={(c) => reject(i, c)} onSelect={onSelect} />
           ),
         )}
         {busy && (
           <div className="msg bot muted">
-            <Loader size={13} className="spin" /> looking things up…
+            <Loader size={13} className="spin" /> {thinking ? 'thinking…' : 'looking things up…'}
           </div>
         )}
         <div ref={end} />
@@ -166,7 +255,13 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
       <div className="assistant-input">
         <textarea
           value={text}
-          placeholder="What should change?"
+          placeholder={
+            entries.length && entries[entries.length - 1].kind === 'confirm' && (entries[entries.length - 1] as { state: string }).state === 'open'
+              ? 'Answer or correct…'
+              : entries.length && entries[entries.length - 1].kind === 'plan' && (entries[entries.length - 1] as { state: string }).state === 'proposed'
+                ? 'What should the plan do differently?'
+                : 'What should change?'
+          }
           rows={2}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -184,8 +279,46 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
   )
 }
 
-function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { kind: 'plan' }>; onApprove: () => void; onReject: () => void; onSelect: (id: string) => void }) {
+function ConfirmCard({ e, onConfirm }: { e: Extract<Entry, { kind: 'confirm' }>; onConfirm: () => void }) {
+  const n = e.res.needs
+  return (
+    <div className={'plan-card confirm ' + e.state}>
+      <div className="plan-head">
+        <b>Understood</b>
+      </div>
+      <div>{n.understanding}</div>
+      {n.assumptions.length > 0 && (
+        <div className="needs">
+          <span className="muted small">Assumptions</span>
+          <ul>{n.assumptions.map((a, k) => <li key={k}>{a}</li>)}</ul>
+        </div>
+      )}
+      {n.questions.length > 0 && (
+        <div className="needs questions">
+          <span className="small">Questions</span>
+          <ul>{n.questions.map((q, k) => <li key={k}>{q}</li>)}</ul>
+        </div>
+      )}
+      {e.state === 'open' && (
+        <div className="plan-actions">
+          {n.questions.length === 0 && (
+            <button className="primary" onClick={onConfirm}>
+              <Check size={14} /> Confirm
+            </button>
+          )}
+          <span className="muted small">{n.questions.length ? 'answer below' : 'or correct it below'}</span>
+        </div>
+      )}
+      {e.state !== 'open' && <div className="muted small">{e.state === 'confirmed' ? 'confirmed' : 'corrected'}</div>}
+      <Trace res={e.res} />
+    </div>
+  )
+}
+
+function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { kind: 'plan' }>; onApprove: () => void; onReject: (comment: string) => void; onSelect: (id: string) => void }) {
   const steps: AgentStep[] = e.res.plan.steps
+  const [rejecting, setRejecting] = useState(false)
+  const [comment, setComment] = useState('')
   return (
     <div className={'plan-card ' + e.state}>
       <div className="plan-head">
@@ -211,14 +344,33 @@ function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { ki
           )
         })}
       </ol>
-      {e.state === 'proposed' && (
+      {e.state === 'proposed' && !rejecting && (
         <div className="plan-actions">
           <button className="primary" onClick={onApprove}>
             <Check size={14} /> Approve and apply
           </button>
-          <button className="plain" onClick={onReject}>
-            <X size={14} /> Reject
+          <button className="plain" onClick={() => setRejecting(true)}>
+            <Pencil size={14} /> Reject…
           </button>
+        </div>
+      )}
+      {e.state === 'proposed' && rejecting && (
+        <div className="reject-box">
+          <textarea autoFocus rows={2} value={comment} placeholder="What should be different?" onChange={(ev) => setComment(ev.target.value)}
+            onKeyDown={(ev) => {
+              if (ev.key === 'Enter' && !ev.shiftKey) {
+                ev.preventDefault()
+                onReject(comment.trim())
+              }
+            }} />
+          <div className="plan-actions">
+            <button className="primary" onClick={() => onReject(comment.trim())}>
+              <X size={14} /> Reject and revise
+            </button>
+            <button className="plain" onClick={() => setRejecting(false)}>
+              cancel
+            </button>
+          </div>
         </div>
       )}
       {(e.state === 'applying' || e.state === 'verifying') && (
@@ -226,7 +378,7 @@ function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { ki
           <Loader size={12} className="spin" /> {e.state === 'applying' ? 'applying…' : 'checking the result…'}
         </div>
       )}
-      {e.state === 'rejected' && <div className="muted small">rejected: nothing changed</div>}
+      {e.state === 'rejected' && <div className="muted small">rejected{e.comment ? `: “${e.comment}”` : ''}; nothing changed</div>}
       {e.state === 'done' && e.verified && (
         <div className={'plan-verdict ' + (e.verified.ok ? 'ok' : 'bad')}>
           {e.verified.ok ? <Check size={13} /> : <CircleAlert size={13} />} {e.verified.ok ? 'Verified' : 'Not verified'}

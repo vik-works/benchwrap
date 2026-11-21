@@ -2,7 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""The modelling assistant: understand the intent, discover, plan, get approval, apply, verify.
+"""The modelling assistant: understand and confirm the need, plan, get the plan approved (or corrected), apply, verify.
+
+Two phases, each with its own tools, so a model cannot skip one. "understand": look things up, then confirm_needs
+(what was understood, the assumptions, open questions); the user confirms or corrects. "plan": propose_plan; the user
+approves, or rejects with a comment and the model revises. Thinking (reasoning before answering) is a per-request
+switch with a token budget: the larger models are much better with it on.
 
 Any OpenAI-compatible chat endpoint with tool calls will do (AGENT_BASE_URL, AGENT_MODEL, AGENT_API_KEY); the default
 is a local giq server. The language model only ever *reads* the model (search, inspect, what Capella offers to create
@@ -26,24 +31,34 @@ BASE_URL = os.environ.get("AGENT_BASE_URL", "http://localhost:8084/v1").rstrip("
 MODEL = os.environ.get("AGENT_MODEL", "gemma-4-12b")
 API_KEY = os.environ.get("AGENT_API_KEY", "")
 MAX_TURNS = int(os.environ.get("AGENT_MAX_TURNS", "10"))
-TIMEOUT_S = float(os.environ.get("AGENT_TIMEOUT_S", "180"))
+TIMEOUT_S = float(os.environ.get("AGENT_TIMEOUT_S", "300"))
+THINKING = os.environ.get("AGENT_THINKING", "off") == "on"
+THINK_BUDGET = int(os.environ.get("AGENT_THINK_BUDGET", "2048"))
 
 # call(method, route, **params) -> json: the backend's puppet() (aird filled in); body via content=
 Puppet = Callable[..., Any]
 
-SYSTEM = """You change a Capella (MBSE, Arcadia method) model for the user, through tools.
+SYSTEM = """You are a modelling assistant for a Capella model (Arcadia method, MBSE). You change it for the user through
+tools, in two phases. Never invent ids: use ids from tool results, or "$<ref>" for an element an earlier step creates.
 
-How to work:
-1. Understand what the user wants. If it is ambiguous, ask one short question instead of guessing.
-2. Discover: find every element you refer to with find_elements (never invent ids); before creating anything under a
-   parent, call what_can_i_create(parent_id) and use one of the types it returns, spelled exactly.
-3. Plan: call propose_plan once, with all steps. Nothing changes until the user approves it.
+Phase "understand" (the user made a new request, or corrected your understanding):
+- Look up everything the request refers to: find_elements, list_children, get_element, current_diagram.
+- Then call confirm_needs and stop. Say what you understood in model terms (which elements, where), the assumptions
+  you made, and questions you cannot decide yourself.
+- A name found in several places or layers when the request does not say which one: that is a question.
+- Something the request refers to does not exist: say so as a question. A request missing what you need (where to
+  put a new element, which layer, which name) is a question too. Do not fill gaps with guesses.
+
+Phase "plan" (the user confirmed, or rejected a plan with a comment):
+- For every parent you create under, call what_can_i_create(parent_id) and use one of its types, spelled exactly.
+- Call propose_plan with all steps. Nothing changes until the user approves.
+- A rejected plan comes with the user's comment: revise the plan accordingly.
 
 Steps: {"op":"create","ref":"f1","parent":"<id or $ref>","type":"<from what_can_i_create>","name":"..."},
 {"op":"rename","id":"<id or $ref>","name":"..."}, {"op":"set","id":"...","feature":"<attribute name>","value":"..."},
-{"op":"delete","id":"..."}. A later step may use "$f1" for the element an earlier create step makes.
+{"op":"delete","id":"..."}. A later step may use "$f1" for the element step "f1" creates.
 Arcadia layers: Operational Analysis (OA), System Analysis (SA), Logical Architecture (LA), Physical Architecture (PA).
-Keep answers short."""
+Keep your text short."""
 
 TOOLS = [
     {"type": "function", "function": {
@@ -59,6 +74,10 @@ TOOLS = [
         "description": "An element's attributes, path, and what it references (names and ids).",
         "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}},
     {"type": "function", "function": {
+        "name": "list_children",
+        "description": "The elements directly contained in an element (id, name, type, how many children each has).",
+        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}},
+    {"type": "function", "function": {
         "name": "what_can_i_create",
         "description": "The element types Capella allows to create directly under this parent.",
         "parameters": {"type": "object", "properties": {"parent_id": {"type": "string"}}, "required": ["parent_id"]}}},
@@ -66,6 +85,15 @@ TOOLS = [
         "name": "current_diagram",
         "description": "What is shown on the diagram the user has open: elements with name, type, id.",
         "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {
+        "name": "confirm_needs",
+        "description": "Phase 'understand': tell the user what you understood, then stop and wait for confirmation.",
+        "parameters": {"type": "object", "properties": {
+            "understanding": {"type": "string", "description": "what will change, in model terms (elements, where)"},
+            "assumptions": {"type": "array", "items": {"type": "string"}},
+            "questions": {"type": "array", "items": {"type": "string"},
+                          "description": "what the user has to decide; empty if nothing"}},
+            "required": ["understanding"]}}},
     {"type": "function", "function": {
         "name": "propose_plan",
         "description": "Propose the changes. The user approves them before anything happens.",
@@ -81,9 +109,20 @@ TOOLS = [
 ]
 
 
-def _llm(messages: list[dict], tools: list[dict] | None, model: str) -> tuple[dict, dict, float]:
-    body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 1500, "temperature": 0.2,
-                            "chat_template_kwargs": {"enable_thinking": False}}
+READ_TOOLS = ("find_elements", "get_element", "list_children", "what_can_i_create", "current_diagram")
+
+
+def _tools(phase: str) -> list[dict]:
+    final = "confirm_needs" if phase == "understand" else "propose_plan"
+    return [t for t in TOOLS if t["function"]["name"] in READ_TOOLS or t["function"]["name"] == final]
+
+
+def _llm(messages: list[dict], tools: list[dict] | None, model: str, thinking: bool = False) -> tuple[dict, dict, float]:
+    body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": 6000 if thinking else 1500,
+                            "temperature": 0.6 if thinking else 0.2,
+                            "chat_template_kwargs": {"enable_thinking": thinking}}
+    if thinking:
+        body["reasoning_budget_tokens"] = THINK_BUDGET
     if tools:
         body["tools"] = tools
     headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
@@ -101,7 +140,7 @@ def models() -> dict:
         ids = [m["id"] for m in r.json().get("data", [])]
     except (httpx.HTTPError, ValueError, KeyError):
         ids = []
-    return {"baseUrl": BASE_URL, "default": MODEL, "models": ids}
+    return {"baseUrl": BASE_URL, "default": MODEL, "models": ids, "thinking": THINKING}
 
 
 # ------------------------------------------------------------------------------------------------ read tools
@@ -162,6 +201,11 @@ def _run_tool(puppet: Puppet, name: str, args: dict, diagram: str | None) -> Any
         return _find(puppet, args.get("query", ""), args.get("type"))
     if name == "get_element":
         return _get(puppet, args["id"])
+    if name == "list_children":
+        r = puppet("GET", "/tree", id=args["id"], limit=100)
+        return {"id": args["id"], "total": r.get("total"),
+                "children": [{"id": c["id"], "name": c.get("name"), "type": c.get("type"), "children": c.get("childCount")}
+                             for c in r.get("items", []) if c.get("kind") == "object"]}
     if name == "what_can_i_create":
         return {"parent_id": args["parent_id"], "types": _creatable(puppet, args["parent_id"])}
     if name == "current_diagram":
@@ -249,23 +293,27 @@ def _label(puppet: Puppet, plan: dict) -> None:
 
 
 def plan(puppet: Puppet, request: str, history: list[dict], diagram: str | None, selection: str | None,
-         model: str | None = None) -> dict:
-    """Run the discover/plan loop. Returns {"kind": "plan"|"answer"|"error", ...} plus the trace and usage."""
+         model: str | None = None, phase: str = "understand", thinking: bool | None = None) -> dict:
+    """One phase of the conversation. Returns {"kind": "confirm"|"plan"|"answer"|"error", ...}, trace and usage."""
     model = model or MODEL
+    thinking = THINKING if thinking is None else thinking
+    tools = _tools(phase)
     context = []
     if diagram:
         context.append(f"Open diagram: {diagram} (current_diagram lists its elements).")
     if selection:
         context.append(f"Selected element id: {selection}.")
-    messages = [{"role": "system", "content": SYSTEM + ("\n" + " ".join(context) if context else "")}]
+    context.append(f"Current phase: {phase}.")
+    messages = [{"role": "system", "content": SYSTEM + "\n" + " ".join(context)}]
     messages += [m for m in history if m.get("role") in ("user", "assistant") and m.get("content")]
     messages.append({"role": "user", "content": request})
     trace: list[dict] = []
     usage = {"prompt_tokens": 0, "completion_tokens": 0}
     t_start = time.time()
+    nudged = False
     for turn in range(MAX_TURNS):
         try:
-            msg, u, dt = _llm(messages, TOOLS, model)
+            msg, u, dt = _llm(messages, tools, model, thinking)
         except httpx.HTTPError as e:
             return {"kind": "error", "error": f"language model: {e}", "trace": trace, "usage": usage}
         for k in usage:
@@ -273,9 +321,17 @@ def plan(puppet: Puppet, request: str, history: list[dict], diagram: str | None,
         calls = msg.get("tool_calls") or []
         trace.append({"turn": turn + 1, "llm_s": round(dt, 2), "text": msg.get("content"),
                       "calls": [{"name": c["function"]["name"], "args": c["function"]["arguments"]} for c in calls]})
+        if not calls and phase == "plan" and not nudged:
+            # models that see earlier plans in the history like to write the revised plan as text: ask for the tool
+            nudged = True
+            trace[-1]["nudged"] = True
+            messages.append({"role": "assistant", "content": msg.get("content") or ""})
+            messages.append({"role": "user", "content": "Call propose_plan with the steps (do not write the plan as "
+                                                        "text). If you need something from me first, ask it briefly."})
+            continue
         if not calls:
             return {"kind": "answer", "text": msg.get("content") or "", "trace": trace, "usage": usage,
-                    "seconds": round(time.time() - t_start, 1), "model": model}
+                    "seconds": round(time.time() - t_start, 1), "model": model, "thinking": thinking}
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         for c in calls:
             name = c["function"]["name"]
@@ -285,13 +341,21 @@ def plan(puppet: Puppet, request: str, history: list[dict], diagram: str | None,
                 result: Any = {"error": f"arguments are not valid JSON: {e}"}
                 args = {}
             else:
-                if name == "propose_plan":
+                if name == "confirm_needs":
+                    return {"kind": "confirm", "needs": {"understanding": args.get("understanding", ""),
+                                                         "assumptions": args.get("assumptions") or [],
+                                                         "questions": args.get("questions") or []},
+                            "trace": trace, "usage": usage, "seconds": round(time.time() - t_start, 1),
+                            "model": model, "thinking": thinking}
+                if name not in [t["function"]["name"] for t in tools]:
+                    result = {"error": f"{name} is not available in phase '{phase}'"}
+                elif name == "propose_plan":
                     problems = _check_plan(puppet, args)
                     if not problems:
                         trace[-1]["plan_ok"] = True
                         _label(puppet, args)
                         return {"kind": "plan", "plan": args, "trace": trace, "usage": usage,
-                                "seconds": round(time.time() - t_start, 1), "model": model}
+                                "seconds": round(time.time() - t_start, 1), "model": model, "thinking": thinking}
                     result = {"rejected": problems, "hint": "fix these and call propose_plan again"}
                     trace[-1].setdefault("plan_problems", []).extend(problems)
                 else:

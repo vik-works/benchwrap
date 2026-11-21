@@ -243,7 +243,9 @@ export type MenuRunResult = { changed: boolean; created?: string[]; selection: s
 /** The modelling assistant (backend agent.py): plan -> approve -> apply -> verify. */
 export type AgentStep = { op: 'create' | 'rename' | 'set' | 'delete'; ref?: string; parent?: string; type?: string; name?: string; id?: string; feature?: string; value?: string; why?: string; label?: string }
 export type AgentTraceTurn = { turn: number; llm_s: number; text: string | null; calls: { name: string; args: string }[]; plan_ok?: boolean; plan_problems?: string[] }
+export type AgentNeeds = { understanding: string; assumptions: string[]; questions: string[] }
 export type AgentPlanResult =
+  | { kind: 'confirm'; needs: AgentNeeds; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'plan'; plan: { summary: string; steps: AgentStep[] }; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'answer'; text: string; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'error'; error: string; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
@@ -358,8 +360,16 @@ export const api = {
   kinds: (id: string) => fetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
   home: () => fetch('/api/home').then(json<HomeData>),
   table: (uid: string) => fetch(`/api/table/${encodeURIComponent(uid)}`).then(json<TableData>),
-  agentInfo: () => fetch('/api/agent').then(json<{ baseUrl: string; default: string; models: string[] }>),
-  agentPlan: (body: { message: string; history: { role: string; content: string }[]; diagram: string | null; selection: string | null; model: string | null }) =>
+  agentInfo: () => fetch('/api/agent').then(json<{ baseUrl: string; default: string; models: string[]; thinking: boolean }>),
+  agentPlan: (body: {
+    message: string
+    history: { role: string; content: string }[]
+    diagram: string | null
+    selection: string | null
+    model: string | null
+    phase: 'understand' | 'plan'
+    thinking: boolean
+  }) =>
     post<AgentPlanResult>('/api/agent/plan', body),
   agentApply: (steps: AgentStep[]) => post<AgentApplied>('/api/agent/apply', { steps }),
   agentVerify: (body: { request: string; steps: AgentStep[]; applied: AgentApplied; model: string | null }) => post<AgentVerified>('/api/agent/verify', body),

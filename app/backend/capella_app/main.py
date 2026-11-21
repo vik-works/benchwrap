@@ -501,7 +501,7 @@ def agent_info():
 def agent_plan(body: dict):
     """Understand, discover (read-only tools), propose a checked plan; or answer / ask back in text."""
     return agent.plan(puppet, body["message"], body.get("history") or [], body.get("diagram"), body.get("selection"),
-                      body.get("model"))
+                      body.get("model"), body.get("phase") or "understand", body.get("thinking"))
 
 
 @app.post("/api/agent/apply")
