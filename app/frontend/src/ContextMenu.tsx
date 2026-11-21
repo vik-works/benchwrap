@@ -95,7 +95,7 @@ function Item({ it, path, open, setOpen, onPick }: { it: CapellaMenuItem; path: 
         else if (usable) onPick(path, it)
       }}
     >
-      <span className="cmenu-check">{it.checked ? <Check size={12} /> : null}</span>
+      <span className="cmenu-check">{it.checked ? <Check size={12} /> : it.icon ? <img src={`/api/icon/${it.icon}`} alt="" width={16} height={16} /> : null}</span>
       <span className="cmenu-label">{it.label}</span>
       {desktop && <Lock size={11} className="cmenu-lock" />}
       {sub && <ChevronRight size={13} className="cmenu-more" />}

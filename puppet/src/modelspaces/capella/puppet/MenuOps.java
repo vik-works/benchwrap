@@ -104,14 +104,15 @@ final class MenuOps {
           Object mode = ((Map<?, ?>) k).get("mode");
           return mode != null && !"desktop".equals(mode);
         });
-        out.add(Json.obj("label", label, "enabled", it.isEnabled(), "mode", any ? "sub" : "desktop", "children", kids));
+        out.add(Json.obj("label", label, "enabled", it.isEnabled(), "mode", any ? "sub" : "desktop", "icon", icon(it),
+            "children", kids));
       } else {
         String mode = mode(p, where);
         if ("hidden".equals(mode)) {
           continue;
         }
         Object data = it.getData();
-        out.add(Json.obj("label", label, "enabled", it.isEnabled(), "mode", mode, "checked",
+        out.add(Json.obj("label", label, "enabled", it.isEnabled(), "mode", mode, "icon", icon(it), "checked",
             (it.getStyle() & (SWT.CHECK | SWT.RADIO)) != 0 && it.getSelection() ? true : null, "id",
             data instanceof IContributionItem ? ((IContributionItem) data).getId() : null));
       }
@@ -122,6 +123,15 @@ final class MenuOps {
     }
     m.notifyListeners(SWT.Hide, new Event());
     return out;
+  }
+
+  /** the item's image, served like the tree's icons (/icon/<key>) */
+  private static String icon(MenuItem it) {
+    try {
+      return Icons.keyTransient(it.getImage());
+    } catch (RuntimeException e) {
+      return null;
+    }
   }
 
   private static String label(MenuItem it) {

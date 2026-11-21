@@ -74,6 +74,24 @@ final class Icons {
     }
   }
 
+  /**
+   * For short-lived images (menu items: contributions may create a new Image each time a menu shows): keyed by content
+   * only, the Image itself is not remembered.
+   */
+  static String keyTransient(Image img) {
+    if (img == null || img.isDisposed()) {
+      return null;
+    }
+    try {
+      byte[] png = png(img.getImageData());
+      String k = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(png), 0, 6);
+      pngByKey.putIfAbsent(k, png);
+      return k;
+    } catch (RuntimeException | NoSuchAlgorithmException e) {
+      return null;
+    }
+  }
+
   static byte[] png(String key) {
     byte[] b = pngByKey.get(key);
     if (b == null) {

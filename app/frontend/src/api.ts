@@ -228,6 +228,8 @@ export type CapellaMenuItem = {
   enabled: boolean
   mode: 'run' | 'copy' | 'delete' | 'deleteFromDiagram' | 'select' | 'newDiagram' | 'sub' | 'desktop'
   checked?: boolean
+  /** Capella's image for the item, served at /api/icon/<key> */
+  icon?: string | null
   id?: string | null
   children?: CapellaMenuItem[]
 }
