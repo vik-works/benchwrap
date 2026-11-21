@@ -275,7 +275,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 }
 
 export const api = {
-  status: () => fetch('/api/status').then(json<{ ok: boolean; puppet: string; aird?: string; error?: string }>),
+  status: () => fetch('/api/status').then(json<{ ok: boolean; puppet: string; tool?: string; aird?: string; error?: string }>),
   tree: (id: string | null, offset = 0, limit = 200, filters?: string) =>
     fetch(
       `/api/tree?${new URLSearchParams({ ...(id ? { id } : {}), offset: String(offset), limit: String(limit), ...(filters !== undefined ? { filters } : {}) })}`,

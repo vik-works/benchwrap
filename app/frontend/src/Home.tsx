@@ -105,7 +105,7 @@ export function Home({ diagrams, peers, onOpen, onCreated, onMessage, version }:
     return (
       <div className="home">
         <div className="home-page fallback">
-          <p className="muted small">{/404/.test(err) ? 'Home needs the updated puppet and backend; here is the plain diagram list meanwhile.' : err}</p>
+          <p className="muted small">{/404/.test(err) ? 'Home needs an updated BenchWrap backend; here is the plain diagram list meanwhile.' : err}</p>
           <DiagramList diagrams={diagrams} openUid={null} onOpen={onOpen} marks={new Map()} />
         </div>
       </div>

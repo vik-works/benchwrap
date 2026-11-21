@@ -40,8 +40,10 @@ AIRD = os.environ.get("PUPPET_AIRD", "/In-Flight Entertainment System/In-Flight 
 PROJECT = os.environ.get("PUPPET_PROJECT", "/models/IFE")
 # host path of the model's git working tree (the directory mounted into the puppet container); M4 history lives there
 MODEL_DIR = os.environ.get("PUPPET_MODEL_DIR", "/tmp/claude-1000/pm-app/IFE")
+# display name of the modelling tool BenchWrap wraps (shown in the UI next to the product name)
+TOOL_NAME = os.environ.get("BENCHWRAP_TOOL", "Capella")
 
-app = FastAPI(title="Capella puppet UI backend")
+app = FastAPI(title="BenchWrap backend")
 client = httpx.Client(base_url=PUPPET, timeout=120)
 elk_lock = threading.Lock()  # one elkjs subprocess, line protocol: serialize
 
@@ -79,8 +81,8 @@ def status():
         health = client.get("/health").json()
         models = client.get("/models").json()
     except httpx.HTTPError as e:
-        return {"puppet": PUPPET, "ok": False, "error": str(e)}
-    return {"puppet": PUPPET, "ok": True, "mode": health.get("mode"), "aird": AIRD, "models": models}
+        return {"puppet": PUPPET, "tool": TOOL_NAME, "ok": False, "error": str(e)}
+    return {"puppet": PUPPET, "tool": TOOL_NAME, "ok": True, "mode": health.get("mode"), "aird": AIRD, "models": models}
 
 
 @app.get("/api/treeFilters")
@@ -834,8 +836,8 @@ async def import_merge(body: dict, x_client_id: str | None = Header(None), x_use
     msg = f"Record import of {branch}\n\nThe changes came in through the live session (see the previous commit)."
     # plumbing, not `git merge -s ours`: never touch the working tree the puppet saves into
     def record() -> None:
-        env = {**os.environ, "GIT_AUTHOR_NAME": "Capella Puppet", "GIT_AUTHOR_EMAIL": "puppet@puppet.local",
-               "GIT_COMMITTER_NAME": "Capella Puppet", "GIT_COMMITTER_EMAIL": "puppet@puppet.local"}
+        env = {**os.environ, "GIT_AUTHOR_NAME": "BenchWrap", "GIT_AUTHOR_EMAIL": "benchwrap@benchwrap.local",
+               "GIT_COMMITTER_NAME": "BenchWrap", "GIT_COMMITTER_EMAIL": "benchwrap@benchwrap.local"}
         import subprocess
 
         new = subprocess.run(["git", "-C", MODEL_DIR, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p",

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Callable
 
 QUIET_S = float(os.environ.get("HISTORY_QUIET_S", "1.5"))
-COMMITTER = {"GIT_COMMITTER_NAME": "Capella Puppet", "GIT_COMMITTER_EMAIL": "puppet@puppet.local"}
+COMMITTER = {"GIT_COMMITTER_NAME": "BenchWrap", "GIT_COMMITTER_EMAIL": "benchwrap@benchwrap.local"}
 
 
 def slug(name: str) -> str:

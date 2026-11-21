@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# agentic-capella: Capella as a headless RPC puppet
+# BenchWrap: Capella as a headless RPC puppet
 
 Spike: run Capella with no human screen (Xvfb only, no xpra/desktop), drive it over HTTP, get diagrams back as SVG.
 Later, apply ELK layouts (from capellambse-context-diagrams) back into the Sirius/GMF notation and iterate.
@@ -431,7 +431,7 @@ Goal and plan: one live puppet session per model, edits serialised through one q
     of quiet or when someone else's operation arrives.
   - **Commit:** for each group it asks the puppet to `/save` (only dirty resources are written), appends every
     operation to `.puppet/journal.jsonl` in the repo, and commits with `--author "<name> <slug@puppet.local>"`.
-    The committer is "Capella Puppet".
+    The committer is "BenchWrap".
   - **Exact attribution:**
     - `/save` returns the feed `seq` at the moment of saving, read on the puppet's single UI thread, so a commit
       knows exactly which operations its files contain.

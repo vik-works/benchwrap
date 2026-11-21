@@ -97,7 +97,7 @@ export function ScenarioOutline({ uid, version, selectedId, onSelect }: Props) {
         <div className="steps-warn">
           <TriangleAlert size={13} />
           {/404/.test(err)
-            ? 'The step outline needs the updated puppet and backend: restart them to enable it.'
+            ? 'The step outline needs an updated BenchWrap backend: restart it to enable it.'
             : err}
         </div>
       </div>

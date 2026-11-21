@@ -28,7 +28,7 @@ const RIGHT_W = 380
 const RAIL_W = 30
 
 export default function App() {
-  const [status, setStatus] = useState<{ ok: boolean; puppet: string; aird?: string; error?: string } | null>(null)
+  const [status, setStatus] = useState<{ ok: boolean; puppet: string; tool?: string; aird?: string; error?: string } | null>(null)
   const [tab, setTab] = useState<'model' | 'diagrams' | 'history'>('model')
   const [diagrams, setDiagrams] = useState<DiagramInfo[]>([])
   const [diagram, setDiagram] = useState<string | null>(null)
@@ -106,7 +106,13 @@ export default function App() {
   }, [setLeftOpen, setRightOpen])
 
   useEffect(() => {
-    api.status().then(setStatus).catch((e) => setStatus({ ok: false, puppet: '?', error: String(e) }))
+    api
+      .status()
+      .then((s) => {
+        setStatus(s)
+        document.title = s.tool ? `BenchWrap · ${s.tool}` : 'BenchWrap'
+      })
+      .catch((e) => setStatus({ ok: false, puppet: '?', error: String(e) }))
     api.treeFilters().then(setFilterDefs).catch((e) => setLog(String(e)))
     api
       .diagrams()
@@ -432,7 +438,7 @@ export default function App() {
     <div className="app" style={{ gridTemplateColumns: `${leftOpen ? leftW : RAIL_W}px 1fr ${rightOpen ? rightW : RAIL_W}px` }}>
       <header>
         <div className="brand">
-          Capella <span className="dim">puppet</span>
+          BenchWrap{status?.tool && <span className="dim"> · {status.tool}</span>}
         </div>
         <button className={'home-btn' + (diagram ? '' : ' on')} onClick={() => setDiagram(null)} title="Home: Capella's activities per layer, and every diagram">
           <House size={15} />
@@ -465,7 +471,7 @@ export default function App() {
           {user && <Avatar name={user} title={`you: ${user} (click to rename)`} onClick={() => setUserState(null)} />}
         </div>
         <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.aird}>
-          ● {status ? (status.ok ? 'puppet' : 'puppet down') : '…'}
+          ● {status ? `${status.tool ?? 'puppet'}${status.ok ? '' : ' down'}` : '…'}
         </div>
       </header>
 
