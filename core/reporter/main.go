@@ -80,8 +80,9 @@ func loadConfig() (config, error) {
 		return c, errors.New("REPORTER_HOMESERVER: want http(s)://host[:port]")
 	}
 	c.room = env("REPORTER_ROOM", "")
-	if !strings.HasPrefix(c.room, "!") || !strings.Contains(c.room, ":") {
-		return c, errors.New("REPORTER_ROOM: want a room id (!xxxx:server), not an alias")
+	// a room id: "!opaque:server", or just "!opaque" in room version 12 and later (no server part); never "#alias"
+	if len(c.room) < 2 || !strings.HasPrefix(c.room, "!") || strings.ContainsAny(c.room, " /?#") {
+		return c, errors.New("REPORTER_ROOM: want a room id (!xxxx or !xxxx:server), not an alias")
 	}
 	c.tokenFile = env("REPORTER_TOKEN_FILE", "")
 	if c.tokenFile == "" {
