@@ -30,6 +30,12 @@ path = ["core/app/frontend/package.json", "core/app/router/package.json", "core/
 SPDX-FileCopyrightText = "2026 vikworks UG (haftungsbeschränkt)"
 SPDX-License-Identifier = "Apache-2.0"
 
+# Images of ours that cannot carry a header (generated for BenchWrap on vikworks' own infrastructure).
+[[annotations]]
+path = ["core/app/frontend/src/assets/lobby-splash.webp"]
+SPDX-FileCopyrightText = "2026 vikworks UG (haftungsbeschränkt)"
+SPDX-License-Identifier = "Apache-2.0"
+
 # --- third party ----------------------------------------------------------
 # Never put our header on these. They are reused as they came, under their
 # own licence, and listed here so `reuse lint` and the release SBOM say so.

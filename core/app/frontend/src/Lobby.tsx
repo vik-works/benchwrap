@@ -10,6 +10,7 @@ import { getUser, setUser } from './identity'
 import { LEGAL_HASH } from './Legal'
 import { ReportIssue } from './ReportIssue'
 import { APP_VERSION } from './version'
+import splash from './assets/lobby-splash.webp'
 
 /** The lobby's API (core/lobby): the models on offer, their instances, who is in. */
 export type LobbyModel = {
@@ -207,6 +208,7 @@ export function Lobby() {
 
       <div className="lobby-body">
         <section className="lobby-intro">
+          <img className="lobby-splash" src={splash} width={329} height={237} alt="A workbench wrapped in a tortilla: BenchWrap" />
           <h1>Model in the browser, together</h1>
           <p>
             Each model below runs in a real, unmodified modelling tool (Eclipse Capella or Papyrus) on the server, driven

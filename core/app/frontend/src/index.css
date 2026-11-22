@@ -574,6 +574,9 @@ svg.lucide { flex: none; }
 .lobby-name:focus { outline: none; border-color: var(--accent); }
 .lobby-body { width: 100%; max-width: 1040px; margin: 0 auto; padding: 28px 16px 40px; display: flex; flex-direction: column; gap: 16px; }
 .lobby-intro h1 { font-size: 22px; margin: 0 0 8px; letter-spacing: -.01em; }
+/* the lobby's splash: right of the intro on a wide screen, centred above it on a phone */
+.lobby-splash { float: right; width: 329px; height: auto; margin: -6px 0 8px 28px; }
+@media (max-width: 760px) { .lobby-splash { float: none; display: block; width: min(72%, 280px); margin: 0 auto 10px; } }
 .lobby-intro p { margin: 0 0 10px; max-width: 72ch; line-height: 1.5; color: var(--muted); }
 .lobby-rules { margin: 0; padding: 12px 16px 12px 32px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; line-height: 1.6; max-width: 80ch; }
 .lobby-banner { display: flex; gap: 8px; align-items: center; padding: 9px 12px; border-radius: 8px; border: 1px solid; }
