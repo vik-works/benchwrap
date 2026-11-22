@@ -69,11 +69,21 @@ export function DiagramEditor(props: Props) {
     const v = localStorage.getItem('puppet.palette.hidden')
     return v === null ? !isMobile() : v !== '1'
   })
-  // sequence diagrams: the right-hand panel is the step outline or the palette (one at a time)
+  // sequence diagrams: the right-hand panel is the step outline or the palette (one at a time). On a phone both are
+  // sheets over the diagram, so a diagram always opens with neither (one tap on Steps or Palette brings it up).
   const [seqPanel, setSeqPanel] = useState<'steps' | 'palette' | null>(() => {
-    const v = localStorage.getItem('puppet.seqPanel')
+    if (isMobile()) return null
+    let v: string | null = null
+    try {
+      v = localStorage.getItem('puppet.seqPanel')
+    } catch {
+      /* private mode */
+    }
     return v === 'palette' || v === 'none' ? (v === 'none' ? null : 'palette') : 'steps'
   })
+  useEffect(() => {
+    if (isMobile()) setSeqPanel(null) // the editor stays mounted across diagrams: each one opens collapsed on a phone
+  }, [uid])
   const pickSeqPanel = (v: 'steps' | 'palette') => {
     const next = seqPanel === v ? null : v
     setSeqPanel(next)
