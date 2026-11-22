@@ -41,6 +41,9 @@ import benchwrap.puppet.core.Undo;
  * POST /delete?model&uid&element[&fromModel=false][&confirm=false]
  * POST /sync?model&uid                           GMF canonical sync (what an open editor does)
  * POST /undo?model, POST /save?model
+ * POST /link?model {relation, source, target, dryRun?}    involves | allocates | available_in (LinkOps)
+ * POST /unlink?model {relation, source, target}
+ * POST /connect?model {kind, source, target, name?, trigger?, dryRun?}   functional_exchange | component_exchange | transition
  * </pre>
  */
 final class PuppetServer implements Tool {
@@ -220,6 +223,18 @@ final class PuppetServer implements Tool {
       String body = r.body();
       return Ui.call(() -> PropertyOps.set(r.model(), body));
     });
+    routes.put("/link", r -> {
+      String body = r.body();
+      return Ui.call(() -> LinkOps.link(r.model(), body, false));
+    });
+    routes.put("/unlink", r -> {
+      String body = r.body();
+      return Ui.call(() -> LinkOps.link(r.model(), body, true));
+    });
+    routes.put("/connect", r -> {
+      String body = r.body();
+      return Ui.call(() -> LinkOps.connect(r.model(), body));
+    });
     routes.put("/notation", r -> Ui.call(() -> LayoutOps.notation(r.model(), r.req("uid"))));
     routes.put("/layout", r -> {
       String body = r.body();
@@ -291,7 +306,8 @@ final class PuppetServer implements Tool {
         "modelFiles", List.of(".aird"),
         "features", List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes", "move", "delete",
             "palette", "layout", "notes", "home", "scenario", "tables", "browse", "menus", "import", "treeFilters",
-            "filters", "createDiagram", "drop", "reconnect", "pin", "file", "directEdit", "resources"),
+            "filters", "createDiagram", "drop", "reconnect", "pin", "file", "directEdit", "resources", "link",
+            "connect"),
         "diagramKinds", Json.obj("sequence", List.of("Scenario", "Sequence")),
         "labelTypes", Json.obj("edgeName", "6001"));
   }

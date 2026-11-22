@@ -127,6 +127,54 @@ Legend:
 - `/menu` is missing from `READ_ONLY`, although listing a menu selects the element and opens a hidden editor. Any
   transaction that causes is published. This is probably an oversight.
 
+### 1.6 Model relations and connections (LinkOps.java)
+
+What Capella keeps as link elements (involvements, allocations) or as many-valued references, and the exchanges and
+transitions its diagrams draw as edges: plain model operations, no diagram involved. `/set` refuses all of them
+(derived, containment or many-valued features). Each write is **one** EMF `RecordingCommand` on the session's command
+stack (`/unlink` of a link element: Capella's `CapellaDeleteCommand`, which also removes the views showing it), so it
+is one attributed change-feed entry with a `summary` and a `target` (the source; for `/connect` the new element), and
+`/undoMine` takes it back on the stack. Feature: `link`, `connect` in `/capabilities`.
+
+| Route | M | Body | Response (key fields) | Used by | Feed | Class | Impl |
+|---|---|---|---|---|---|---|---|
+| `/link` | POST | `{relation, source, target, dryRun?}` | `{ok, relation, source, target, link (id of the link element, null for a reference), linkType, summary, version, ms, interactions}`; `dryRun`: `{ok, dryRun, summary}` and nothing changes | `/api/link` → assistant `link` step (and its plan check, dry run), showcase_golden.py | W | C | Capella metamodel: factories + owning containments (below) |
+| `/unlink` | POST | `{relation, source, target, dryRun?}` | `{ok, relation, source, target, removed (link id or null), summary, ms, interactions}`; **404** no such link | `/api/unlink` | W | C | `CapellaDeleteCommand` on the link element; reference remove |
+| `/connect` | POST | `{kind, source, target, name?, trigger?, dryRun?}` | `{ok, kind, id, type, name, source, target, ports[] (the exchange's ends), container, summary, version, ms, interactions}` | `/api/connect` → assistant `connect` step, showcase_golden.py | W | C | Capella helpers `FunctionalExchangeExt`, `ComponentExchangeExt`, `CapellaElementExt.creationService` |
+
+Relations (`/link`, `/unlink`), source → target:
+
+| relation | source | target | creates (owned by the source) |
+|---|---|---|---|
+| `involves` | any capability (`AbstractCapability`) | function (`AbstractFunction`) | `AbstractFunctionAbstractCapabilityInvolvement` in `ownedAbstractFunctionAbstractCapabilityInvolvements` |
+| `involves` | any capability | `FunctionalChain` | `FunctionalChainAbstractCapabilityInvolvement` |
+| `involves` | SA `Capability` | `SystemComponent` (actor or the system) | `CapabilityInvolvement` in `ownedCapabilityInvolvements` (`involvedSystemComponents` is derived from them) |
+| `involves` | `OperationalCapability` | `Entity` (or operational actor) | `EntityOperationalCapabilityInvolvement` |
+| `involves` | `CapabilityRealization` (LA/PA) | component (`CapabilityRealizationInvolvedElement`) | `CapabilityRealizationInvolvement` |
+| `involves` | `Mission` | `SystemComponent` | `MissionInvolvement`; `Mission` → `Capability`: `CapabilityExploitation` |
+| `allocates` | component, actor, entity (`Component`) | leaf function | `ComponentFunctionalAllocation` in `ownedFunctionalAllocation` (sourceElement = component, targetElement = function) |
+| `available_in` | capability, function or functional chain | `State` or `Mode` | adds to the many-valued `availableInStates` (no link element) |
+
+Connections (`/connect`):
+
+| kind | source → target | creates |
+|---|---|---|
+| `functional_exchange` | leaf function → leaf function (not the same) | `FunctionalExchangeExt.createFunctionalExchange`: an output `FunctionPort` on the source, an input port on the target, the exchange in their common ancestor function (what the SAB/SDFB edge tool does); `name` |
+| `component_exchange` | component/actor → component/actor (each with a Part) | as the architecture blank tool: a `FLOW` `ComponentPort` OUT on the source and IN on the target, a `FLOW` `ComponentExchange` in the default container (`ComponentExchangeExt.attachToDefaultContainer`); entities (OA): a `CommunicationMean` without ports |
+| `transition` | state/mode/pseudo state → state/mode in the **same region** | `StateTransition` in the region; `name`; `trigger` sets `triggerDescription` (what the mode/state machine diagram shows as the trigger when no event is referenced) |
+
+Refusals, all before anything changes: **400** wrong metaclass pair, ends in different Arcadia layers
+(`BlockArchitecture`s), non-leaf function for `allocates`/`functional_exchange`, a transition across regions, into an
+initial or out of a final state, a mode to a state; **409** duplicate (already involved / allocated / available; the
+same named exchange between the same functions; the same transition and trigger), a function allocated to another
+component already (`unlink` it first); **403** read-only resource (`ResourceOps.checkWritable` on the element that
+changes: the source, the exchange's functions and container, the region). `dryRun: true` runs exactly these checks.
+`/connect` returns the new element's id for later steps (the assistant's `$ref`).
+
+Reading them back: `/object` lists the derived references (`involvedSystemComponents`, `involvedAbstractFunctions`,
+`involvedFunctionalChains`, `availableInStates`, `allocatedFunctions` on a component, `allocatingSystemComponents` /
+`allocationBlocks` on a function, `outgoing`/`incoming` exchanges).
+
 ## 2. Implicit contract
 
 ### 2.1 Identifiers
