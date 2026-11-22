@@ -1,0 +1,9 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Demo open: this one path, to this one host:port on rig1. The app lives at / and
+# uses relative URLs, so the prefix is stripped here.
+handle_path /projects/fishermans-eyes/* {
+	reverse_proxy 192.168.1.177:8771
+}

@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+# eddie half of the demo switches (the VPS has its own): sandbox-demo [<demo>] on|off|status
+# Flips /etc/caddy/sandbox/<demo>.caddy between the <demo>.on/.off snippets.
+# Demos: fishermans-eyes (the default when no name is given, rig1:8771) and
+# benchwrap (the lobby on 127.0.0.1:8790). A bare "sandbox-demo status" lists all.
+set -eu
+DIR=/etc/caddy/sandbox
+state() { echo "$1: $(readlink "$DIR/$1.caddy" | sed "s/^$1\.\(.*\)\.caddy$/\1/") (eddie)"; }
+NAME=
+if [ $# -ge 2 ]; then NAME=$1; shift; fi
+case "$NAME" in *[!a-z0-9-]*) echo "bad demo name: $NAME" >&2; exit 2;; esac
+case "${1:-status}" in
+    on|off)
+        NAME=${NAME:-fishermans-eyes}
+        [ -f "$DIR/$NAME.$1.caddy" ] || { echo "no such demo: $NAME" >&2; exit 2; }
+        ln -sfn "$NAME.$1.caddy" "$DIR/$NAME.caddy"
+        systemctl reload caddy
+        echo "$NAME: $1 (eddie)"
+        ;;
+    status)
+        if [ -n "$NAME" ]; then state "$NAME"; exit 0; fi
+        for f in "$DIR"/*.caddy; do [ -L "$f" ] && state "$(basename "$f" .caddy)"; done; exit 0
+        ;;
+    *)
+        echo "usage: sandbox-demo [<demo>] on|off|status" >&2
+        exit 2
+        ;;
+esac

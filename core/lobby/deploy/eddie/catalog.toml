@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# benchwrap demo lobby catalog on eddie (see ~/benchwrap/core/lobby/catalog.example.toml)
+
+[backend.env]
+
+[[model]]
+id = "ife"
+title = "In-Flight Entertainment System"
+tool = "capella"
+description = "Capella's sample model: from operational analysis to physical architecture, about 120 diagrams."
+image = "localhost/capella-puppet:latest"
+source = "pristine/IFE"
+project = "IFE"
+model = "/In-Flight Entertainment System/In-Flight Entertainment System.aird"
+mode = "workbench"
+memory = "2g"
+
+[[model]]
+id = "sysml-demo"
+title = "SysML fleet demo"
+tool = "papyrus"
+description = "A small SysML 1.6 model in Papyrus: block definition and internal block diagrams across federated models."
+image = "localhost/papyrus-puppet:latest"
+source = "pristine/SysMLDemo"
+model = "/SysMLDemo/SysMLDemo.di"
+memory = "2g"

@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Demo closed: nothing reaches rig1.
+handle /projects/fishermans-eyes/* {
+	respond "sandbox: demo offline" 503
+}
