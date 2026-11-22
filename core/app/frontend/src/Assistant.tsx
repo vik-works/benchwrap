@@ -49,7 +49,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   /** what the deployment configured: model and thinking are the operator's choice (benchwrap.env), not the user's */
-  const [info, setInfo] = useState<{ model: string; thinking: boolean; baseUrl?: string } | null>(null)
+  const [info, setInfo] = useState<{ model?: string; label?: string; thinking: boolean; baseUrl?: string } | null>(null)
   const [infoErr, setInfoErr] = useState<string | null>(null)
   const thinking = !!info?.thinking
   const end = useRef<HTMLDivElement>(null)
@@ -169,7 +169,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
       <div className="assistant-bar">
         <Sparkles size={13} />
         <span className="small" title={info ? `${info.baseUrl ? `${info.baseUrl} · ` : ''}set by the deployment` : infoErr ?? ''}>
-          {info ? `${info.model}${info.thinking ? ' · thinking' : ''}` : infoErr ? 'assistant unavailable' : '…'}
+          {info ? (info.label ? info.label : `${info.model ?? 'language model'}${info.thinking ? ' · thinking' : ''}`) : infoErr ? 'assistant unavailable' : '…'}
         </span>
         <span className="spacer" />
         {entries.length > 0 && (
@@ -359,7 +359,7 @@ function Trace({ res }: { res: AgentPlanResult }) {
     <div className="trace">
       <button className="plain small" onClick={() => setOpen(!open)}>
         {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {res.trace.length} turn{res.trace.length === 1 ? '' : 's'}
-        {'seconds' in res ? ` · ${res.seconds}s` : ''} · {(u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0)} tokens · {res.model}
+        {'seconds' in res ? ` · ${res.seconds}s` : ''} · {(u.prompt_tokens ?? 0) + (u.completion_tokens ?? 0)} tokens{res.model ? ` · ${res.model}` : ''}
       </button>
       {open && (
         <ol className="trace-turns">

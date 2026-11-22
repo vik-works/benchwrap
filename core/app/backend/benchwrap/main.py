@@ -657,10 +657,10 @@ def search(q: str = "", type: str | None = None, limit: int = 25):
 @app.get("/api/agent")
 def agent_info():
     """Where the assistant's language model lives and which models it offers, and whether it answers right now."""
-    if PUBLIC:  # no internal address, no model choice
-        info = {"model": agent.MODEL, "thinking": agent.THINKING, "override": False}
+    if PUBLIC:  # no internal address, no model name, no model choice
+        info = {"label": agent.LABEL, "thinking": agent.THINKING, "override": False}
     else:
-        info = agent.models()
+        info = {**agent.models(), **({"label": agent.LABEL} if agent.LABEL else {})}
     return {**info, "enabled": ASSISTANT, "available": ASSISTANT and agent.available()}
 
 
@@ -676,9 +676,12 @@ def agent_plan(body: dict):
     history = body.get("history") or []
     if PUBLIC:  # a bounded conversation, the deployment's model and thinking setting
         history = history[-20:]
-    return agent.plan(puppet, tool(), body["message"], history, body.get("diagram"), body.get("selection"),
-                      None if PUBLIC else body.get("model"), body.get("phase") or "understand",
-                      None if PUBLIC else body.get("thinking"))
+    r = agent.plan(puppet, tool(), body["message"], history, body.get("diagram"), body.get("selection"),
+                   None if PUBLIC else body.get("model"), body.get("phase") or "understand",
+                   None if PUBLIC else body.get("thinking"))
+    if PUBLIC:  # the deployment's model stays its business
+        r.pop("model", None)
+    return r
 
 
 @app.post("/api/agent/apply")

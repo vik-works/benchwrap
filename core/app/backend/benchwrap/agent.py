@@ -49,6 +49,8 @@ PUBLIC = os.environ.get("BENCHWRAP_PUBLIC", "").strip().lower() in ("1", "true",
 MAX_DELETES = int(os.environ.get("AGENT_MAX_DELETES", "5"))  # public: deletions in one plan
 MAX_DELETE_CHILDREN = int(os.environ.get("AGENT_MAX_DELETE_CHILDREN", "20"))  # public: a deleted element's children
 MAX_ANSWER = 4000  # public: characters of a text answer
+# What the assistant panel says it runs on. Public: never the model's name (AGENT_LABEL, else a neutral phrase).
+LABEL = os.environ.get("AGENT_LABEL") or ("" if not PUBLIC else "a language model, subject to availability")
 
 GUARD = """
 Rules that always apply:
@@ -385,7 +387,8 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
         try:
             msg, u, dt = _llm(messages, tools, model, thinking)
         except httpx.HTTPError as e:
-            return {"kind": "error", "error": f"language model: {e}", "trace": trace, "usage": usage}
+            return {"kind": "error", "error": "the language model did not answer; try again in a moment" if PUBLIC
+                    else f"language model: {e}", "trace": trace, "usage": usage}
         for k in usage:
             usage[k] += u.get(k, 0)
         calls = msg.get("tool_calls") or []
@@ -534,5 +537,5 @@ def verify(puppet: Puppet, ad: Tool, request: str, steps: list[dict], applied: d
                                                 "Does the model now do what was requested?")}], None, _choose(model, None)[0])
         verdict = (msg.get("content") or "").strip()
     except httpx.HTTPError as e:
-        verdict = f"(no verdict: {e})"
+        verdict = "(no verdict: the language model did not answer)" if PUBLIC else f"(no verdict: {e})"
     return {"checks": checks, "ok": all(c["ok"] for c in checks) and len(checks) == len(steps), "verdict": verdict}
