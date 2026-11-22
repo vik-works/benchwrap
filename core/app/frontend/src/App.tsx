@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, CircleAlert, Eye, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, CircleAlert, Eye, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, Users, WandSparkles, Workflow, X } from 'lucide-react'
 import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
 import { makeTool, ToolContext } from './tool'
 import { FilterMenu } from './FilterMenu'
@@ -25,6 +25,8 @@ import { Splitter, useStoredFlag, useStoredWidth } from './Splitter'
 import { ResourcesPanel } from './Resources'
 import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, setInstanceState } from './base'
 import { Lobby } from './Lobby'
+import { MOBILE_QUERY, useMediaQuery } from './mobile'
+import { Icon } from './Icon'
 
 const LEFT_W = 340
 const RIGHT_W = 380
@@ -40,6 +42,14 @@ function Workbench() {
   const [tab, setTab] = useState<'model' | 'diagrams' | 'history' | 'resources'>('model')
   const [diagrams, setDiagrams] = useState<DiagramInfo[]>([])
   const [diagram, setDiagram] = useState<string | null>(null)
+  // phone (MOBILE_QUERY): one pane at a time, picked in the bottom bar; desktop shows all three columns
+  const mobile = useMediaQuery(MOBILE_QUERY)
+  const [pane, setPane] = useState<'left' | 'main' | 'right'>('main')
+  /** open a diagram (or table); on a phone that also brings its pane to the front */
+  const openDiagram = useCallback((uid: string | null) => {
+    setDiagram(uid)
+    setPane('main')
+  }, [])
   const [version, setVersion] = useState(0)
   const [propsVersion, setPropsVersion] = useState(0)
   const [treeRefresh, setTreeRefresh] = useState<Refresh>(null)
@@ -395,7 +405,7 @@ function Workbench() {
     }
   }
   const follow = (p: Peer) => {
-    if (p.diagram) setDiagram(p.diagram)
+    if (p.diagram) openDiagram(p.diagram)
     if (p.selection) selectAndReveal(p.selection)
   }
 
@@ -438,7 +448,7 @@ function Workbench() {
   const revealResource = (r: ModelResource) => {
     if (r.kind === 'diagrams') {
       const d = r.roots.find((x) => diagrams.some((dd) => dd.uid === x.id))
-      if (d) setDiagram(d.id)
+      if (d) openDiagram(d.id)
       else setLog(`${r.name ?? r.uri}: no diagram of this model in it`)
       return
     }
@@ -486,7 +496,7 @@ function Workbench() {
       .then((r) => {
         setLog(`created “${r.name}”`)
         api.diagrams().then(setDiagrams).catch(() => {})
-        setDiagram(r.uid)
+        openDiagram(r.uid)
       })
       .catch((e) => setLog(`creating “${kind}” failed: ${String(e).replace(/^Error: /, '')}`))
   }
@@ -555,6 +565,14 @@ function Workbench() {
     }
   }
 
+  /** a sidebar tab's classes: with too little room the others show their icon only (container query in index.css) */
+  const sideTab = (t: typeof tab) => `side-tab ${hasResources ? 'n4' : 'n3'}${tab === t ? ' on' : ''}`
+  /** phone: the bottom bar; a sidebar tab brings the sidebar to the front with that tab */
+  const showSide = (t: typeof tab) => {
+    setTab(t)
+    setPane('left')
+  }
+
   // diagram actions, shown in the diagram's own toolbar
   const layoutActions = (
     <>
@@ -590,11 +608,14 @@ function Workbench() {
 
   return (
     <ToolContext.Provider value={tool}>
-    <div className="app" style={{ gridTemplateColumns: `${leftOpen ? leftW : RAIL_W}px 1fr ${rightOpen ? rightW : RAIL_W}px` }}>
+    <div
+      className={'app' + (mobile ? ` mobile pane-${pane}` : '')}
+      style={mobile ? undefined : { gridTemplateColumns: `${leftOpen ? leftW : RAIL_W}px 1fr ${rightOpen ? rightW : RAIL_W}px` }}
+    >
       <header>
         {modelId && (
           <a className="lobby-link" href={lobbyRoot} title="Back to the model selection">
-            <ArrowLeft size={13} /> Lobby
+            <ArrowLeft size={13} /> <span className="lbl">Lobby</span>
           </a>
         )}
         <div className="brand">
@@ -602,7 +623,7 @@ function Workbench() {
         </div>
         <button
           className={'home-btn' + (diagram ? '' : ' on')}
-          onClick={() => setDiagram(null)}
+          onClick={() => openDiagram(null)}
           title={tool.has('home') ? "Home: Capella's activities per layer, and every diagram" : 'Home: every diagram'}
         >
           <House size={15} />
@@ -643,9 +664,10 @@ function Workbench() {
             title="Undo your own latest change (refused if someone has changed the same elements since)"
             className="icon-btn"
           >
-            <Undo2 size={15} /> Undo
+            <Undo2 size={15} /> <span className="lbl">Undo</span>
           </button>
         </div>
+        {mobile && <PeersButton peers={peers} user={user} diagrams={diagrams} onFollow={follow} onRename={() => setUserState(null)} />}
         <div className="peers">
           {peers.map((p) => (
             <Avatar
@@ -658,11 +680,11 @@ function Workbench() {
           {user && <Avatar name={user} title={`you: ${user} (click to rename)`} onClick={() => setUserState(null)} />}
         </div>
         <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.model}>
-          ● {status ? `${status.tool ?? 'puppet'}${status.ok ? '' : ' down'}` : '…'}
+          ● <span className="lbl">{status ? `${status.tool ?? 'puppet'}${status.ok ? '' : ' down'}` : '…'}</span>
         </div>
       </header>
 
-      <aside className={'left' + (leftOpen ? '' : ' collapsed')}>
+      <aside className={'left' + (leftOpen || mobile ? '' : ' collapsed')}>
         {!leftOpen && (
           <button className="rail" onClick={() => setLeftOpen(true)} title="Show the panel ([)">
             <PanelLeftOpen size={15} />
@@ -671,19 +693,19 @@ function Workbench() {
         )}
         {leftOpen && <Splitter edge="right" width={leftW} min={200} max={700} initial={LEFT_W} onChange={setLeftW} />}
         <div className="tabs">
-          <button className={tab === 'model' ? 'on' : ''} onClick={() => setTab('model')}>
-            <ListTree size={14} /> Model
+          <button className={sideTab('model')} onClick={() => setTab('model')} title="Model" aria-label="Model">
+            <ListTree size={14} /> <span className="lbl">Model</span>
           </button>
-          <button className={tab === 'diagrams' ? 'on' : ''} onClick={() => setTab('diagrams')}>
-            <Workflow size={14} /> Diagrams <span className="count">{diagrams.length}</span>
+          <button className={sideTab('diagrams')} onClick={() => setTab('diagrams')} title={`Diagrams (${diagrams.length})`} aria-label="Diagrams">
+            <Workflow size={14} /> <span className="lbl">Diagrams <span className="count">{diagrams.length}</span></span>
           </button>
           {hasResources && (
-            <button className={tab === 'resources' ? 'on' : ''} onClick={() => setTab('resources')} title="The files the model is made of">
-              <FolderTree size={14} /> Resources
+            <button className={sideTab('resources')} onClick={() => setTab('resources')} title="Resources: the files the model is made of" aria-label="Resources">
+              <FolderTree size={14} /> <span className="lbl">Resources</span>
             </button>
           )}
-          <button className={tab === 'history' ? 'on' : ''} onClick={() => setTab('history')}>
-            <HistoryIcon size={14} /> History
+          <button className={sideTab('history')} onClick={() => setTab('history')} title="History" aria-label="History">
+            <HistoryIcon size={14} /> <span className="lbl">History</span>
           </button>
           <span className="spacer" />
           {tab === 'model' && filterDefs.length > 0 && <FilterMenu filters={filterDefs} active={activeFilters} onChange={setFilters} />}
@@ -722,7 +744,7 @@ function Workbench() {
               setSelectedId(it.id)
               setHiddenNotice(null)
             }}
-            onOpenRepresentation={setDiagram}
+            onOpenRepresentation={openDiagram}
             onContextMenu={
               tool.has('menus')
                 ? (item, x, y) =>
@@ -736,13 +758,13 @@ function Workbench() {
             version={historyVersion}
             diagramIds={new Set(diagrams.map((d) => d.uid))}
             onSelect={selectAndReveal}
-            onOpenDiagram={setDiagram}
+            onOpenDiagram={openDiagram}
           />
         )}
         {tab === 'resources' && hasResources && (
           <ResourcesPanel data={resources} models={rootModels} error={resourcesError} onReveal={revealResource} onSwitch={(m) => void switchModel(m)} switching={switching} />
         )}
-        {tab === 'diagrams' && <DiagramList diagrams={diagrams} openUid={diagram} onOpen={setDiagram} marks={marks} />}
+        {tab === 'diagrams' && <DiagramList diagrams={diagrams} openUid={diagram} onOpen={openDiagram} marks={marks} />}
       </aside>
 
       <main>
@@ -788,19 +810,19 @@ function Workbench() {
           <div className="start">
             <h3>{tool.loaded ? `${tool.name} model` : 'BenchWrap'}</h3>
             <div className="muted small">{status?.model}</div>
-            <DiagramList diagrams={diagrams} openUid={diagram} onOpen={setDiagram} marks={marks} />
+            <DiagramList diagrams={diagrams} openUid={diagram} onOpen={openDiagram} marks={marks} />
           </div>
         ) : (
           <Home
             diagrams={diagrams}
             peers={peers.filter((p) => p.client !== clientId)}
             version={version}
-            onOpen={setDiagram}
+            onOpen={openDiagram}
             onMessage={setLog}
             onCreated={(uid, name) => {
               setLog(`created diagram “${name}”`)
               api.diagrams().then(setDiagrams).catch(() => {})
-              setDiagram(uid)
+              openDiagram(uid)
             }}
           />
         )}
@@ -842,7 +864,7 @@ function Workbench() {
         </div>
       )}
 
-      <aside className={'right' + (rightOpen ? '' : ' collapsed')}>
+      <aside className={'right' + (rightOpen || mobile ? '' : ' collapsed')}>
         {!rightOpen && (
           <button className="rail" onClick={() => setRightOpen(true)} title="Show the panel (])">
             <PanelRightOpen size={15} />
@@ -887,18 +909,21 @@ function Workbench() {
           loading={objLoading}
           error={objError}
           browse={browse}
-          onReveal={selectAndReveal}
+          onReveal={(id) => {
+            void selectAndReveal(id)
+            setPane('left') // phone: "Show in tree" brings the tree to the front (no-op on desktop)
+          }}
           resource={obj?.resource ? resourceMap.get(obj.resource) : undefined}
           rootModels={rootModels}
           onOpenModel={(m) => void switchModel(m)}
           lock={locks.find((l) => l.id === selectedId)}
           alsoHere={peers.filter((p) => p.selection && p.selection === selectedId).map((p) => p.user)}
           onSelect={selectAndReveal}
-          onOpenRepresentation={setDiagram}
+          onOpenRepresentation={openDiagram}
           onCreatedDiagram={(uid, name, owner) => {
             setLog(`created diagram “${name}”`)
             api.diagrams().then(setDiagrams).catch(() => {})
-            setDiagram(uid)
+            openDiagram(uid)
             setPropsVersion((v) => v + 1)
             setTreeRefresh((r) => ({ ids: [owner], token: (r?.token ?? 0) + 1 }))
           }}
@@ -911,6 +936,56 @@ function Workbench() {
         storeUser(n)
         setUserState(n)
       }} />}
+      {mobile && selectedId && pane !== 'right' && (
+        <div className="sel-chip">
+          <button className="sel-chip-main" onClick={() => setPane('right')} title="Show its properties">
+            {obj?.id === selectedId ? (
+              <>
+                <Icon k={obj.icon} type={obj.type} /> <b>{obj.name || obj.type}</b>
+              </>
+            ) : (
+              <span className="muted">loading…</span>
+            )}
+            <span className="sel-chip-go">
+              Properties <ChevronRight size={14} />
+            </span>
+          </button>
+          <button className="sel-chip-x" onClick={() => setSelectedId(null)} title="Clear the selection" aria-label="Clear the selection">
+            <X size={15} />
+          </button>
+        </div>
+      )}
+      {mobile && (
+        <nav className="mobile-nav" aria-label="Panes">
+          <button className={pane === 'left' && tab === 'model' ? 'on' : ''} onClick={() => showSide('model')}>
+            <ListTree size={19} />
+            <span>Model</span>
+          </button>
+          <button className={pane === 'left' && tab === 'diagrams' ? 'on' : ''} onClick={() => showSide('diagrams')}>
+            <Workflow size={19} />
+            <span>Diagrams</span>
+          </button>
+          <button className={pane === 'main' ? 'on' : ''} onClick={() => setPane('main')}>
+            {diagram ? <Workflow size={19} /> : <House size={19} />}
+            <span>{diagram ? 'Diagram' : 'Home'}</span>
+          </button>
+          <button className={pane === 'right' ? 'on' : ''} onClick={() => setPane('right')}>
+            <SlidersHorizontal size={19} />
+            <span>Properties</span>
+            {selectedId && <i className="nav-dot" />}
+          </button>
+          <button className={pane === 'left' && tab === 'history' ? 'on' : ''} onClick={() => showSide('history')}>
+            <HistoryIcon size={19} />
+            <span>History</span>
+          </button>
+          {hasResources && (
+            <button className={pane === 'left' && tab === 'resources' ? 'on' : ''} onClick={() => showSide('resources')}>
+              <FolderTree size={19} />
+              <span>Files</span>
+            </button>
+          )}
+        </nav>
+      )}
       <footer>
         {status?.feed === 'missing' ? (
           <span className="live off" title={`${tool.name} has no change feed yet: changes by others show after a reload`}>
@@ -933,6 +1008,43 @@ function Workbench() {
       </footer>
     </div>
     </ToolContext.Provider>
+  )
+}
+
+/** Phone header: everyone here as one count; tap for the list (follow someone, or rename yourself). */
+function PeersButton({ peers, user, diagrams, onFollow, onRename }: { peers: Peer[]; user: string | null; diagrams: DiagramInfo[]; onFollow: (p: Peer) => void; onRename: () => void }) {
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e: PointerEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) setOpen(false)
+    }
+    window.addEventListener('pointerdown', close)
+    return () => window.removeEventListener('pointerdown', close)
+  }, [open])
+  return (
+    <div className="peers-mobile" ref={box}>
+      <button className="peers-count" onClick={() => setOpen(!open)} title="Who is here" aria-label={`${peers.length + (user ? 1 : 0)} here`}>
+        <Users size={16} /> {peers.length + (user ? 1 : 0)}
+      </button>
+      {open && (
+        <div className="peers-pop">
+          {user && (
+            <button onClick={() => (setOpen(false), onRename())}>
+              <Avatar name={user} /> <span>{user}</span> <span className="muted small">you · rename</span>
+            </button>
+          )}
+          {peers.map((p) => (
+            <button key={p.client} onClick={() => (setOpen(false), onFollow(p))}>
+              <Avatar name={p.user} /> <span>{p.user}</span>
+              <span className="muted small">{p.diagram ? (diagrams.find((d) => d.uid === p.diagram)?.name ?? 'a diagram') : 'home'} · follow</span>
+            </button>
+          ))}
+          {!peers.length && <div className="muted small pad-l">nobody else here right now</div>}
+        </div>
+      )}
+    </div>
   )
 }
 

@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, type ModelResource, type TreeItem } from './api'
 import { Icon } from './Icon'
 import { PeerDots } from './Avatar'
+import { useLongPress } from './mobile'
 
 type Level = { items: TreeItem[]; total: number; hidden?: number; loading: boolean; error?: string }
 
@@ -55,6 +56,12 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
   const externalKey = (external ?? []).join(',')
   const externalRef = useRef(external)
   externalRef.current = external
+  // touch: a long press opens the context menu (iOS has no contextmenu event; Android's would just repeat it)
+  const longPress = useLongPress((item: TreeItem, x: number, y: number) => {
+    if (!onContextMenu || item.kind === 'group') return
+    if (item.kind !== 'representation') onSelect(item)
+    onContextMenu(item, x, y)
+  })
 
   const loadPage = useCallback(async (parent: string, offset: number): Promise<Level> => {
     setLevels((l) => ({ ...l, [parent]: { ...(l[parent] ?? { items: [], total: 0 }), loading: true } }))
@@ -168,6 +175,7 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
           const open = expanded.has(item.id)
           const hasKids = !isRep && (item.childCount ?? 0) > 0
           const selected = isRep ? item.id === openDiagramUid : item.id === selectedId
+          const { swallowClick, ...pressHandlers } = longPress(item)
           return (
             <div key={item.kind + item.id}>
               <div
@@ -182,10 +190,12 @@ export function ModelTree({ selectedId, openDiagramUid, reveal, filters, refresh
                   e.dataTransfer.effectAllowed = 'copy'
                 }}
                 onDragEnd={() => (dnd.current = null)}
-                onClick={() => (isRep ? onOpenRepresentation(item.id) : isGroup ? hasKids && toggle(item) : onSelect(item))}
+                {...pressHandlers}
+                onClick={() => !swallowClick() && (isRep ? onOpenRepresentation(item.id) : isGroup ? hasKids && toggle(item) : onSelect(item))}
                 onContextMenu={(e) => {
                   if (!onContextMenu || isGroup) return
                   e.preventDefault()
+                  if (swallowClick()) return // the long press already opened it
                   if (!isRep) onSelect(item)
                   onContextMenu(item, e.clientX, e.clientY)
                 }}

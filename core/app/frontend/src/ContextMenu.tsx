@@ -5,6 +5,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronRight, Lock } from 'lucide-react'
 import { apiUrl } from './base'
+import { isCoarse } from './mobile'
 import { api, type ToolMenuItem, type MenuRunResult, type MenuTarget } from './api'
 
 export type MenuRequest = { x: number; y: number; title: string; target: MenuTarget }
@@ -16,6 +17,8 @@ type Props = MenuRequest & {
 
 const DESKTOP_TIP = 'Opens a Capella dialog or view: needs a desktop Capella session (not in the browser yet)'
 const OFF_TIP = 'Capella has this disabled here'
+/** when a finger last touched a menu: the browser then also sends emulated mouse hovers, which must not open submenus */
+let touchedAt = 0
 
 /**
  * Capella's own context menu for a tree element or a diagram view, as the puppet reads it from the real workbench:
@@ -39,7 +42,11 @@ export function ContextMenu({ x, y, title, target, onPick, onClose }: Props) {
   }, [target])
 
   useEffect(() => {
+    // touch: the long press that opened it may still send its emulated mouse events; ignore those
+    const since = Date.now()
+    const coarse = isCoarse()
     const down = (e: MouseEvent) => {
+      if (coarse && Date.now() - since < 500) return
       if (box.current && !box.current.contains(e.target as Node)) onClose()
     }
     const key = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -59,7 +66,13 @@ export function ContextMenu({ x, y, title, target, onPick, onClose }: Props) {
   }, [x, y, items, err])
 
   return (
-    <div className="cmenu" ref={box} style={pos} onContextMenu={(e) => e.preventDefault()}>
+    <div
+      className="cmenu cmenu-root"
+      ref={box}
+      style={pos}
+      onContextMenu={(e) => e.preventDefault()}
+      onPointerDownCapture={(e) => e.pointerType === 'touch' && (touchedAt = Date.now())}
+    >
       <div className="cmenu-title" title={title}>{title}</div>
       {err && <div className="cmenu-note error">{err}</div>}
       {!items && !err && <div className="cmenu-note muted">asking Capella…</div>}
@@ -91,7 +104,8 @@ function Item({ it, path, open, setOpen, onPick }: { it: ToolMenuItem; path: str
     <li
       className={'cmenu-item' + (usable ? '' : ' off') + (desktop ? ' desktop' : '') + (open ? ' open' : '')}
       title={desktop ? DESKTOP_TIP : !it.enabled ? OFF_TIP : undefined}
-      onMouseEnter={() => setOpen(sub && it.enabled ? it.label : null)}
+      // hover opens submenus for a mouse only: on touch the tap that emulates the hover would close it again
+      onPointerEnter={(e) => e.pointerType === 'mouse' && Date.now() - touchedAt > 1500 && setOpen(sub && it.enabled ? it.label : null)}
       onClick={(e) => {
         e.stopPropagation()
         if (sub) setOpen(open ? null : it.label)

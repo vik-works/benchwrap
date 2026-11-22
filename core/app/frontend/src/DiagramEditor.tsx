@@ -13,6 +13,7 @@ import { DiagramFilters } from './DiagramFilters'
 import { ContextMenu, describeRun, type MenuRequest } from './ContextMenu'
 import type { ToolMenuItem } from './api'
 import { useTool } from './tool'
+import { isMobile, MOBILE_QUERY, useMediaQuery } from './mobile'
 
 type Props = {
   uid: string
@@ -58,7 +59,12 @@ export function DiagramEditor(props: Props) {
   const paletteAvailable = canPalette || canNotes
   const [palette, setPalette] = useState<PaletteData | null>(null)
   const [paletteErr, setPaletteErr] = useState<string | null>(null)
-  const [showPalette, setShowPalette] = useState(() => localStorage.getItem('puppet.palette.hidden') !== '1')
+  const mobile = useMediaQuery(MOBILE_QUERY)
+  // shown unless hidden before; on a phone it starts hidden (it is a sheet over the diagram there)
+  const [showPalette, setShowPalette] = useState(() => {
+    const v = localStorage.getItem('puppet.palette.hidden')
+    return v === null ? !isMobile() : v !== '1'
+  })
   // sequence diagrams: the right-hand panel is the step outline or the palette (one at a time)
   const [seqPanel, setSeqPanel] = useState<'steps' | 'palette' | null>(() => {
     const v = localStorage.getItem('puppet.seqPanel')
@@ -110,6 +116,8 @@ export function DiagramEditor(props: Props) {
     if (!t) return
     const token = armToken.current
     setArmed(t)
+    // phone: the palette sheet covers the diagram; put it away so the next tap can land on the diagram
+    if (mobile && !props.sequence) setShowPalette(false)
     if (t.kind === 'note') {
       setTargets(new Set(['']))
       return
@@ -261,7 +269,7 @@ export function DiagramEditor(props: Props) {
             {has('filters') && <DiagramFilters uid={uid} version={props.version} disabled={!editable} onChanged={onChanged} />}
           </>
         }
-        padRight={stepsShown ? 400 : paletteShown ? 250 : 0}
+        padRight={mobile ? 0 : stepsShown ? 400 : paletteShown ? 250 : 0}
         onCancelTool={disarm}
         onToolClick={onToolClick}
         onMove={
@@ -407,6 +415,11 @@ export function DiagramEditor(props: Props) {
             <PaletteIcon size={15} /> Palette
           </button>
         )
+      )}
+      {mobile && armed && (
+        <button className="tool-cancel" onClick={disarm} title="Put the tool away">
+          <X size={15} /> {armed.label}
+        </button>
       )}
       {paletteShown && <Palette palette={paletteData} error={paletteErr} active={armed?.name ?? null} onArm={arm} />}
       {stepsShown && <ScenarioOutline uid={uid} version={props.version} selectedId={props.selectedId} onSelect={onSelect} />}

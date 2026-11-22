@@ -9,6 +9,7 @@ import { Icon } from './Icon'
 import { colorFor } from './identity'
 import { dnd } from './dnd'
 import { useTool } from './tool'
+import { COARSE_QUERY, LONG_PRESS_MS, TAP_SLOP, useMediaQuery } from './mobile'
 
 export type PeerMark = { client: string; user: string; selection: string | null }
 export type PeerCursor = { client: string; user: string; x: number; y: number }
@@ -64,6 +65,26 @@ type Props = {
 type Drag = { key: string; targets: Set<string> | null; over: string | null }
 
 type View = { scale: number; tx: number; ty: number }
+/**
+ * A touch gesture (pointerType "touch"; mouse and pen keep the mouse handlers): one finger pans, two pinch-zoom
+ * around their centre, a tap is a click, a double tap zooms; a long press selects what is under the finger, then
+ * dragging edits (move, resize, reconnect: the mouse gesture replayed) and releasing opens the context menu.
+ */
+type Touch1 = {
+  kind: 'one'
+  id: number
+  x0: number
+  y0: number
+  tx: number
+  ty: number
+  moved: boolean
+  timer: number
+  /** the long press fired: the element under the finger then (null = background) */
+  pressed: { el: MapElement | null } | null
+  /** a long press turned into a drag: the mouse handlers drive it */
+  forwarding: boolean
+}
+type Pinch = { kind: 'pinch'; d0: number; cx: number; cy: number; scale: number; tx: number; ty: number }
 type Gesture = {
   mode: 'pan' | 'move' | 'resize' | 'reconnect' | 'marquee' | 'group'
   /** group move: the views that move (outermost selected boxes; children travel with their container) */
@@ -143,6 +164,13 @@ export function DiagramView(props: Props) {
   const host = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
   const fitted = useRef<string | null>(null)
+  const coarse = useMediaQuery(COARSE_QUERY)
+  const fingers = useRef(new Map<number, [number, number]>())
+  const touchG = useRef<Touch1 | Pinch | null>(null)
+  const lastTap = useRef<{ t: number; x: number; y: number } | null>(null)
+  /** when a finger last touched the canvas: the browser's own dblclick / contextmenu after it are ignored */
+  const lastTouch = useRef(0)
+  const [pressHint, setPressHint] = useState<string | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -189,6 +217,7 @@ export function DiagramView(props: Props) {
   const fit = useCallback(() => {
     if (!map || !host.current) return
     const r = host.current.getBoundingClientRect()
+    if (r.width < 60 || r.height < 60) return // not laid out (a hidden pane on a phone)
     const w = r.width - (props.padRight ?? 0)
     const scale = Math.min((w - 40) / map.width, (r.height - 40) / map.height, 1.5)
     setView({ scale, tx: (w - map.width * scale) / 2, ty: Math.max(20, (r.height - map.height * scale) / 2) })
@@ -353,7 +382,7 @@ export function DiagramView(props: Props) {
   }
 
   const resizeHandle = (selEl?.kind === 'node' || selEl?.kind === 'note') && selEl.box && props.onMove && !tool ? selEl.box : null
-  const hk = 7 / view.scale // handle size in diagram units
+  const hk = (coarse ? 14 : 7) / view.scale // handle size in diagram units (bigger for a finger)
 
   /** over the resize handle or an edge-end handle of the selection: those gestures win over a selection rectangle */
   const nearHandle = (p: [number, number]) => {
@@ -583,7 +612,147 @@ export function DiagramView(props: Props) {
     onPick(el)
   }
 
+  // ---- touch (see Touch1): the mouse handlers are replayed with synthetic events for taps and long-press drags
+  const fake = (x: number, y: number, buttons: number) =>
+    ({ clientX: x, clientY: y, button: 0, buttons, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, preventDefault() {} }) as unknown as React.MouseEvent
+  const onCanvas = (t: EventTarget | null) => t === host.current || !!(t as Element | null)?.closest?.('.diagram-canvas')
+  const abortForwarded = () => {
+    gesture.current = null
+    setGhost(null)
+    setGroupGhost(null)
+    setMarquee(null)
+    setDrag(null)
+  }
+  const endTouch1 = () => {
+    const g = touchG.current
+    if (g?.kind === 'one') window.clearTimeout(g.timer)
+    setPressHint(null)
+  }
+  const onPointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch' || !onCanvas(e.target)) return
+    e.preventDefault() // no emulated mouse events: these handlers do it all
+    lastTouch.current = Date.now()
+    host.current?.focus()
+    fingers.current.set(e.pointerId, [e.clientX, e.clientY])
+    const cur = touchG.current
+    if (fingers.current.size === 1) {
+      const g: Touch1 = { kind: 'one', id: e.pointerId, x0: e.clientX, y0: e.clientY, tx: view.tx, ty: view.ty, moved: false, timer: 0, pressed: null, forwarding: false }
+      g.timer = window.setTimeout(() => {
+        if (touchG.current !== g || g.moved || busy) return
+        const p = toDiagram(g.x0, g.y0)
+        const el = tool ? null : hit(p[0], p[1])
+        g.pressed = { el }
+        navigator.vibrate?.(15)
+        // select it first (not on a handle of the selection: that drag resizes / reconnects what is selected)
+        if (el && !nearHandle(p) && !(multi.size > 1 && multi.has(el.uid))) {
+          setMulti(new Set())
+          setSelUid(el.uid)
+          onPick(el)
+        }
+        const canEdit = !!el && el.kind !== 'edge' && !!props.onMove
+        const menu = !!props.onContextMenu && el?.kind !== 'note'
+        setPressHint([canEdit && 'drag to move it', menu && 'release for the menu'].filter(Boolean).join(' · ') || null)
+      }, LONG_PRESS_MS)
+      touchG.current = g
+    } else if (fingers.current.size === 2) {
+      // a second finger: pinch (whatever the first one was doing)
+      if (cur?.kind === 'one') {
+        endTouch1()
+        if (cur.forwarding) abortForwarded()
+      }
+      const [a, b] = [...fingers.current.values()]
+      const r = host.current!.getBoundingClientRect()
+      touchG.current = { kind: 'pinch', d0: Math.max(10, Math.hypot(a[0] - b[0], a[1] - b[1])), cx: (a[0] + b[0]) / 2 - r.left, cy: (a[1] + b[1]) / 2 - r.top, scale: view.scale, tx: view.tx, ty: view.ty }
+    }
+  }
+  const onPointerMove = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch' || !fingers.current.has(e.pointerId)) return
+    fingers.current.set(e.pointerId, [e.clientX, e.clientY])
+    lastTouch.current = Date.now()
+    const g = touchG.current
+    if (g?.kind === 'pinch' && fingers.current.size >= 2) {
+      const [a, b] = [...fingers.current.values()]
+      const r = host.current!.getBoundingClientRect()
+      const cx = (a[0] + b[0]) / 2 - r.left
+      const cy = (a[1] + b[1]) / 2 - r.top
+      const scale = Math.min(6, Math.max(0.1, (g.scale * Math.hypot(a[0] - b[0], a[1] - b[1])) / g.d0))
+      // the diagram point under the starting centre stays under the fingers' centre
+      setView({ scale, tx: cx - ((g.cx - g.tx) / g.scale) * scale, ty: cy - ((g.cy - g.ty) / g.scale) * scale })
+      return
+    }
+    if (g?.kind !== 'one' || g.id !== e.pointerId) return
+    const dx = e.clientX - g.x0
+    const dy = e.clientY - g.y0
+    if (!g.moved && Math.hypot(dx, dy) > TAP_SLOP) {
+      g.moved = true
+      window.clearTimeout(g.timer)
+      if (g.pressed && !busy) {
+        g.forwarding = true
+        setPressHint(null)
+        onMouseDown(fake(g.x0, g.y0, 1))
+      }
+    }
+    if (!g.moved) return
+    if (g.forwarding) onMouseMove(fake(e.clientX, e.clientY, 1))
+    else setView((v) => ({ ...v, tx: g.tx + dx, ty: g.ty + dy }))
+  }
+  const onPointerUp = (e: React.PointerEvent) => {
+    if (e.pointerType !== 'touch' || !fingers.current.has(e.pointerId)) return
+    fingers.current.delete(e.pointerId)
+    lastTouch.current = Date.now()
+    const g = touchG.current
+    const cancelled = e.type === 'pointercancel'
+    if (g?.kind === 'pinch') {
+      // one finger left: it pans on from where it is
+      const rest = [...fingers.current.entries()][0]
+      touchG.current = rest ? { kind: 'one', id: rest[0], x0: rest[1][0], y0: rest[1][1], tx: view.tx, ty: view.ty, moved: true, timer: 0, pressed: null, forwarding: false } : null
+      lastTap.current = null
+      return
+    }
+    if (g?.kind !== 'one' || g.id !== e.pointerId) return
+    endTouch1()
+    touchG.current = null
+    if (g.forwarding) {
+      if (cancelled) abortForwarded()
+      else onMouseUp(fake(e.clientX, e.clientY, 0))
+      return
+    }
+    if (cancelled || g.moved) return
+    if (g.pressed) {
+      if (props.onContextMenu && !tool && g.pressed.el?.kind !== 'note') props.onContextMenu(g.pressed.el, g.x0, g.y0)
+      return
+    }
+    // a tap; a second one soon after at the same spot zooms in (and back to fit when already close)
+    const now = Date.now()
+    const lt = lastTap.current
+    if (!tool && lt && now - lt.t < 320 && Math.hypot(e.clientX - lt.x, e.clientY - lt.y) < 30) {
+      lastTap.current = null
+      if (view.scale >= 2.5) fit()
+      else {
+        const r = host.current!.getBoundingClientRect()
+        const px = e.clientX - r.left
+        const py = e.clientY - r.top
+        setView((v) => {
+          const scale = Math.min(6, v.scale * 2)
+          const f = scale / v.scale
+          return { scale, tx: px - (px - v.tx) * f, ty: py - (py - v.ty) * f }
+        })
+      }
+      return
+    }
+    lastTap.current = { t: now, x: e.clientX, y: e.clientY }
+    onMouseDown(fake(e.clientX, e.clientY, 1))
+    onMouseUp(fake(e.clientX, e.clientY, 0))
+    // others see where we tapped (a finger has no hover to stream)
+    const p = toDiagram(e.clientX, e.clientY)
+    onCursor?.(p[0], p[1])
+  }
+
   const onContextMenu = (e: React.MouseEvent) => {
+    if (Date.now() - lastTouch.current < 1000) {
+      e.preventDefault() // Android's own long-press menu: the touch handlers already handled the long press
+      return
+    }
     if (!props.onContextMenu || tool) return
     e.preventDefault()
     const p = toDiagram(e.clientX, e.clientY)
@@ -637,6 +806,10 @@ export function DiagramView(props: Props) {
       onContextMenu={onContextMenu}
       onMouseMove={onMouseMove}
       onMouseUp={onMouseUp}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerCancel={onPointerUp}
       onAuxClick={(e) => {
         // Linux pastes the primary selection on middle click
         if (e.button === 1) e.preventDefault()
@@ -664,7 +837,7 @@ export function DiagramView(props: Props) {
         else props.onMessage?.(d.targets ? `${toolName} does not show “${t.name ?? t.type}” there` : `still asking ${toolName} where it may go — try again`)
       }}
       onDoubleClick={(e) => {
-        if (tool) return
+        if (tool || Date.now() - lastTouch.current < 1000) return // a double tap zooms (touch handlers)
         const p = toDiagram(e.clientX, e.clientY)
         startRename(hit(p[0], p[1]))
       }}
@@ -887,6 +1060,7 @@ export function DiagramView(props: Props) {
           </button>
         </div>
       )}
+      {pressHint && !drag && <div className="hover-tip tool-tip press-hint">{pressHint}</div>}
       {drag && (treeDrag || moveStatus || g0?.mode === 'reconnect') && (
         <div className="hover-tip tool-tip">
           {drag.targets === null
