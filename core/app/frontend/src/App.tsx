@@ -25,6 +25,7 @@ import { Splitter, useStoredFlag, useStoredWidth } from './Splitter'
 import { ResourcesPanel } from './Resources'
 import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, setInstanceState } from './base'
 import { Lobby } from './Lobby'
+import { ReportIssue } from './ReportIssue'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
 import { linkFor, parseHash, shareLink, writeRoute, type Route as LinkRoute } from './deeplink'
@@ -850,6 +851,7 @@ function Workbench() {
             <Undo2 size={15} /> <span className="lbl">Undo</span>
           </button>
         </div>
+        <ReportIssue view={diagram ? 'diagram' : 'home'} />
         <PeersButton variant={mobile ? 'count' : 'avatars'} peers={peers} user={user} diagrams={diagrams} onFollow={follow} onRename={() => setUserState(null)} />
         <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.model}>
           ● <span className="lbl">{status ? `${status.tool ?? 'puppet'}${status.ok ? '' : ' down'}` : '…'}</span>

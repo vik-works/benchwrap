@@ -8,6 +8,10 @@
 #   core/lobby/deploy/eddie/deploy.sh --images   also load capella-puppet:latest and papyrus-puppet:latest into benchwrap's podman
 #   core/lobby/deploy/eddie/deploy.sh --models   also (re)ship the pristine models (IFE prepared like fresh.sh)
 #   core/lobby/deploy/eddie/deploy.sh --caddy    also install the Caddy snippets + sandbox-demo (keeps the switch states)
+#   core/lobby/deploy/eddie/deploy.sh --reporter also build (podman, HEAD's core/reporter) and install the "Report an issue"
+#                                                relay: /usr/local/lib/benchwrap-reporter/, the system unit
+#                                                benchwrap-reporter; the operator creates its token and room id once
+#                                                (core/reporter/SETUP.md)
 #   core/lobby/deploy/eddie/deploy.sh --setup    first time: the service account, /srv dirs, egress firewall, slice limits
 #
 # Layout on eddie:
@@ -26,8 +30,8 @@ HOST=${EDDIE:-eddie}
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 HERE=$ROOT/core/lobby/deploy/eddie
 cd "$ROOT"
-images=0 models=0 caddy=0 setup=0
-for a in "$@"; do case $a in --images) images=1;; --models) models=1;; --caddy) caddy=1;; --setup) setup=1;;
+images=0 models=0 caddy=0 setup=0 reporter=0
+for a in "$@"; do case $a in --images) images=1;; --models) models=1;; --caddy) caddy=1;; --setup) setup=1;; --reporter) reporter=1;;
   *) echo "unknown option $a" >&2; exit 2;; esac; done
 [ -z "$(git status --porcelain --untracked-files=no)" ] || echo "note: uncommitted changes are NOT deployed (HEAD is)"
 AS_BW='sudo -u benchwrap env XDG_RUNTIME_DIR=/run/user/$(id -u benchwrap)'
@@ -81,6 +85,29 @@ if [ $caddy = 1 ]; then
     [ -L /etc/caddy/sandbox/benchwrap.caddy ] || sudo ln -sfn benchwrap.off.caddy /etc/caddy/sandbox/benchwrap.caddy
     sudo install -m 755 sandbox-demo /usr/local/sbin/sandbox-demo; rm sandbox-demo
     sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && sudo systemctl reload caddy && sudo sandbox-demo status'
+fi
+
+if [ $reporter = 1 ]; then
+  # HEAD's sources, as for the rest; a static binary, so eddie needs no Go
+  rt=$(mktemp -d)
+  git archive --format=tar HEAD core/reporter | tar -x -C "$rt"
+  GOARCH=${REPORTER_GOARCH:-amd64} "$rt/core/reporter/build.sh" >/dev/null
+  scp -q "$rt/core/reporter/build/benchwrap-reporter" "$HERE/benchwrap-reporter.service" "$HOST":/tmp/
+  rm -rf "$rt"
+  ssh "$HOST" 'set -e; cd /tmp
+    sudo install -d -o root -g root -m 755 /usr/local/lib/benchwrap-reporter /etc/benchwrap-reporter
+    sudo install -o root -g root -m 755 benchwrap-reporter /usr/local/lib/benchwrap-reporter/benchwrap-reporter
+    sudo install -o root -g root -m 644 benchwrap-reporter.service /etc/systemd/system/benchwrap-reporter.service
+    rm benchwrap-reporter benchwrap-reporter.service
+    sudo systemctl daemon-reload && sudo systemctl enable benchwrap-reporter
+    if sudo test -s /etc/benchwrap-reporter/matrix-token && sudo test -s /etc/benchwrap-reporter/env; then
+      sudo systemctl restart benchwrap-reporter
+      for i in $(seq 10); do curl -sf localhost:8793/token >/dev/null && break; sleep 1; done
+      if curl -sf localhost:8793/token >/dev/null; then echo "reporter: up"
+      else sudo journalctl -u benchwrap-reporter -n 15 --no-pager >&2; exit 1; fi
+    else
+      echo "reporter: installed, not started: create /etc/benchwrap-reporter/matrix-token and env (core/reporter/SETUP.md)"
+    fi'
 fi
 
 scp -q "$HERE/benchwrap-lobby.service" "$HOST":/tmp/benchwrap-lobby.service

@@ -7,6 +7,7 @@ import { Boxes, CircleAlert, LogIn, Loader2, Users } from 'lucide-react'
 import { lobbyApi, lobbyRoot } from './base'
 import { Avatar } from './Avatar'
 import { getUser, setUser } from './identity'
+import { ReportIssue } from './ReportIssue'
 
 /** The lobby's API (core/lobby): the models on offer, their instances, who is in. */
 export type LobbyModel = {
@@ -171,6 +172,7 @@ export function Lobby() {
           BenchWrap<span className="dim"> · Sandbox</span>
         </div>
         <span style={{ flex: 1 }} />
+        <ReportIssue view="lobby" />
         <div className="lobby-me">
           {me ? (
             <>
