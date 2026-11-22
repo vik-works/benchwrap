@@ -10,7 +10,7 @@
 BENCHWRAP_PUBLIC_AGENT = "1"
 AGENT_BASE_URL = "http://127.0.0.1:8085/v1"
 AGENT_MODEL = "qwen3.8-27b-nvfp4"
-AGENT_THINKING = "on"
+AGENT_THINKING = "plan"  # think only when planning (agent_eval: same pass rate, median 3.5 s instead of 5.7 s)
 AGENT_THINK_BUDGET = "2048"
 AGENT_ALLOW_OVERRIDE = "0"
 AGENT_LABEL = "Running on vik.works infrastructure, subject to availability"
