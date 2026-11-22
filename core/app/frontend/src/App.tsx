@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, CircleAlert, Eye, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, Users, WandSparkles, Workflow, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, CircleAlert, Eye, Link2, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, Users, WandSparkles, Workflow, X } from 'lucide-react'
 import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
 import { makeTool, ToolContext } from './tool'
 import { FilterMenu } from './FilterMenu'
@@ -27,6 +27,7 @@ import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, setInstanceState
 import { Lobby } from './Lobby'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
+import { linkFor, parseHash, shareLink, writeRoute, type Route as LinkRoute } from './deeplink'
 
 const LEFT_W = 340
 const RIGHT_W = 380
@@ -45,6 +46,24 @@ function Workbench() {
   // phone (MOBILE_QUERY): one pane at a time, picked in the bottom bar; desktop shows all three columns
   const mobile = useMediaQuery(MOBILE_QUERY)
   const [pane, setPane] = useState<'left' | 'main' | 'right'>('main')
+  // deep links (#/diagram/<uid>?sel=<id>, #/object/<id>, &model=<handle>): the page's own one waits for the
+  // backend (status, diagram list, root models); back / forward and edited hashes come through the same way
+  const [pendingRoute, setPendingRoute] = useState<LinkRoute | null>(() => {
+    const r = parseHash(location.hash)
+    return r.kind === 'home' && !r.model ? null : r
+  })
+  const [diagramsLoaded, setDiagramsLoaded] = useState(false)
+  /** a link for another root model than the open one: switching affects everyone here, so ask */
+  const [modelAsk, setModelAsk] = useState<LinkRoute | null>(null)
+  const [applying, setApplying] = useState(false)
+  const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+  const toastTimer = useRef<number | undefined>(undefined)
+  const showToast = useCallback((msg: string, ms = 3500) => {
+    setToast(msg)
+    window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(null), ms)
+  }, [])
   /** open a diagram (or table); on a phone that also brings its pane to the front */
   const openDiagram = useCallback((uid: string | null) => {
     setDiagram(uid)
@@ -160,6 +179,7 @@ function Workbench() {
       .diagrams()
       .then((ds) => {
         setDiagrams(ds)
+        setDiagramsLoaded(true)
         // the app starts on Home (Capella's activity explorer as an index, or the diagram list); recent diagrams are listed there
       })
       .catch((e) => setLog(String(e)))
@@ -267,7 +287,13 @@ function Workbench() {
     const resync = () => {
       handle({ type: 'reset' })
       api.status().then(setStatus).catch(() => {})
-      api.diagrams().then(setDiagrams).catch(() => {})
+      api
+        .diagrams()
+        .then((ds) => {
+          setDiagrams(ds)
+          setDiagramsLoaded(true)
+        })
+        .catch(() => {})
     }
     const connect = () => {
       if (closed) return
@@ -335,7 +361,14 @@ function Workbench() {
         setResources(null)
         setStatus((s) => (s ? { ...s, model: e.model } : s)) // remounts the tree before the reset
         api.status().then(setStatus).catch(() => {})
-        api.diagrams().then(setDiagrams).catch(() => {})
+        setDiagramsLoaded(false) // a deep link waiting for this model checks its diagrams against the new list
+        api
+          .diagrams()
+          .then((ds) => {
+            setDiagrams(ds)
+            setDiagramsLoaded(true)
+          })
+          .catch(() => {})
         setResourcesVersion((v) => v + 1)
         setLog(`opened ${e.model.split('/').pop()}`)
         return
@@ -474,6 +507,121 @@ function Workbench() {
   }
   const filterName = (id: string) => filterDefs.find((f) => f.id === id)?.name ?? id
 
+  // ---- deep links
+  const diagramsRef = useRef(diagrams)
+  diagramsRef.current = diagrams
+  /** the route as the model handle goes into links: only when the backend serves several root models */
+  const linkModel = hasResources && rootModels.length > 1 ? (status?.model ?? undefined) : undefined
+  const applyRoute = useCallback(
+    async (r: LinkRoute) => {
+      setApplying(true)
+      try {
+        if (r.kind === 'home') {
+          setDiagram(null)
+          setSelectedId(null)
+          setPane('main')
+          return
+        }
+        if (r.kind === 'diagram') {
+          if (!diagramsRef.current.some((d) => d.uid === r.uid)) {
+            showToast('That diagram no longer exists')
+            setDiagram(null)
+            setPane('main')
+            writeRoute({ kind: 'home' }, false)
+            return
+          }
+          setDiagram(r.uid)
+          setPane('main')
+          if (!r.sel) {
+            setSelectedId(null)
+            return
+          }
+          try {
+            await api.object(r.sel)
+          } catch {
+            showToast('That element no longer exists')
+            setSelectedId(null)
+            writeRoute({ ...r, sel: undefined }, false)
+            return
+          }
+          void selectAndReveal(r.sel)
+          setFocus({ id: r.sel, nonce: Date.now() })
+          return
+        }
+        try {
+          await api.object(r.id)
+        } catch {
+          showToast('That element no longer exists')
+          writeRoute({ kind: 'home' }, false)
+          return
+        }
+        setDiagram(null)
+        void selectAndReveal(r.id)
+        setPane('right')
+      } finally {
+        setApplying(false)
+      }
+    },
+    [selectAndReveal, showToast],
+  )
+  /** the model a link's "Open it" is switching to: its route waits for the switch */
+  const linkSwitch = useRef<string | null>(null)
+  useEffect(() => {
+    if (!pendingRoute || !status?.ok || !diagramsLoaded) return
+    const r = pendingRoute
+    if (r.model && hasResources && status.model !== r.model) {
+      if (!rootModels.length || linkSwitch.current === r.model) return // not known yet, or switching to it now
+      setPendingRoute(null)
+      if (rootModels.some((m) => m.model === r.model)) setModelAsk(r)
+      else showToast(`That link is for the model ${r.model}, which this workspace does not have`)
+      return
+    }
+    linkSwitch.current = null
+    setPendingRoute(null)
+    void applyRoute(r)
+  }, [pendingRoute, status, diagramsLoaded, rootModels, hasResources, applyRoute, showToast])
+  // back / forward, or a hash typed into the address bar
+  const lastHash = useRef(location.hash)
+  useEffect(() => {
+    const on = () => {
+      if (location.hash === lastHash.current) return // popstate and hashchange for the same step
+      lastHash.current = location.hash
+      setModelAsk(null)
+      setPendingRoute(parseHash(location.hash))
+    }
+    window.addEventListener('popstate', on)
+    window.addEventListener('hashchange', on)
+    return () => {
+      window.removeEventListener('popstate', on)
+      window.removeEventListener('hashchange', on)
+    }
+  }, [])
+  // the URL follows what is shown: opening another diagram is a new history entry (Back returns), a selection replaces it
+  useEffect(() => {
+    if (pendingRoute || modelAsk || applying || !status?.ok) return
+    const r: LinkRoute = diagram
+      ? { kind: 'diagram', uid: diagram, sel: selectedId ?? undefined, model: linkModel }
+      : selectedId
+        ? { kind: 'object', id: selectedId, model: linkModel }
+        : { kind: 'home', model: linkModel }
+    const prev = parseHash(location.hash)
+    const prevDiagram = prev.kind === 'diagram' ? prev.uid : null
+    writeRoute(r, prevDiagram !== diagram)
+    lastHash.current = location.hash
+  }, [diagram, selectedId, linkModel, pendingRoute, modelAsk, applying, status?.ok])
+
+  /** a link to an element: on the open diagram when it is shown there, else on its own */
+  const elementRoute = (id: string): LinkRoute =>
+    diagram && diagramIds.current.has(id) ? { kind: 'diagram', uid: diagram, sel: id, model: linkModel } : { kind: 'object', id, model: linkModel }
+  const copyLink = async (r: LinkRoute, title: string) => {
+    const url = linkFor(r)
+    const res = await shareLink(url, title, mobile)
+    if (res === 'failed') showToast(`Copy this link: ${url}`, 12000)
+    else showToast(res === 'shared' ? 'Link shared' : 'Link copied')
+  }
+  const currentRoute = (): LinkRoute =>
+    diagram ? { kind: 'diagram', uid: diagram, sel: selectedId ?? undefined, model: linkModel } : selectedId ? { kind: 'object', id: selectedId, model: linkModel } : { kind: 'home', model: linkModel }
+
   const onPick = useCallback(
     (el: MapElement | null) => {
       if (!el) {
@@ -578,6 +726,7 @@ function Workbench() {
     <>
       <button
         disabled={!elkAllowed || !!busy}
+        aria-label="Auto layout"
         title={elkAllowed ? 'Lay out this diagram with ELK and write it back into the Sirius notation' : 'not for sequence diagrams'}
         onClick={() =>
           run('ELK layout', async () => {
@@ -589,10 +738,11 @@ function Workbench() {
           })
         }
       >
-        <WandSparkles size={15} /> {busy === 'ELK layout' ? 'Laying out…' : 'Auto layout'}
+        <WandSparkles size={15} /> <span className="lbl">{busy === 'ELK layout' ? 'Laying out…' : 'Auto layout'}</span>
       </button>
       <button
         disabled={!elkAllowed || !!busy}
+        aria-label="Route edges"
         title="Re-route every edge around the boxes as they are (libavoid); boxes do not move"
         onClick={() =>
           run('Route edges', async () => {
@@ -601,7 +751,7 @@ function Workbench() {
           })
         }
       >
-        <Route size={15} /> {busy === 'Route edges' ? 'Routing…' : 'Route edges'}
+        <Route size={15} /> <span className="lbl">{busy === 'Route edges' ? 'Routing…' : 'Route edges'}</span>
       </button>
     </>
   )
@@ -650,6 +800,14 @@ function Workbench() {
           </select>
         )}
         <div className="title">{current ? current.name : diagram ? '…' : 'Home'}</div>
+        <button
+          className="link-btn"
+          title="Copy a link to what is shown here (the diagram and the selected element)"
+          aria-label="Copy link"
+          onClick={() => void copyLink(currentRoute(), current?.name ?? 'BenchWrap')}
+        >
+          <Link2 size={15} /> <span className="lbl">Copy link</span>
+        </button>
         <div className="actions">
           <button
             disabled={!!busy}
@@ -799,6 +957,8 @@ function Workbench() {
             version={version}
             selectedId={selectedId}
             onPick={onPick}
+            focus={focus}
+            onCopyLink={(id) => void copyLink(id ? { kind: 'diagram', uid: diagram, sel: id, model: linkModel } : { kind: 'diagram', uid: diagram, model: linkModel }, current?.name ?? 'diagram')}
             peers={peersHere.map((p) => ({ client: p.client, user: p.user, selection: p.selection }))}
             cursors={peerCursors}
             onCursor={sendCursor}
@@ -827,7 +987,30 @@ function Workbench() {
           />
         )}
       </main>
-      {treeMenu && <ContextMenu x={treeMenu.x} y={treeMenu.y} title={treeMenu.title} target={treeMenu.target} onPick={onTreeMenuPick} onClose={() => setTreeMenu(null)} />}
+      {treeMenu && (
+        <ContextMenu
+          x={treeMenu.x}
+          y={treeMenu.y}
+          title={treeMenu.title}
+          target={treeMenu.target}
+          extra={
+            treeMenu.item.kind === 'group'
+              ? undefined
+              : [
+                  {
+                    label: treeMenu.item.kind === 'representation' ? 'Copy link to this diagram' : 'Copy link to this element',
+                    icon: <Link2 size={13} />,
+                    onPick: () => {
+                      const it = treeMenu.item
+                      void copyLink(it.kind === 'representation' ? { kind: 'diagram', uid: it.id, model: linkModel } : { kind: 'object', id: it.id, model: linkModel }, it.name || it.type || 'element')
+                    },
+                  },
+                ]
+          }
+          onPick={onTreeMenuPick}
+          onClose={() => setTreeMenu(null)}
+        />
+      )}
       {treeDeleting && (
         <div className="modal-back" onMouseDown={() => setTreeDeleting(null)}>
           <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
@@ -913,6 +1096,7 @@ function Workbench() {
             void selectAndReveal(id)
             setPane('left') // phone: "Show in tree" brings the tree to the front (no-op on desktop)
           }}
+          onCopyLink={(id, name) => void copyLink(elementRoute(id), name)}
           resource={obj?.resource ? resourceMap.get(obj.resource) : undefined}
           rootModels={rootModels}
           onOpenModel={(m) => void switchModel(m)}
@@ -932,6 +1116,44 @@ function Workbench() {
       </aside>
 
       {instanceDown && <InstanceDown state={instanceDown} />}
+      {modelAsk && (
+        <div className="link-ask" role="alert">
+          <span>
+            This link is for the model <b>{rootModels.find((m) => m.model === modelAsk.model)?.name ?? modelAsk.model}</b>. Open it? (The model switches for everyone
+            working here.)
+          </span>
+          <button
+            className="primary"
+            onClick={() => {
+              const r = modelAsk
+              setModelAsk(null)
+              linkSwitch.current = r.model!
+              setPendingRoute(r) // applied once the backend reports the other model
+              void switchModel(r.model!).then(() =>
+                api
+                  .status()
+                  .then((st) => {
+                    setStatus(st)
+                    if (st.model !== r.model) {
+                      // the switch did not happen (the error is in the status line): drop the link
+                      linkSwitch.current = null
+                      setPendingRoute(null)
+                    }
+                  })
+                  .catch(() => {}),
+              )
+            }}
+          >
+            Open it
+          </button>
+          <button onClick={() => setModelAsk(null)}>Stay here</button>
+        </div>
+      )}
+      {toast && (
+        <div className="toast" role="status" onClick={() => setToast(null)}>
+          {toast}
+        </div>
+      )}
       {!user && lobbyUser !== undefined && <NameDialog onDone={(n) => {
         storeUser(n)
         setUserState(n)

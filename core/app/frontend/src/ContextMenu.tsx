@@ -9,8 +9,11 @@ import { isCoarse } from './mobile'
 import { api, type ToolMenuItem, type MenuRunResult, type MenuTarget } from './api'
 
 export type MenuRequest = { x: number; y: number; title: string; target: MenuTarget }
+/** the browser's own entries, above Capella's (e.g. "Copy link") */
+export type ExtraItem = { label: string; icon?: React.ReactNode; onPick: () => void }
 
 type Props = MenuRequest & {
+  extra?: ExtraItem[]
   onPick: (path: string[], item: ToolMenuItem) => void
   onClose: () => void
 }
@@ -24,7 +27,7 @@ let touchedAt = 0
  * Capella's own context menu for a tree element or a diagram view, as the puppet reads it from the real workbench:
  * same items, same order, same enablement. What the browser can't do yet stays visible, greyed, with a lock.
  */
-export function ContextMenu({ x, y, title, target, onPick, onClose }: Props) {
+export function ContextMenu({ x, y, title, target, extra, onPick, onClose }: Props) {
   const [items, setItems] = useState<ToolMenuItem[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -74,6 +77,25 @@ export function ContextMenu({ x, y, title, target, onPick, onClose }: Props) {
       onPointerDownCapture={(e) => e.pointerType === 'touch' && (touchedAt = Date.now())}
     >
       <div className="cmenu-title" title={title}>{title}</div>
+      {!!extra?.length && (
+        <ul className="cmenu-list cmenu-extra">
+          {extra.map((it) => (
+            <li
+              key={it.label}
+              className="cmenu-item"
+              onClick={(e) => {
+                e.stopPropagation()
+                onClose()
+                it.onPick()
+              }}
+            >
+              <span className="cmenu-check">{it.icon}</span>
+              <span className="cmenu-label">{it.label}</span>
+            </li>
+          ))}
+          <li className="cmenu-sep" />
+        </ul>
+      )}
       {err && <div className="cmenu-note error">{err}</div>}
       {!items && !err && <div className="cmenu-note muted">asking Capella…</div>}
       {items && <MenuList items={items} path={[]} onPick={onPick} />}

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState } from 'react'
-import { Check, FileText, Lock as LockIcon, LocateFixed, Pencil, Replace } from 'lucide-react'
+import { Check, FileText, Link2, Lock as LockIcon, LocateFixed, Pencil, Replace } from 'lucide-react'
 import { api, clientId, type BrowseResult, type Conflict, type Lock, type ModelResource, type ObjectProps, type Ref, type RootModel } from './api'
 import { Icon } from './Icon'
 import { Avatar } from './Avatar'
@@ -20,6 +20,8 @@ type Props = {
   error: string | null
   browse: { data: BrowseResult | null; loading: boolean; error: string | null }
   onReveal: (id: string) => void
+  /** copy (or share) a link to this element */
+  onCopyLink?: (id: string, name: string) => void
   /** other people who have this element selected */
   alsoHere?: string[]
   /** the edit lease on this element, whoever holds it */
@@ -43,7 +45,7 @@ export function Properties(props: Props) {
 
 type Attr = ObjectProps['attributes'][number]
 
-function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSelect, onOpenRepresentation, onCreatedDiagram, resource, rootModels, onOpenModel }: Props & { obj: ObjectProps }) {
+function ObjectView({ obj, loading, browse, onReveal, onCopyLink, alsoHere = [], lock, onSelect, onOpenRepresentation, onCreatedDiagram, resource, rootModels, onOpenModel }: Props & { obj: ObjectProps }) {
   const tool = useTool()
   const [editing, setEditing] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
@@ -153,9 +155,16 @@ function ObjectView({ obj, loading, browse, onReveal, alsoHere = [], lock, onSel
             {obj.type} <span className="dim">· {obj.package}</span>
           </div>
         </div>
-        <button className="reveal-btn" title="Show in the model tree" onClick={() => onReveal(obj.id)}>
-          <LocateFixed size={13} /> Show in tree
-        </button>
+        <div className="props-head-btns">
+          <button className="reveal-btn" title="Show in the model tree" onClick={() => onReveal(obj.id)}>
+            <LocateFixed size={13} /> Show in tree
+          </button>
+          {onCopyLink && (
+            <button className="reveal-btn" title="Copy a link that opens this element (on its diagram when one is open)" onClick={() => onCopyLink(obj.id, obj.name || obj.type)}>
+              <Link2 size={13} /> Copy link
+            </button>
+          )}
+        </div>
       </div>
 
       {readOnly && (

@@ -692,8 +692,14 @@ aside.left .tabs { container: sidetabs / inline-size; }
   .app.mobile .notice-actions button { min-height: 36px; }
 
   /* diagram: bars fit the width, the palette and the step outline are sheets over the diagram */
-  .diagram-bar { max-width: calc(100% - 118px); left: 8px; top: 8px; }
-  .diagram-bar button { height: 36px; min-width: 36px; flex: none; }
+  .diagram-bar { max-width: calc(100% - 58px); left: 8px; top: 8px; }
+  /* icon-only buttons on the diagram (names in title / aria-label) */
+  .diagram-bar .lbl, .palette-toggle .lbl, .panel-toggles .lbl { display: none; }
+  .palette-toggle, .panel-toggles button { min-width: 42px; min-height: 42px !important; justify-content: center; padding: 0 8px; }
+  .diagram-bar { gap: 2px; padding: 2px 3px; }
+  .diagram-bar button { height: 36px; min-width: 34px; flex: none; padding: 0 6px; }
+  .diagram-bar button.zoom { min-width: 40px; padding: 0 4px; }
+  .diagram-bar .sep { margin: 0 1px; }
   .diagram-bar button:first-child, .diagram-bar button:nth-child(2) { display: none; } /* pan / select: a finger always pans */
   .diagram-bar button:first-child + button + .sep { display: none; }
   .palette-toggle, .panel-toggles { top: 8px; right: 8px; }
@@ -739,4 +745,20 @@ aside.left .tabs { container: sidetabs / inline-size; }
   .lobby-grid { grid-template-columns: 1fr; }
   .lobby-card button { min-height: 40px; }
   .lobby-body { padding: 18px 12px 32px; }
+}
+
+/* ---- deep links: copy-link buttons, the "link for another model" banner, toasts */
+.props-head-btns { display: flex; flex-direction: column; gap: 4px; align-self: flex-start; }
+.link-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 8px; color: var(--muted); flex: none; }
+.cmenu-extra { max-height: none !important; }
+.toast { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); z-index: 300; max-width: calc(100vw - 32px); padding: 8px 14px; border-radius: 8px;
+  background: #1d2330; color: #fff; box-shadow: 0 8px 24px rgba(0,0,0,.2); overflow-wrap: anywhere; user-select: text; }
+.link-ask { position: fixed; left: 50%; top: 58px; transform: translateX(-50%); z-index: 95; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center;
+  max-width: calc(100vw - 32px); padding: 10px 14px; border-radius: 8px; background: var(--accent-soft); border: 1px solid #c4d7f7; color: #1e4a99; box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+.link-ask button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+@media (max-width: 760px) {
+  .toast { bottom: calc(96px + env(safe-area-inset-bottom)); }
+  .app.mobile .link-btn { min-width: 40px; min-height: 40px; justify-content: center; }
+  .app.mobile .link-btn .lbl { display: none; }
+  .link-ask button { min-height: 40px; }
 }

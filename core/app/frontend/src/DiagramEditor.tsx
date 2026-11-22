@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState } from 'react'
-import { Check, CheckCheck, EyeOff, ListOrdered, Palette as PaletteIcon, Trash2, X } from 'lucide-react'
+import { Check, CheckCheck, EyeOff, Link2, ListOrdered, Palette as PaletteIcon, Trash2, X } from 'lucide-react'
 import { api, type DialogItem, type Interaction, type MapElement, type Palette as PaletteData, type PaletteTool, type ToolResult } from './api'
 import { DiagramView, type PeerCursor, type PeerMark, type ToolMode } from './DiagramView'
 import { Icon } from './Icon'
@@ -40,6 +40,10 @@ type Props = {
   onNewDiagram?: (semanticId: string, kind: string) => void
   /** diagram name, for the context menu's title on the background */
   name?: string
+  /** centre this model element's view once (a deep link's ?sel=) */
+  focus?: { id: string; nonce: number } | null
+  /** context menu ▸ Copy link: to this element on this diagram (null = the diagram itself) */
+  onCopyLink?: (semanticId: string | null) => void
 }
 
 /** Not a Sirius tool: a GMF note, available on every diagram (like the desktop palette's Note). */
@@ -392,13 +396,13 @@ export function DiagramEditor(props: Props) {
       {props.sequence ? (
         <div className="panel-toggles">
           {has('scenario') && (
-            <button className={stepsShown ? 'on' : ''} onClick={() => pickSeqPanel('steps')} title="The scenario as Capella orders it: lifelines and events">
-              <ListOrdered size={15} /> Steps
+            <button className={stepsShown ? 'on' : ''} aria-label="Steps" onClick={() => pickSeqPanel('steps')} title="The scenario as Capella orders it: lifelines and events">
+              <ListOrdered size={15} /> <span className="lbl">Steps</span>
             </button>
           )}
           {paletteAvailable && (
-            <button className={paletteShown ? 'on' : ''} onClick={() => pickSeqPanel('palette')} title="Palette (notes)">
-              <PaletteIcon size={15} /> Palette
+            <button className={paletteShown ? 'on' : ''} aria-label="Palette" onClick={() => pickSeqPanel('palette')} title="Palette (notes)">
+              <PaletteIcon size={15} /> <span className="lbl">Palette</span>
             </button>
           )}
         </div>
@@ -411,8 +415,9 @@ export function DiagramEditor(props: Props) {
               localStorage.setItem('puppet.palette.hidden', showPalette ? '1' : '0')
             }}
             title={`${toolInfo.name}'s palette for this diagram`}
+            aria-label="Palette"
           >
-            <PaletteIcon size={15} /> Palette
+            <PaletteIcon size={15} /> <span className="lbl">Palette</span>
           </button>
         )
       )}
@@ -437,7 +442,27 @@ export function DiagramEditor(props: Props) {
         />
       )}
 
-      {menu && <ContextMenu x={menu.x} y={menu.y} title={menu.title} target={menu.target} onPick={onMenuPick} onClose={() => setMenu(null)} />}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          title={menu.title}
+          target={menu.target}
+          extra={
+            props.onCopyLink
+              ? [
+                  {
+                    label: menu.el ? 'Copy link to this element' : 'Copy link to this diagram',
+                    icon: <Link2 size={13} />,
+                    onPick: () => props.onCopyLink!(menu.el ? (menu.el.semanticId ?? menu.el.targetId ?? null) : null),
+                  },
+                ]
+              : undefined
+          }
+          onPick={onMenuPick}
+          onClose={() => setMenu(null)}
+        />
+      )}
       {deleting?.kind === 'note' && (
         <div className="modal-back" onMouseDown={() => setDeleting(null)}>
           <div className="modal" onMouseDown={(e) => e.stopPropagation()}>

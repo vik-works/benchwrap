@@ -59,6 +59,8 @@ type Props = {
   onMoveMany?: (moves: { el: MapElement; box: Box }[]) => void
   /** select these model elements' views (e.g. what Capella Select ▸ … picked); nonce re-applies the same list */
   selectSemantic?: { ids: string[]; nonce: number } | null
+  /** centre this model element's view once per nonce (a deep link's ?sel=), at a readable zoom */
+  focus?: { id: string; nonce: number } | null
 }
 
 /** A drag in progress that asks Capella where it may end: moving a view, a tree element, or an edge end. */
@@ -775,6 +777,24 @@ export function DiagramView(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.selectSemantic?.nonce, map])
 
+  // a deep link's element: its view selected and in the middle (after the first fit, which ran in a layout effect)
+  const focused = useRef(0)
+  useEffect(() => {
+    const f = props.focus
+    if (!f || !map || focused.current === f.nonce || !host.current) return
+    const el = map.elements.find((e) => (e.semanticId === f.id || e.targetId === f.id) && e.box) ?? map.elements.find((e) => e.semanticId === f.id || e.targetId === f.id)
+    focused.current = f.nonce
+    if (!el) return
+    setSelUid(el.uid)
+    const [cx, cy] = center(el)
+    const r = host.current.getBoundingClientRect()
+    if (r.width < 60) return
+    setView((v) => {
+      const scale = Math.min(1.5, Math.max(v.scale, 0.8))
+      return { scale, tx: r.width / 2 - cx * scale, ty: r.height / 2 - cy * scale }
+    })
+  }, [props.focus, map])
+
   /** moving a view: same container = plain move; another one = a Capella drop, if it accepts it */
   function dropStatus(el: MapElement, d: Drag): 'move' | 'drop' | 'none' | 'pending' {
     const over = d.over ?? ''
@@ -1100,10 +1120,11 @@ export function DiagramView(props: Props) {
         {props.onUnpinAll && <span className="sep" />}
         {props.onUnpinAll && map && map.elements.some((e) => e.pinned) && (
           <button
+            aria-label="Unpin all"
             title="Pinned elements keep their place in automatic layouts. Desktop Capella pins whatever was placed by hand, so older diagrams are mostly pinned."
             onClick={() => props.onUnpinAll!(map.elements.filter((e) => e.pinned).map((e) => e.uid))}
           >
-            <PinOff size={15} /> Unpin all ({map.elements.filter((e) => e.pinned).length})
+            <PinOff size={15} /> <span><span className="lbl">Unpin all </span>({map.elements.filter((e) => e.pinned).length})</span>
           </button>
         )}
       </div>
