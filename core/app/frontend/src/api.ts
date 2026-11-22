@@ -294,7 +294,12 @@ export type MenuTarget = { where: 'tree'; target: string } | { where: 'diagram';
 export type MenuRunResult = { changed: boolean; created?: string[]; selection: string[]; text: string | null; interactions: Interaction[] }
 
 /** The modelling assistant (backend agent.py): plan -> approve -> apply -> verify. */
-export type AgentStep = { op: 'create' | 'rename' | 'set' | 'delete'; ref?: string; parent?: string; type?: string; name?: string; id?: string; feature?: string; value?: string; why?: string; label?: string }
+export type AgentStep = {
+  op: 'create' | 'rename' | 'set' | 'delete' | 'link' | 'unlink' | 'connect' | 'diagram' | 'scenario'
+  ref?: string; parent?: string; type?: string; name?: string; id?: string; feature?: string; value?: string; why?: string; label?: string
+  /** link/unlink: involves | allocates | available_in; connect: kind = functional_exchange | component_exchange | transition; diagram: kind = the diagram kind */
+  relation?: string; kind?: string; source?: string; target?: string; trigger?: string; elements?: string[]
+}
 export type AgentTraceTurn = { turn: number; llm_s: number; out?: number; text: string | null; calls: { name: string; args: string }[]; plan_ok?: boolean; plan_problems?: string[] }
 export type AgentNeeds = { understanding: string; assumptions: string[]; questions: string[]; elements?: { id: string; name?: string; type?: string; layer?: string }[] }
 export type AgentPlanResult =
@@ -302,7 +307,7 @@ export type AgentPlanResult =
   | { kind: 'plan'; plan: { summary: string; steps: AgentStep[]; assumptions?: string[] }; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'answer'; text: string; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'error'; error: string; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
-export type AgentApplied = { results: { step: number; ok: boolean; id?: string; error?: string }[]; refs: Record<string, string>; done: boolean }
+export type AgentApplied = { results: { step: number; ok: boolean; id?: string; error?: string; diagram?: string; notShown?: { id: string; name?: string; reason?: string }[] }[]; refs: Record<string, string>; done: boolean }
 export type AgentVerified = { checks: { step: number; ok: boolean; detail: string }[]; ok: boolean; verdict: string | null }
 
 async function json<T>(r: Response): Promise<T> {

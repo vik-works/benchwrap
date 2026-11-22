@@ -1113,6 +1113,7 @@ function Workbench() {
             diagram={diagram}
             selectedId={selectedId}
             onSelect={selectAndReveal}
+            onOpenDiagram={openDiagram}
             onChanged={(msg) => {
               setLog(msg)
               setVersion((v) => v + 1)

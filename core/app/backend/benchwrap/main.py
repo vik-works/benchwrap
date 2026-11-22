@@ -840,11 +840,12 @@ def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str 
         problems = agent._check_plan(puppet, tool(), {"steps": steps})
         if problems:
             raise HTTPException(422, "; ".join(problems)[:1000])
-    ids = [s.get(k) for s in steps for k in ("id", "parent") if s.get(k) and not str(s.get(k)).startswith("$")]
+    ids = [s.get(k) for s in steps for k in ("id", "parent", "source", "target")
+           if isinstance(s.get(k), str) and s.get(k) and not str(s.get(k)).startswith("$")]
     refused = _locked_by_other(ids, x_client_id)
     if refused:
         return refused
-    return agent.apply(puppet, tool(), steps, x_client_id, x_user)
+    return agent.apply(puppet, tool(), steps, x_client_id, x_user, compose=compose_diagram)
 
 
 @app.post("/api/agent/verify")

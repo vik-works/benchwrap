@@ -32,6 +32,8 @@ Steps: {"op":"create","ref":"f1","parent":"<id or $ref>","type":"<one of can_cre
 {"op":"delete","id":"..."}. A later step may use "$f1" for the element step "f1" creates: a new element with
 a new child is two steps, {"op":"create","ref":"f1","parent":"<id>",...}, {"op":"create","parent":"$f1",...}.
 Arcadia layers: Operational Analysis (OA), System Analysis (SA), Logical Architecture (LA), Physical Architecture (PA).
+Every actor and component has a Part of the same name, which only places it in the architecture: that is not an
+ambiguity, involve, allocate and connect the component itself (SystemComponent, LogicalComponent, ...), never the Part.
 Keep your text short."""
 
 

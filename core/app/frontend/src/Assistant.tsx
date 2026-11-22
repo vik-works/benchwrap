@@ -13,6 +13,27 @@ type Props = {
   onSelect: (id: string) => void
   /** something was applied: status line, re-render */
   onChanged: (msg: string) => void
+  /** open a diagram a step created */
+  onOpenDiagram?: (uid: string) => void
+}
+
+const RELATION: Record<string, string> = { involves: 'involves', allocates: 'allocates', available_in: 'available in' }
+const CONNECTION: Record<string, string> = { functional_exchange: 'functional exchange', component_exchange: 'component exchange', transition: 'transition' }
+
+/** A step as a line, when the backend sent no label (older backends, steps from the history). */
+function stepLabel(s: AgentStep): string {
+  if (s.label) return s.label
+  switch (s.op) {
+    case 'link':
+    case 'unlink':
+      return `${s.op === 'unlink' ? 'Remove: ' : ''}${s.source ?? '?'} ${RELATION[s.relation ?? ''] ?? s.relation} ${s.target ?? '?'}`
+    case 'connect':
+      return `Connect ${s.source ?? '?'} → ${s.target ?? '?'} with ${CONNECTION[s.kind ?? ''] ?? s.kind}${s.name ? ` “${s.name}”` : ''}`
+    case 'diagram':
+      return `Create ${s.kind ?? 'diagram'}${s.name ? ` “${s.name}”` : ''} on ${s.target ?? '?'} (${s.elements?.length ?? 0} elements)`
+    default:
+      return `${s.op} ${s.name ?? s.id ?? ''}`
+  }
 }
 
 type Entry =
@@ -60,7 +81,7 @@ function useElapsed(since: number | null): number {
  * undoable operations in your name ("(assistant)"), then each is checked against the model (the language model is
  * asked only when a check fails).
  */
-export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
+export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiagram }: Props) {
   const [entries, setEntries] = useState<Entry[]>([])
   const [text, setText] = useState('')
   /** what the assistant is doing right now (null: waiting for you), and since when */
@@ -221,7 +242,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
           ) : e.kind === 'confirm' ? (
             <ConfirmCard key={i} e={e} onConfirm={() => confirm(i)} />
           ) : (
-            <PlanCard key={i} e={e} onApprove={() => approve(i)} onReject={(c) => reject(i, c)} onSelect={onSelect} />
+            <PlanCard key={i} e={e} onApprove={() => approve(i)} onReject={(c) => reject(i, c)} onSelect={onSelect} onOpenDiagram={onOpenDiagram} />
           ),
         )}
         {busy && (
@@ -297,7 +318,7 @@ function ConfirmCard({ e, onConfirm }: { e: Extract<Entry, { kind: 'confirm' }>;
   )
 }
 
-function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { kind: 'plan' }>; onApprove: () => void; onReject: (comment: string) => void; onSelect: (id: string) => void }) {
+function PlanCard({ e, onApprove, onReject, onSelect, onOpenDiagram }: { e: Extract<Entry, { kind: 'plan' }>; onApprove: () => void; onReject: (comment: string) => void; onSelect: (id: string) => void; onOpenDiagram?: (uid: string) => void }) {
   const steps: AgentStep[] = e.res.plan.steps
   const [rejecting, setRejecting] = useState(false)
   const [comment, setComment] = useState('')
@@ -318,14 +339,21 @@ function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { ki
           return (
             <li key={i} title={s.why ?? ''}>
               <span className="plan-mark">{r ? r.ok ? <Check size={12} className="ok" /> : <X size={12} className="bad" /> : null}</span>
-              {r?.ok && r.id ? (
+              {r?.ok && r.diagram && onOpenDiagram ? (
+                <button className="link" onClick={() => onOpenDiagram(r.diagram!)}>
+                  {stepLabel(s)}
+                </button>
+              ) : r?.ok && r.id ? (
                 <button className="link" onClick={() => onSelect(r.id!)}>
-                  {s.label ?? `${s.op} ${s.name ?? s.id ?? ''}`}
+                  {stepLabel(s)}
                 </button>
               ) : (
-                <span>{s.label ?? `${s.op} ${s.name ?? s.id ?? ''}`}</span>
+                <span>{stepLabel(s)}</span>
               )}
               {r && !r.ok && <div className="bad small">{r.error}</div>}
+              {r?.ok && r.notShown && r.notShown.length > 0 && (
+                <div className="muted small">not shown: {r.notShown.map((x) => `${x.name ?? x.id} (${x.reason ?? ''})`).join('; ')}</div>
+              )}
               {c && !c.ok && r?.ok && <div className="bad small">check: {c.detail}</div>}
             </li>
           )

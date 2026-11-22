@@ -77,7 +77,19 @@ ALLOW_OVERRIDE = os.environ.get("AGENT_ALLOW_OVERRIDE", "0") == "1"
 # scenario operations the compiled steps need, so such a plan can be reviewed but not applied yet.
 SCENARIO_DSL = os.environ.get("AGENT_SCENARIO_DSL", "0") == "1"
 #: what apply runs; any other op (a scenario plan's steps) refuses the whole plan before anything changes
-APPLY_OPS = ("create", "rename", "set", "delete")
+APPLY_OPS = ("create", "rename", "set", "delete", "link", "unlink", "connect", "diagram")
+#: model relations (link/unlink) and connections, as the puppet's /link and /connect name them
+RELATIONS = ("involves", "allocates", "available_in")
+CONNECTIONS = ("functional_exchange", "component_exchange", "transition")
+MAX_DIAGRAM_ELEMENTS = 50  # public: elements one diagram step may show
+
+
+def _ops(ad: "Tool") -> list[str]:
+    """The step kinds this puppet can apply: relations and connections need its /link and /connect, a diagram step
+    /createDiagram and /drop (core/docs/puppet-api.md §1.6)."""
+    f = set(getattr(ad, "features", None) or ())
+    return ["create", "rename", "set", "delete"] + (["link", "unlink"] if "link" in f else []) \
+        + (["connect"] if "connect" in f else []) + (["diagram"] if {"createDiagram", "drop"} <= f else [])
 
 
 # ------------------------------------------------------------------------------------------------ guards
@@ -175,10 +187,19 @@ def _tool_defs(ad: Tool) -> list[dict]:
             "assumptions": {"type": "array", "items": {"type": "string"},
                             "description": "what you assumed that the user should know (empty if nothing)"},
             "steps": {"type": "array", "items": {"type": "object", "properties": {
-                "op": {"type": "string", "enum": ["create", "rename", "set", "delete"]},
+                "op": {"type": "string", "enum": _ops(ad)},
                 "ref": {"type": "string"}, "parent": {"type": "string"}, "type": {"type": "string"},
                 "name": {"type": "string"}, "id": {"type": "string"}, "feature": {"type": "string"},
-                "value": {"type": "string"}, "why": {"type": "string"}},
+                "value": {"type": "string"}, "why": {"type": "string"},
+                **({"relation": {"type": "string", "enum": list(RELATIONS)}} if "link" in _ops(ad) else {}),
+                **({"kind": {"type": "string", "description": "connect: " + " | ".join(CONNECTIONS)
+                             + "; diagram: the diagram kind"},
+                    "source": {"type": "string"}, "target": {"type": "string"},
+                    "trigger": {"type": "string", "description": "transition: what triggers it (optional)"}}
+                   if {"link", "connect", "diagram"} & set(_ops(ad)) else {}),
+                **({"elements": {"type": "array", "items": {"type": "string"},
+                                 "description": "diagram: ids (or $refs) of the elements to show"}}
+                   if "diagram" in _ops(ad) else {})},
                 "required": ["op"]}}},
             "required": ["summary", "steps"]}}},
     ] + (SCENARIO_TOOLS if SCENARIO_DSL else [])
@@ -256,10 +277,39 @@ Phase "plan" (the user confirmed, or rejected a plan with a comment):
 - A rejected plan comes with the user's comment: revise the plan accordingly."""
 
 
+RELATIONS_PROMPT = """
+Relations between existing (or new, "$ref") elements are steps of their own, never "set":
+- {{"op":"link","relation":"involves","source":"<capability>","target":"<actor, system, function or functional chain>"}}
+  (a mission involves actors too); "allocates": source a component or actor, target a leaf function;
+  "available_in": source a capability or function, target a mode or state. {{"op":"unlink",...}} removes one.
+  Both ends in the same layer. Example: involve actor A in capability C, then allocate function F to A:
+  {{"op":"link","relation":"involves","source":"<C>","target":"<A>"}},
+  {{"op":"link","relation":"allocates","source":"<A>","target":"<F>"}}."""
+
+CONNECT_PROMPT = """
+- {{"op":"connect","kind":"functional_exchange","source":"<leaf function>","target":"<leaf function>","name":"..."}}
+  (ports are created as needed); "component_exchange" between two components/actors; "transition" between two modes
+  or states of one region, with an optional "trigger". Give it a "ref" if a later step uses it."""
+
+DIAGRAM_PROMPT = """
+- {{"op":"diagram","kind":"<diagram kind>","target":"<element>","name":"...","elements":["<id or $ref>",...]}}
+  creates a diagram and shows those elements, laid out. Kinds by target: "System Architecture Blank" on the system
+  (shows actors, components and the functions allocated to them), "Contextual Capability" on a capability (shows its
+  involved actors by itself), "Mode State Machine" on a state machine's region (shows its modes and transitions).
+  Only when the user asks for a diagram."""
+
+
 def _system(ad: Tool, direct: bool) -> str:
     wf = (WORKFLOW_DIRECT if direct else WORKFLOW_CONFIRM).format(
         ambiguity=getattr(ad, "ambiguity_hint", "places"),
         missing=getattr(ad, "missing_hint", "where to put a new element, which name"))
+    ops = _ops(ad)
+    if "link" in ops:
+        wf += "\n" + RELATIONS_PROMPT.format()
+    if "connect" in ops:
+        wf += CONNECT_PROMPT.format()
+    if "diagram" in ops:
+        wf += DIAGRAM_PROMPT.format()
     extra = ""
     if SCENARIO_DSL:
         from benchwrap import scenario_dsl
@@ -479,6 +529,7 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
     problems: list[str] = []
     refs: set[str] = set()
     steps = plan.get("steps") or []
+    ops = _ops(ad)
     if not steps:
         return ["the plan has no steps"]
     for i, s in enumerate(steps, 1):
@@ -534,8 +585,56 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
                     problems.append(f"step {i}: \"name\" is the new name, and it is the current name already")
             if op == "set" and not s.get("feature"):
                 problems.append(f"step {i}: set needs a feature")
+        elif op in ("link", "unlink", "connect") and op in ops:
+            what = "relation" if op != "connect" else "kind"
+            allowed = RELATIONS if op != "connect" else CONNECTIONS
+            if s.get(what) not in allowed:
+                problems.append(f"step {i} ({op}): \"{what}\" is one of {', '.join(allowed)}")
+                continue
+            ok = known(s.get("source"), "source") & known(s.get("target"), "target")
+            if op == "connect" and s.get("kind") != "transition" and not s.get("name"):
+                problems.append(f"step {i}: a new exchange needs a name")
+            if op == "connect" and s.get("ref"):
+                refs.add(s["ref"])
+            if ok and not s["source"].startswith("$") and not s["target"].startswith("$"):
+                # the puppet's own checks (metaclass pair, layer, duplicate, read-only), changing nothing
+                body = {k: s[k] for k in ("relation", "kind", "source", "target", "name", "trigger") if s.get(k)}
+                route = {"link": "/link", "unlink": "/unlink", "connect": "/connect"}[op]
+                try:
+                    puppet("POST", route, content=json.dumps({**body, "dryRun": True}).encode())
+                except Exception as e:  # noqa: BLE001 - the refusal is what the model has to fix
+                    detail = str(getattr(e, "detail", "") or e)
+                    freed = op == "link" and s.get("relation") == "allocates" and "already" in detail and any(
+                        p.get("op") == "unlink" and p.get("relation") == "allocates" and p.get("target") == s["target"]
+                        for p in steps[:i - 1])
+                    if not freed:
+                        problems.append(f"step {i}: {detail[:300]}")
+        elif op == "diagram" and op in ops:
+            ok = known(s.get("target"), "target")
+            if not s.get("kind"):
+                problems.append(f"step {i}: a diagram needs a kind")
+            elif ok and not s["target"].startswith("$"):
+                try:
+                    kinds = [k["name"] for k in puppet("GET", "/diagramKinds", id=s["target"]).get("kinds", [])
+                             if k.get("diagram")]
+                except Exception:  # noqa: BLE001
+                    kinds = []
+                if kinds and s["kind"] not in kinds:
+                    same = [k for k in kinds if _norm(k) == _norm(s["kind"])]
+                    if len(same) == 1:
+                        s["kind"] = same[0]
+                    else:
+                        problems.append(f"step {i}: no diagram kind '{s['kind']}' on {s['target']}; kinds there: "
+                                        f"{', '.join(kinds)}")
+            els = _list(s.get("elements"))
+            s["elements"] = els
+            if PUBLIC and len(els) > MAX_DIAGRAM_ELEMENTS:
+                problems.append(f"step {i}: at most {MAX_DIAGRAM_ELEMENTS} elements per diagram in the public sandbox")
+            for x in els:
+                known(x, "element")
         else:
-            problems.append(f"step {i}: unknown op '{op}'")
+            problems.append(f"step {i}: unknown op '{op}'" + (f" (this tool offers {', '.join(ops)})" if op in APPLY_OPS
+                                                              else ""))
     deletes = sum(1 for s in steps if s.get("op") == "delete")
     if PUBLIC and deletes > MAX_DELETES:
         problems.append(f"the plan deletes {deletes} elements; at most {MAX_DELETES} per plan in the public sandbox")
@@ -569,6 +668,24 @@ def _label(puppet: Puppet, plan: dict) -> None:
             s["label"] = f"Set {s.get('feature')} of {name(s.get('id'))} to “{s.get('value')}”"
         elif op == "delete":
             s["label"] = f"Delete {name(s.get('id'))}"
+        elif op in ("link", "unlink"):
+            src, tgt = name(s.get("source")), name(s.get("target"))
+            text = {"involves": f"Involve {tgt} in {src}", "allocates": f"Allocate {tgt} to {src}",
+                    "available_in": f"Make {src} available in {tgt}"}.get(s.get("relation") or "",
+                                                                         f"Link {src} {s.get('relation')} {tgt}")
+            s["label"] = text if op == "link" else "Undo the link: " + text[0].lower() + text[1:]
+        elif op == "connect":
+            what = {"functional_exchange": "functional exchange", "component_exchange": "component exchange",
+                    "transition": "transition"}.get(s.get("kind") or "", s.get("kind") or "connection")
+            if s.get("ref"):
+                names[s["ref"]] = s.get("name") or what
+            s["label"] = (f"Connect {name(s.get('source'))} → {name(s.get('target'))} with {what}"
+                          + (f" “{s['name']}”" if s.get("name") else "")
+                          + (f" on “{s['trigger']}”" if s.get("trigger") else ""))
+        elif op == "diagram":
+            n = len(_list(s.get("elements")))
+            s["label"] = (f"Create {s.get('kind')} diagram" + (f" “{s['name']}”" if s.get("name") else "")
+                          + f" on {name(s.get('target'))}" + (f", showing {n} element{'s' if n != 1 else ''}" if n else ""))
 
 
 def _list(v: Any) -> list:
@@ -745,8 +862,10 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
 # ------------------------------------------------------------------------------------------- apply and verify
 
 
-def apply(puppet: Puppet, ad: Tool, steps: list[dict], client: str | None, user: str | None) -> dict:
-    """Run an approved plan, step by step, as ordinary attributed operations. Stops at the first failure."""
+def apply(puppet: Puppet, ad: Tool, steps: list[dict], client: str | None, user: str | None,
+          compose: Callable[[dict, str | None, str | None], dict] | None = None) -> dict:
+    """Run an approved plan, step by step, as ordinary attributed operations. Stops at the first failure. A diagram
+    step needs compose (the backend's /api/diagrams/compose: create, show the elements, ELK)."""
     who = urllib.parse.quote(f"{urllib.parse.unquote(user or 'someone')} (assistant)")
     refs: dict[str, str] = {}
     results = []
@@ -783,12 +902,89 @@ def apply(puppet: Puppet, ad: Tool, steps: list[dict], client: str | None, user:
                 if not r.get("executed"):
                     raise RuntimeError(f"{ad.tool_name} did not delete it")
                 results.append({"step": i, "ok": True, "id": id_})
+            elif op in ("link", "unlink"):
+                src, tgt = resolve(s["source"]), resolve(s["target"])
+                r = puppet("POST", "/" + op, client_id=client, user=who, content=json.dumps(
+                    {"relation": s["relation"], "source": src, "target": tgt}).encode())
+                results.append({"step": i, "ok": True, "id": src, "target": tgt,
+                                "link": r.get("link") or r.get("removed")})
+            elif op == "connect":
+                src, tgt = resolve(s["source"]), resolve(s["target"])
+                body = {"kind": s["kind"], "source": src, "target": tgt,
+                        **{k: s[k] for k in ("name", "trigger") if s.get(k)}}
+                r = puppet("POST", "/connect", client_id=client, user=who, content=json.dumps(body).encode())
+                if s.get("ref"):
+                    refs[s["ref"]] = r["id"]
+                results.append({"step": i, "ok": True, "id": r["id"]})
+            elif op == "diagram":
+                if compose is None:
+                    raise RuntimeError("diagram steps need the backend's compose")
+                target = resolve(s["target"])
+                r = compose({"target": target, "kind": s["kind"], "name": s.get("name"),
+                             "elements": [resolve(x) for x in _list(s.get("elements"))]}, client, who)
+                results.append({"step": i, "ok": True, "id": target, "diagram": r["uid"],
+                                "notShown": r.get("notShown") or []})
             else:
                 raise ValueError(f"unknown op {op}")
         except Exception as e:  # noqa: BLE001 - reported per step
             results.append({"step": i, "ok": False, "error": str(e)[:300]})
             break
     return {"results": results, "refs": refs, "done": all(r["ok"] for r in results) and len(results) == len(steps)}
+
+
+def _ref_ids(o: dict, names: Callable[[str], bool]) -> set[str]:
+    return {t["id"] for r in o.get("references", []) if names(r["name"]) for t in r.get("targets", [])}
+
+
+#: where a relation shows on its source when read back (/object's derived references)
+_RELATION_REFS: dict[str, Callable[[str], bool]] = {
+    "involves": lambda n: n.startswith("involved") or n == "exploitedCapabilities",
+    "allocates": lambda n: n == "allocatedFunctions" or n.startswith("allocated"),
+    "available_in": lambda n: n == "availableInStates",
+}
+
+
+def _verify_relation(puppet: Puppet, s: dict, r: dict, refs: dict[str, str]) -> dict:
+    """Re-read a link, connect or diagram step: is the relation there (or gone), the exchange between its ends, the
+    diagram showing its elements?"""
+    def res(x: str | None) -> str | None:
+        return refs.get(x[1:], x) if x and x.startswith("$") else x
+
+    try:
+        op = s["op"]
+        if op in ("link", "unlink"):
+            src, tgt = res(s["source"]), res(s["target"])
+            o = puppet("GET", "/object", id=src)
+            there = tgt in _ref_ids(o, _RELATION_REFS.get(s.get("relation") or "", lambda n: False))
+            if not there and s.get("relation") == "allocates":  # the function's side, whatever the component's says
+                there = src in _ref_ids(puppet("GET", "/object", id=tgt),
+                                        lambda n: n == "allocationBlocks" or n.startswith("allocating"))
+            ok = there if op == "link" else not there
+            return {"ok": ok, "detail": f"{s.get('relation')}: {o.get('name')} → {tgt} "
+                                        + ("present" if there else "absent")}
+        if op == "connect":
+            o = puppet("GET", "/object", id=r["id"])
+            src, tgt = res(s["source"]), res(s["target"])
+            mine = _ref_ids(o, lambda n: True)
+            # a transition points at its states; an exchange at ports, which the functions/components list it in
+            ends = {src, tgt} <= mine or (r["id"] in _ref_ids(puppet("GET", "/object", id=src), lambda n: True)
+                                          and r["id"] in _ref_ids(puppet("GET", "/object", id=tgt), lambda n: True))
+            named = not s.get("name") or o.get("name") == s["name"]
+            return {"ok": ends and named, "detail": f"{o.get('type')} “{o.get('name')}”"
+                    + ("" if ends else " (not between the intended elements)")}
+        if op == "diagram":
+            uid = r.get("diagram")
+            if not any(d.get("uid") == uid for d in puppet("GET", "/diagrams")):
+                return {"ok": False, "detail": "diagram not found"}
+            shown = set()
+            for e in puppet("GET", "/svgmap", uid=uid).get("elements", []):
+                shown.update(x for x in (e.get("semanticId"), e.get("targetId")) if x)
+            missing = [x for x in (res(e) for e in _list(s.get("elements"))) if x not in shown]
+            return {"ok": not missing, "detail": f"diagram {uid}" + (f": not shown {len(missing)} of "
+                                                                    f"{len(_list(s.get('elements')))}" if missing else "")}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "detail": str(e)[:200]}
+    return {"ok": False, "detail": "unknown step"}
 
 
 def verify(puppet: Puppet, ad: Tool, request: str, steps: list[dict], applied: dict, model: str | None = None) -> dict:
@@ -798,6 +994,9 @@ def verify(puppet: Puppet, ad: Tool, request: str, steps: list[dict], applied: d
     for s, r in zip(steps, applied.get("results", [])):
         if not r.get("ok"):
             checks.append({"step": r["step"], "ok": False, "detail": r.get("error")})
+            continue
+        if s.get("op") in ("link", "unlink", "connect", "diagram"):
+            checks.append({"step": r["step"], **_verify_relation(puppet, s, r, refs)})
             continue
         try:
             o = puppet("GET", "/object", id=r["id"]) if s.get("op") != "delete" else None
