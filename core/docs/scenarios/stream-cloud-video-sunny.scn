@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Showcase, sunny day: a passenger streams a movie from a cloud provider over the aircraft's satellite link
+# (Starlink retrofit of the IFE sample, System Analysis).
+
+scenario "[ES] Stream Cloud Video - Link Up" ES
+capability "Stream Video from a Cloud Provider" at SA
+pre "In cruise; the satellite link is up"
+post "The passenger watches the chosen cloud title on the seat screen"
+
+lifeline Passenger : actor
+lifeline IFE       : system "IFE System"
+lifeline Satellite : actor "Satellite Network"
+lifeline Cloud     : actor "Cloud Streaming Provider"
+
+IFE mode "Connected"
+Passenger does "Select Passenger Service"
+Passenger -> IFE : "Passenger VOD Service Selection" ...
+IFE does "Handle Service Activation Requests"
+IFE does "Request Cloud Stream"
+IFE -> Satellite : "Cloud Stream Request"
+Satellite does "Relay Internet Traffic"
+Satellite -> Cloud : "Cloud Stream Request"
+Cloud does "Stream Licensed Video"
+end IFE
+loop "until the movie ends"
+  Cloud -> Satellite : "Video Stream Segments"
+  Satellite does "Relay Internet Traffic"
+  Satellite -> IFE : "Video Stream Segments"
+  IFE does "Broadcast Audio Video Streams"
+  IFE -> Passenger : "Played Audio Video"
+  Passenger does "Watch Video on Private Screen"
+end

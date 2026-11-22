@@ -32,7 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import elk_layout  # noqa: E402  (the same builder the round-trip test scripts use)
 
 from .historian import Historian  # noqa: E402
-from . import adapters, agent  # noqa: E402
+from . import adapters, agent, scenario_dsl  # noqa: E402
 from .adapters.base import NOT_HANDLED, Adapter, http_error, no_route  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
@@ -319,6 +319,31 @@ def svgmap(uid: str):
 def scenario(uid: str):
     """A scenario diagram as a step outline (read only): Capella's ordered semantic lists, not the picture."""
     return puppet("GET", "/scenario", uid=uid)
+
+
+@app.get("/api/diagram/{uid}/scenario/text")
+def scenario_text(uid: str, pins: str = "auto"):
+    """The scenario as scenario text (scenario_dsl.py): names, pinned with @id only where a name is ambiguous."""
+    try:
+        ex = scenario_dsl.export(scenario_dsl.PuppetModel(puppet), uid,
+                                 pins if pins in ("auto", "all", "none") else "auto")
+    except scenario_dsl.ModelUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+    return {"text": ex["text"], "notes": ex["diagnostics"]}
+
+
+@app.post("/api/scenario/check")
+def scenario_check(body: dict):
+    """Scenario text checked against the model, read only: the resolution table (resolved / to create / errors)
+    and, when it has no errors, the puppet operations it compiles to."""
+    try:
+        sc, rep = scenario_dsl.check(str(body.get("text") or ""), scenario_dsl.PuppetModel(puppet))
+    except scenario_dsl.ModelUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+    out = rep.as_dict()
+    if rep.ok:
+        out["compiled"] = scenario_dsl.compile(sc, rep)
+    return out
 
 
 @app.post("/api/diagram/{uid}/elk")
