@@ -249,8 +249,16 @@ final class DiagramOps {
     Session s = ModelService.session(aird);
     DDiagram d = diagram(s, rep);
     AbstractToolDescription t = tool(s, d, toolName);
-    Command cmd = buildCommand(factory(s), d, t, p);
+    Command cmd = SequenceOps.build(s, d, t, p); // ordered tools on scenarios (messages, fragments, operands)
+    boolean ordered = cmd != SequenceOps.NOT_HANDLED;
+    if (!ordered) {
+      cmd = buildCommand(factory(s), d, t, p);
+    }
     Map<String, Object> r = execute(s, d, "tool " + toolName, cmd, p);
+    if (ordered) {
+      r.put("sequence", true); // vertical position is event order: no placing, no edge routing afterwards
+      return r;
+    }
     PaletteOps.place(aird, rep, r, p); // palette drop point: put the created node where the user clicked
     return r;
   }
