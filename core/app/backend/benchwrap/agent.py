@@ -162,7 +162,8 @@ def _tool_defs(ad: Tool) -> list[dict]:
             "required": ["understanding"]}}},
     {"type": "function", "function": {
         "name": "propose_plan",
-        "description": "Propose the changes. The user approves them before anything happens.",
+        "description": "Propose all the changes the request needs, one step each. The user approves them before "
+                       "anything happens.",
         "parameters": {"type": "object", "properties": {
             "summary": {"type": "string", "description": "one sentence: what the plan achieves"},
             "assumptions": {"type": "array", "items": {"type": "string"},
@@ -198,8 +199,9 @@ A new request (phase "understand"):
   - Something is unclear: a name found in several {ambiguity} and the request does not say which one; something the
     request refers to does not exist; the request does not say what you need ({missing}). Call confirm_needs with
     these questions and stop. Do not fill gaps with guesses.
-  - Nothing is unclear: call propose_plan right away, with any assumptions in it. Nothing changes until the user
-    approves.
+  - Nothing is unclear: call propose_plan right away with every step the request needs (each element to create is
+    its own step; children refer to their new parent as "$<ref>"), and any assumptions. Nothing changes until the
+    user approves.
 
 After the user confirmed or answered your questions (phase "plan"), or rejected a plan with a comment: call
 propose_plan with all steps (revised by the comment).
@@ -388,6 +390,33 @@ def _too_big_to_delete(puppet: Puppet, id: str) -> str | None:
     return None
 
 
+def _norm(t: Any) -> str:
+    return re.sub(r"[^a-z0-9]", "", str(t or "").lower())
+
+
+def _repair(plan: dict) -> None:
+    """Fix slips whose intent is unambiguous, before the checks (the user still sees and approves the result): an
+    element's id given as "ref" on a step that changes an existing element; a create step without the ref that the
+    next steps use as "$ref"."""
+    steps = [s for s in plan.get("steps") or [] if isinstance(s, dict)]
+    plan["steps"] = steps
+    defined = {s["ref"] for s in steps if s.get("op") == "create" and s.get("ref")}
+    for i, s in enumerate(steps):
+        if s.get("op") in ("rename", "set", "delete") and not s.get("id") and s.get("ref") \
+                and not str(s["ref"]).startswith("$") and s["ref"] not in defined:
+            s["id"] = s.pop("ref")
+        for k in ("parent", "id"):
+            v = s.get(k)
+            if isinstance(v, str) and v.startswith("$") and v[1:] not in defined:
+                # the closest earlier create step without a ref is the one meant
+                for prev in reversed(steps[:i]):
+                    if prev.get("op") == "create":
+                        if not prev.get("ref"):
+                            prev["ref"] = v[1:]
+                            defined.add(v[1:])
+                        break
+
+
 def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
     """What is wrong with the plan, as the model can fix it (empty: fine)."""
     problems: list[str] = []
@@ -400,11 +429,14 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
 
         def known(x: str | None, what: str) -> bool:
             if not x:
-                problems.append(f"step {i} ({op}): {what} is missing")
+                problems.append(f"step {i} ({op}): {what} is missing" + (
+                    " (the existing element's id goes in \"id\"; \"ref\" only names an element a create step makes)"
+                    if what == "id" else ""))
                 return False
             if x.startswith("$"):
                 if x[1:] not in refs:
-                    problems.append(f"step {i}: {x} refers to no earlier create step with ref '{x[1:]}'")
+                    problems.append(f"step {i}: {x} refers to no earlier create step with ref '{x[1:]}' (give that "
+                                    f"create step \"ref\": \"{x[1:]}\")")
                     return False
                 return True
             try:
@@ -417,6 +449,10 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
         if op == "create":
             if known(s.get("parent"), "parent") and not s["parent"].startswith("$"):
                 allowed = ad.creatable(puppet, s["parent"])
+                if s.get("type") not in allowed:  # "SystemFunction" for "System Function": the same type
+                    same = [a for a in allowed if _norm(a) == _norm(s.get("type"))]
+                    if len(same) == 1:
+                        s["type"] = same[0]
                 if s.get("type") not in allowed:
                     problems.append(f"step {i}: '{s.get('type')}' cannot be created under {s['parent']}; "
                                     f"allowed: {', '.join(allowed) or 'nothing'}")
@@ -525,6 +561,7 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
     cache: dict[str, Any] = {}
     seen: dict[str, dict] = {}
     carried: list[str] = []  # assumptions of a confirmation that needed no answer
+    rejected: set[str] = set()  # plans the checks refused
     if selection:  # the selected element up front (as a tool result: it is model data), saving a turn
         try:
             sel = _get(puppet, selection)
@@ -602,7 +639,15 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
                                                   "questions": args.get("questions", []),
                                                   "elements": list(seen.values())[:16]})
                 elif name == "propose_plan":
+                    _repair(args)
                     problems = _check_plan(puppet, ad, args)
+                    sig = json.dumps(args.get("steps"), sort_keys=True)
+                    if problems and sig in rejected:  # the same rejected plan again: it is not getting anywhere
+                        trace[-1].setdefault("plan_problems", []).extend(problems)
+                        return {"kind": "error", "error": "I could not make a plan that passes the checks: "
+                                + "; ".join(problems)[:600], "trace": trace, "usage": usage, "model": model,
+                                "seconds": round(time.time() - t_start, 1)}
+                    rejected.add(sig)
                     if not problems:
                         trace[-1]["plan_ok"] = True
                         _label(puppet, args)

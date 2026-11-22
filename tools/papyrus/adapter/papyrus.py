@@ -33,7 +33,8 @@ You answer questions about it and change it for the user through tools.
 
 Steps: {"op":"create","ref":"b1","parent":"<id or $ref>","type":"<one of can_create>","name":"..."},
 {"op":"rename","id":"<id or $ref>","name":"..."}, {"op":"set","id":"...","feature":"<attribute name>","value":"..."},
-{"op":"delete","id":"..."}. A later step may use "$b1" for the element step "b1" creates.
+{"op":"delete","id":"..."}. A later step may use "$b1" for the element step "b1" creates: a new element with
+a new child is two steps, {"op":"create","ref":"b1","parent":"<id>",...}, {"op":"create","parent":"$b1",...}.
 SysML vocabulary: a Block is a UML Class with the «Block» stereotype; its structure is Part properties (owned
 Properties typed by other Blocks, composite), Reference and Value properties, and Ports (Proxy or Full). Requirements
 are Classes with «Requirement». Packages (and the Model) hold Blocks, Requirements and other Packages. Element types

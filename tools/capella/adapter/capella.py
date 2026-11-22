@@ -29,7 +29,8 @@ change it for the user through tools.
 
 Steps: {"op":"create","ref":"f1","parent":"<id or $ref>","type":"<one of can_create>","name":"..."},
 {"op":"rename","id":"<id or $ref>","name":"..."}, {"op":"set","id":"...","feature":"<attribute name>","value":"..."},
-{"op":"delete","id":"..."}. A later step may use "$f1" for the element step "f1" creates.
+{"op":"delete","id":"..."}. A later step may use "$f1" for the element step "f1" creates: a new element with
+a new child is two steps, {"op":"create","ref":"f1","parent":"<id>",...}, {"op":"create","parent":"$f1",...}.
 Arcadia layers: Operational Analysis (OA), System Analysis (SA), Logical Architecture (LA), Physical Architecture (PA).
 Keep your text short."""
 
