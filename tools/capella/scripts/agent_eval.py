@@ -6,7 +6,7 @@
 """Compare language models (and assistant settings) on the assistant's workflow, with timings per phase.
 
   tools/capella/scripts/agent_eval.py http://localhost:8716 gemma-4-12b qwen3.8-27b-nvfp4:think ...
-      [--tasks create-simple,rename] [--out runs.jsonl] [--apply]
+      [--tasks create-simple,rename] [--out runs.jsonl] [--apply] [--wait-idle http://localhost:8084/status]
 
 A model spec is "name" (thinking off), "name:think" (thinking on) or "name:think=<phases>" (thinking only in those
 phases, comma-separated, e.g. "qwen3.8-27b-nvfp4:think=plan"; needs a backend that knows per-phase thinking). Runs
@@ -25,7 +25,9 @@ With --apply, change tasks that pass are also applied, verified (/api/agent/veri
 eval's X-User until nothing of it is left): this changes the test model for a moment, so only against a test stack.
 
 Per task it records seconds per phase, time to the first output and to the plan, LLM turns and tokens; --out writes
-one JSON line per task (and the summary prints median and 95th percentile).
+one JSON line per task (and the summary prints median and 95th percentile). On a shared GPU box, --wait-idle starts
+each task only when its /status shows no other job running or waiting (giq), so that queueing behind other people's
+jobs does not count as the assistant's time; "stall_s" estimates what waiting remained.
 """
 
 import json
@@ -206,7 +208,24 @@ def undo_all(b: httpx.Client, headers: dict | None = None, at_most: int = 40) ->
     return n
 
 
-def run(base: str, spec: str, only: set[str] | None, do_apply: bool, out) -> list[dict]:
+def wait_idle(status_url: str | None, at_most: float = 900) -> float:
+    """On a shared GPU box (giq's /status): wait until no other job runs or waits, so timings measure the assistant."""
+    if not status_url:
+        return 0.0
+    t0 = time.time()
+    while time.time() - t0 < at_most:
+        try:
+            s = httpx.get(status_url, timeout=5).json()
+            busy = s.get("queue_depth") or s.get("jobs_pending") or s.get("jobs_running")
+            if not busy:
+                break
+        except (httpx.HTTPError, ValueError):
+            break
+        time.sleep(5)
+    return round(time.time() - t0, 1)
+
+
+def run(base: str, spec: str, only: set[str] | None, do_apply: bool, out, idle_url: str | None = None) -> list[dict]:
     model, _, mode = spec.partition(":")
     thinking = thinking_of(mode)
     b = httpx.Client(base_url=base, timeout=900, headers={"X-Client-Id": "agent-eval", "X-User": "eval"})
@@ -214,6 +233,7 @@ def run(base: str, spec: str, only: set[str] | None, do_apply: bool, out) -> lis
     for t in TASKS:
         if only and t["id"] not in only:
             continue
+        waited = wait_idle(idle_url)
         kind = t.get("kind", "change")
         ctx = {"selection": t["selection"](b) if "selection" in t else None}
         calls: list[dict] = []
@@ -287,7 +307,7 @@ def run(base: str, spec: str, only: set[str] | None, do_apply: bool, out) -> lis
         for c in calls:
             by_phase[c["phase"]] = by_phase.get(c["phase"], 0) + c["s"]
         rec = {"model": spec, "task": t["id"], "kind": kind, "ok": ok, "seconds": round(time.time() - t0, 1),
-               "stall_s": stall, "first_s": calls[0]["s"] if calls else None, "plan_s": round(plan_at, 1) if plan_at else None,
+               "stall_s": stall, "idle_wait_s": waited, "first_s": calls[0]["s"] if calls else None, "plan_s": round(plan_at, 1) if plan_at else None,
                "phases": by_phase, "calls": calls, "turns": sum(c["turns"] for c in calls),
                "tokens": sum(c["prompt"] + c["completion"] for c in calls),
                "completion_tokens": sum(c["completion"] for c in calls),
@@ -353,7 +373,11 @@ def summary(recs: list[dict], specs: list[str]) -> None:
 
 def main() -> int:
     args = sys.argv[1:]
-    only, out, do_apply = None, None, False
+    only, out, do_apply, idle_url = None, None, False, None
+    if "--wait-idle" in args:
+        i = args.index("--wait-idle")
+        idle_url = args[i + 1]
+        del args[i:i + 2]
     if "--tasks" in args:
         i = args.index("--tasks")
         only = set(args[i + 1].split(","))
@@ -371,7 +395,7 @@ def main() -> int:
     base, specs = args[0], args[1:]
     recs = []
     for s in specs:
-        recs += run(base, s, only, do_apply, out)
+        recs += run(base, s, only, do_apply, out, idle_url)
     summary(recs, specs)
     return 0
 

@@ -7,8 +7,8 @@
 Two phases, each with its own tools. "understand": look things up, then answer a question in text, propose a plan
 for a clear change right away, or (open questions, or AGENT_DIRECT_PLAN=0) confirm_needs: what was understood, the
 assumptions, the questions; the user confirms or corrects. "plan": propose_plan; the user approves, or rejects with a
-comment and the model revises. Nothing changes before the user approves a plan. Thinking (reasoning before answering) is a per-request
-switch with a token budget, per phase (AGENT_THINKING).
+comment and the model revises. Nothing changes before the user approves a plan. Thinking (reasoning before
+answering) is a switch with a token budget, per phase (AGENT_THINKING).
 
 Any OpenAI-compatible chat endpoint with tool calls will do (AGENT_BASE_URL, AGENT_MODEL, AGENT_API_KEY); the default
 is a local giq server. The language model only ever *reads* the model (search, inspect, what the tool offers to create
