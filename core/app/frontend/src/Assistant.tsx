@@ -35,23 +35,43 @@ function understood(n: AgentNeeds): string {
   const parts = [`Understood: ${n.understanding}`]
   if (n.assumptions.length) parts.push('Assumptions: ' + n.assumptions.join('; '))
   if (n.questions.length) parts.push('Questions: ' + n.questions.join('; '))
+  // the elements it found, so that the plan after the confirmation need not search for them again
+  if (n.elements?.length)
+    parts.push('Looked up (model data): ' + n.elements.map((e) => `“${e.name}” ${e.type}${e.layer ? ' in ' + e.layer : ''} id ${e.id}`).join('; '))
   return parts.join('\n')
 }
 
+/** Seconds since `since` (null: not running), ticking once a second. */
+function useElapsed(since: number | null): number {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (since === null) return
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [since])
+  return since === null ? 0 : Math.max(0, Math.round((now - since) / 1000))
+}
+
 /**
- * The modelling assistant, in two phases. Understand: you say what you want, it looks things up (read-only) and says
- * what it understood, with its assumptions and questions; you confirm or correct. Plan: it proposes the changes, and
- * nothing changes until you approve; reject with a comment and it revises. Approved steps run as ordinary, undoable operations in your name ("(assistant)"),
- * then each is checked against the model and the language model says whether the request is met.
+ * The modelling assistant. You say what you want; it looks things up (read-only) and answers a question, proposes a
+ * plan for a clear change, or says what it understood with its questions (you answer or correct, then it plans).
+ * Nothing changes until you approve a plan; reject with a comment and it revises. Approved steps run as ordinary,
+ * undoable operations in your name ("(assistant)"), then each is checked against the model (the language model is
+ * asked only when a check fails).
  */
 export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
   const [entries, setEntries] = useState<Entry[]>([])
   const [text, setText] = useState('')
-  const [busy, setBusy] = useState(false)
+  /** what the assistant is doing right now (null: waiting for you), and since when */
+  const [busy, setBusyState] = useState<{ phase: 'understand' | 'plan'; since: number } | null>(null)
+  const setBusy = (phase: 'understand' | 'plan' | false) => setBusyState(phase ? { phase, since: Date.now() } : null)
+  const elapsed = useElapsed(busy?.since ?? null)
+  /** whether the model reasons before answering in this phase (older backends: one switch for all) */
+  const thinks = (phase: string) => (info?.thinkingPhases ? info.thinkingPhases.includes(phase) : !!info?.thinking)
   /** what the deployment configured: model and thinking are the operator's choice (benchwrap.env), not the user's */
-  const [info, setInfo] = useState<{ model?: string; label?: string; thinking: boolean; baseUrl?: string } | null>(null)
+  const [info, setInfo] = useState<{ model?: string; label?: string; thinking: boolean; thinkingPhases?: string[]; baseUrl?: string } | null>(null)
   const [infoErr, setInfoErr] = useState<string | null>(null)
-  const thinking = !!info?.thinking
   const end = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -102,7 +122,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
     if (!msg || busy) return
     const before = entries
     setEntries((es) => [...es, { kind: 'user', text: msg }])
-    setBusy(true)
+    setBusy(phase)
     try {
       const res = await api.agentPlan({ message: msg, history: history(before), diagram, selection: selectedId, phase })
       setEntries((es) => [
@@ -206,7 +226,10 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
         )}
         {busy && (
           <div className="msg bot muted">
-            <Loader size={13} className="spin" /> {thinking ? 'thinking…' : 'looking things up…'}
+            <Loader size={13} className="spin" />{' '}
+            {busy.phase === 'plan' ? 'planning' : 'reading the model'}
+            {thinks(busy.phase) ? ', thinking…' : '…'}
+            {elapsed >= 2 && <span className="small"> {elapsed}s</span>}
           </div>
         )}
         <div ref={end} />
@@ -230,7 +253,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged }: Props) {
             }
           }}
         />
-        <button className="primary" disabled={busy || !text.trim()} onClick={() => void send()} title="Send (Enter)">
+        <button className="primary" disabled={!!busy || !text.trim()} onClick={() => void send()} title="Send (Enter)">
           <Send size={14} />
         </button>
       </div>
@@ -278,6 +301,11 @@ function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { ki
   const steps: AgentStep[] = e.res.plan.steps
   const [rejecting, setRejecting] = useState(false)
   const [comment, setComment] = useState('')
+  const active = e.state === 'applying' || e.state === 'verifying'
+  const [since, setSince] = useState<number | null>(null)
+  useEffect(() => setSince(active ? Date.now() : null), [active])
+  const elapsed = useElapsed(since)
+  const assumptions = e.res.plan.assumptions ?? []
   return (
     <div className={'plan-card ' + e.state}>
       <div className="plan-head">
@@ -303,6 +331,12 @@ function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { ki
           )
         })}
       </ol>
+      {assumptions.length > 0 && (
+        <div className="needs">
+          <span className="muted small">Assumptions</span>
+          <ul>{assumptions.map((a, k) => <li key={k}>{a}</li>)}</ul>
+        </div>
+      )}
       {e.state === 'proposed' && !rejecting && (
         <div className="plan-actions">
           <button className="primary" onClick={onApprove}>
@@ -335,6 +369,7 @@ function PlanCard({ e, onApprove, onReject, onSelect }: { e: Extract<Entry, { ki
       {(e.state === 'applying' || e.state === 'verifying') && (
         <div className="muted small">
           <Loader size={12} className="spin" /> {e.state === 'applying' ? 'applying…' : 'checking the result…'}
+          {elapsed >= 2 && ` ${elapsed}s`}
         </div>
       )}
       {e.state === 'rejected' && <div className="muted small">rejected{e.comment ? `: “${e.comment}”` : ''}; nothing changed</div>}
@@ -365,7 +400,7 @@ function Trace({ res }: { res: AgentPlanResult }) {
         <ol className="trace-turns">
           {res.trace.map((t) => (
             <li key={t.turn}>
-              <span className="muted">{t.llm_s}s</span>{' '}
+              <span className="muted">{t.llm_s}s{t.out ? ` · ${t.out} tok` : ''}</span>{' '}
               {t.calls.map((c, k) => (
                 <code key={k}>
                   {c.name}({c.args.length > 120 ? c.args.slice(0, 120) + '…' : c.args})

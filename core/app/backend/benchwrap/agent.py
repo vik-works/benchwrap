@@ -571,7 +571,7 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
                                                         "text). If you need something from me first, ask it briefly."})
             continue
         if not calls:
-            text = msg.get("content") or ""
+            text = (msg.get("content") or "").strip()
             if PUBLIC and len(text) > MAX_ANSWER:
                 text = text[:MAX_ANSWER] + " …"
             return done("answer", text=text)

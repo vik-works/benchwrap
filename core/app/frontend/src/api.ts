@@ -295,11 +295,11 @@ export type MenuRunResult = { changed: boolean; created?: string[]; selection: s
 
 /** The modelling assistant (backend agent.py): plan -> approve -> apply -> verify. */
 export type AgentStep = { op: 'create' | 'rename' | 'set' | 'delete'; ref?: string; parent?: string; type?: string; name?: string; id?: string; feature?: string; value?: string; why?: string; label?: string }
-export type AgentTraceTurn = { turn: number; llm_s: number; text: string | null; calls: { name: string; args: string }[]; plan_ok?: boolean; plan_problems?: string[] }
-export type AgentNeeds = { understanding: string; assumptions: string[]; questions: string[] }
+export type AgentTraceTurn = { turn: number; llm_s: number; out?: number; text: string | null; calls: { name: string; args: string }[]; plan_ok?: boolean; plan_problems?: string[] }
+export type AgentNeeds = { understanding: string; assumptions: string[]; questions: string[]; elements?: { id: string; name?: string; type?: string; layer?: string }[] }
 export type AgentPlanResult =
   | { kind: 'confirm'; needs: AgentNeeds; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
-  | { kind: 'plan'; plan: { summary: string; steps: AgentStep[] }; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
+  | { kind: 'plan'; plan: { summary: string; steps: AgentStep[]; assumptions?: string[] }; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'answer'; text: string; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'error'; error: string; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
 export type AgentApplied = { results: { step: number; ok: boolean; id?: string; error?: string }[]; refs: Record<string, string>; done: boolean }
