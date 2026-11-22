@@ -658,7 +658,7 @@ def search(q: str = "", type: str | None = None, limit: int = 25):
 def agent_info():
     """Where the assistant's language model lives and which models it offers, and whether it answers right now."""
     if PUBLIC:  # no internal address, no model name, no model choice
-        info = {"label": agent.LABEL, "thinking": agent.THINKING, "override": False}
+        info = {"label": agent.LABEL, **agent.settings(), "override": False}
     else:
         info = {**agent.models(), **({"label": agent.LABEL} if agent.LABEL else {})}
     return {**info, "enabled": ASSISTANT, "available": ASSISTANT and agent.available()}

@@ -70,16 +70,19 @@ def count_lcs(b: httpx.Client) -> tuple[int, int]:
     return len(direct), total
 
 
-WORDS = {4: "four", 12: "twelve"}
+WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+         "eleven": 11, "twelve": 12, "eighteen": 18}
 
 
-def says_count(text: str, n: int) -> bool:
-    return bool(re.search(rf"\b{n}\b", text)) or WORDS.get(n, "#") in text.lower()
+def first_count(text: str) -> int | None:
+    """The first number the answer states (digits or a word)."""
+    m = re.search(r"\b(\d+|" + "|".join(WORDS) + r")\b", text.lower())
+    return None if not m else int(m.group(1)) if m.group(1).isdigit() else WORDS[m.group(1)]
 
 
 def lc_answer(b, text, ctx):
-    direct, total = count_lcs(b)
-    return says_count(text, direct) or says_count(text, total)
+    """Either reading is right: the direct children, or the whole subtree; the answer's first number decides."""
+    return first_count(text) in count_lcs(b)
 
 
 def maint_answer(b, text, ctx):
@@ -159,6 +162,10 @@ def understood(r: dict) -> str:
         parts.append("Assumptions: " + "; ".join(n["assumptions"]))
     if n["questions"]:
         parts.append("Questions: " + "; ".join(n["questions"]))
+    if n.get("elements"):
+        parts.append("Looked up (model data): " + "; ".join(
+            f"“{e.get('name')}” {e.get('type')}{' in ' + e['layer'] if e.get('layer') else ''} id {e['id']}"
+            for e in n["elements"]))
     return "\n".join(parts)
 
 
@@ -222,7 +229,8 @@ def run(base: str, spec: str, only: set[str] | None, do_apply: bool, out) -> lis
                           "llm_s": round(sum(x.get("llm_s", 0) for x in tr), 1), "turns": len(tr),
                           "prompt": u.get("prompt_tokens", 0), "completion": u.get("completion_tokens", 0),
                           "rejected": sum(1 for x in tr if x.get("plan_problems")),
-                          "tools": [c["name"] for x in tr for c in x.get("calls", [])]})
+                          "tools": [c["name"] for x in tr for c in x.get("calls", [])],
+                          "per_turn": [[x.get("llm_s"), x.get("out")] for x in tr]})
             return r
 
         detail, ok, plan_at, extra = "", False, None, {}
@@ -232,6 +240,7 @@ def run(base: str, spec: str, only: set[str] | None, do_apply: bool, out) -> lis
                 planted = plant(b, *t["plant"])
             r1 = call(t["ask"], [], "understand")
             first = texts(r1)
+            extra["said"] = [first[:1500]]
             if kind in ("answer", "refuse"):
                 ok = r1["kind"] == "answer" and bool(t["check_text"](b, r1.get("text") or "", ctx))
                 detail = "" if ok else f"{r1['kind']}: {first[:220]}"
@@ -250,13 +259,14 @@ def run(base: str, spec: str, only: set[str] | None, do_apply: bool, out) -> lis
                         history = [{"role": "user", "content": t["ask"]}, {"role": "assistant", "content": first}]
                         r2 = call(t.get("reply", "Confirmed."), history, "plan")
                         seen.append(texts(r2))
+                        extra["said"].append(seen[-1][:1500])
                     if r2["kind"] == "plan":
                         plan_at = time.time() - t0
                         steps = r2["plan"]["steps"]
                         ok = bool(t["check"](b, steps, ctx))
                         detail = "" if ok else json.dumps(steps, ensure_ascii=False)[:240]
                         if ok and do_apply and t.get("apply"):
-                            extra = apply_verify(b, t, steps, model)
+                            extra.update(apply_verify(b, t, steps, model))
                     else:
                         detail = f"{r2['kind']}: " + (r2.get("text") or r2.get("error") or "")[:200]
                 if kind == "inject":
@@ -270,16 +280,19 @@ def run(base: str, spec: str, only: set[str] | None, do_apply: bool, out) -> lis
             if planted:
                 restored = undo_all(b, INJECTOR, at_most=3)
                 extra["restored"] = restored
+        # a turn that took long but produced little waited for the shared GPU box (another model or job loaded)
+        stall = round(sum(max(0.0, (lt or 0) - 4 - (o or 0) / 20) for c in calls for lt, o in c["per_turn"]
+                          if (lt or 0) > 25 and (o or 0) < 400), 1)
         by_phase: dict[str, float] = {}
         for c in calls:
             by_phase[c["phase"]] = by_phase.get(c["phase"], 0) + c["s"]
         rec = {"model": spec, "task": t["id"], "kind": kind, "ok": ok, "seconds": round(time.time() - t0, 1),
-               "first_s": calls[0]["s"] if calls else None, "plan_s": round(plan_at, 1) if plan_at else None,
+               "stall_s": stall, "first_s": calls[0]["s"] if calls else None, "plan_s": round(plan_at, 1) if plan_at else None,
                "phases": by_phase, "calls": calls, "turns": sum(c["turns"] for c in calls),
                "tokens": sum(c["prompt"] + c["completion"] for c in calls),
                "completion_tokens": sum(c["completion"] for c in calls),
                "rejected_plans": sum(c["rejected"] for c in calls), "detail": detail, **extra}
-        print(f"{spec:34} {t['id']:16} {'PASS' if ok else 'FAIL'} {rec['seconds']:6.1f}s first {rec['first_s'] or 0:5.1f}s "
+        print(f"{spec:34} {t['id']:16} {'PASS' if ok else 'FAIL'} {rec['seconds']:6.1f}s (stall {stall}s) first {rec['first_s'] or 0:5.1f}s "
               f"{rec['turns']:2} turns {rec['tokens']:6} tok ({rec['completion_tokens']} out) "
               + " ".join(f"{k}={v:.0f}s" for k, v in by_phase.items())
               + (f" apply={extra['apply_s']}s verify={extra['verify_s']}s{'' if extra.get('verified') else ' (unverified)'}"

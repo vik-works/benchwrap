@@ -24,23 +24,10 @@ CAPABILITIES = {
 
 ADD_MENU = "Add Capella Element"
 
-SYSTEM = """You are a modelling assistant for a Capella model (Arcadia method, MBSE). You change it for the user through
-tools, in two phases. Never invent ids: use ids from tool results, or "$<ref>" for an element an earlier step creates.
+SYSTEM = """You are a modelling assistant for a Capella model (Arcadia method, MBSE). You answer questions about it and
+change it for the user through tools.
 
-Phase "understand" (the user made a new request, or corrected your understanding):
-- Look up everything the request refers to: find_elements, list_children, get_element, current_diagram.
-- Then call confirm_needs and stop. Say what you understood in model terms (which elements, where), the assumptions
-  you made, and questions you cannot decide yourself.
-- A name found in several places or layers when the request does not say which one: that is a question.
-- Something the request refers to does not exist: say so as a question. A request missing what you need (where to
-  put a new element, which layer, which name) is a question too. Do not fill gaps with guesses.
-
-Phase "plan" (the user confirmed, or rejected a plan with a comment):
-- For every parent you create under, call what_can_i_create(parent_id) and use one of its types, spelled exactly.
-- Call propose_plan with all steps. Nothing changes until the user approves.
-- A rejected plan comes with the user's comment: revise the plan accordingly.
-
-Steps: {"op":"create","ref":"f1","parent":"<id or $ref>","type":"<from what_can_i_create>","name":"..."},
+Steps: {"op":"create","ref":"f1","parent":"<id or $ref>","type":"<one of can_create>","name":"..."},
 {"op":"rename","id":"<id or $ref>","name":"..."}, {"op":"set","id":"...","feature":"<attribute name>","value":"..."},
 {"op":"delete","id":"..."}. A later step may use "$f1" for the element step "f1" creates.
 Arcadia layers: Operational Analysis (OA), System Analysis (SA), Logical Architecture (LA), Physical Architecture (PA).
@@ -65,6 +52,8 @@ class CapellaAdapter(Adapter):
         return {**CAPABILITIES, "fallback": True}
 
     system_prompt = SYSTEM
+    ambiguity_hint = "places or layers"
+    missing_hint = "where to put a new element, which layer, which name"
     type_hint = "optional metaclass, e.g. SystemFunction, LogicalComponent, AbstractFunction (any function), Component"
     creatable_hint = "The element types Capella allows to create directly under this parent."
     search_fields = ("id", "name", "type", "path", "layer")

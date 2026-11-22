@@ -65,6 +65,10 @@ class Adapter:
 
     # ------------------------------------------------------------------ assistant vocabulary
     system_prompt = "You are a modelling assistant."
+    #: for the assistant's workflow prompt (agent.py): where a name may be found more than once, and what a change
+    #: request may leave out
+    ambiguity_hint = "places"
+    missing_hint = "where to put a new element, which name"
     type_hint = "optional metaclass name"
     creatable_hint = "The element types the tool allows to create directly under this parent."
     search_fields = ("id", "name", "type", "path")
