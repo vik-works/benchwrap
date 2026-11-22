@@ -109,11 +109,29 @@ public final class ChangeFeed {
   private static List<Object[]> pendingInverses = new ArrayList<>();
   private static boolean pendingStructural;
 
-  /** UI thread. The user's latest operation that is not an undo and not undone. */
+  /**
+   * Whose an operation is, for per-user undo: the user it was done as, with the assistant's marker dropped, so
+   * "Ada (assistant)" (a plan the assistant applied for Ada) is Ada's. Both sides percent-encoded or not.
+   */
+  public static String owner(String user) {
+    if (user == null) {
+      return null;
+    }
+    String u;
+    try {
+      u = java.net.URLDecoder.decode(user, java.nio.charset.StandardCharsets.UTF_8);
+    } catch (IllegalArgumentException e) {
+      u = user;
+    }
+    return u.endsWith(" (assistant)") ? u.substring(0, u.length() - " (assistant)".length()) : u;
+  }
+
+  /** UI thread. The user's latest operation (their own or their assistant's) that is not an undo and not undone. */
   public static Op lastOpOf(String user) {
     Op found = null;
+    String me = owner(user);
     for (Op o : ops.values()) {
-      if (!o.isUndo() && !o.isAuxiliary() && !o.undone && java.util.Objects.equals(o.user, user)) {
+      if (!o.isUndo() && !o.isAuxiliary() && !o.undone && java.util.Objects.equals(owner(o.user), me)) {
         found = o;
       }
     }

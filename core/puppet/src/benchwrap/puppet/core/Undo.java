@@ -55,7 +55,8 @@ public final class Undo {
       return Json.obj("undone", false, "reason", "nothing of yours to undo");
     }
     List<ChangeFeed.Op> later = ChangeFeed.laterOverlapping(op);
-    ChangeFeed.Op blocker = later.stream().filter(o -> !java.util.Objects.equals(o.user, user)).findFirst().orElse(null);
+    ChangeFeed.Op blocker = later.stream().filter(o -> !java.util.Objects.equals(ChangeFeed.owner(o.user), ChangeFeed.owner(user)))
+        .findFirst().orElse(null);
     if (blocker != null) {
       return Json.obj("undone", false, "seq", op.seq, "reason", "changed since by " + (blocker.user == null ? "someone"
           : java.net.URLDecoder.decode(blocker.user, java.nio.charset.StandardCharsets.UTF_8)) + " (#" + blocker.seq

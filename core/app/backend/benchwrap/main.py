@@ -687,6 +687,10 @@ def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str 
     steps = body["steps"]
     if PUBLIC and len(steps) > 50:
         raise HTTPException(413, "a plan of at most 50 steps")
+    if PUBLIC:  # the steps come from the browser: the same checks (and limits) as when the plan was proposed
+        problems = agent._check_plan(puppet, tool(), {"steps": steps})
+        if problems:
+            raise HTTPException(422, "; ".join(problems)[:1000])
     ids = [s.get(k) for s in steps for k in ("id", "parent") if s.get(k) and not str(s.get(k)).startswith("$")]
     refused = _locked_by_other(ids, x_client_id)
     if refused:
