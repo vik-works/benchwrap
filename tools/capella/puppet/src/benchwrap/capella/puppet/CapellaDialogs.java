@@ -19,6 +19,7 @@ import org.eclipse.swt.widgets.Composite;
 import org.eclipse.swt.widgets.Control;
 import org.eclipse.swt.widgets.Event;
 import org.eclipse.swt.widgets.Shell;
+import org.polarsys.capella.common.ui.toolkit.dialogs.SelectElementsDialog;
 import org.polarsys.capella.common.ui.toolkit.dialogs.TransferTreeListDialog;
 import org.polarsys.capella.common.ui.toolkit.viewers.data.AbstractData;
 import org.polarsys.capella.common.ui.toolkit.viewers.transfer.TransferTreeListViewer;
@@ -40,6 +41,9 @@ final class CapellaDialogs {
   /** @return true if the dialog was handled (answered or cancelled with a report). UI thread only. */
   static boolean handle(Shell shell) {
     Object data = shell.getData();
+    if (data instanceof SelectElementsDialog) {
+      return select(shell, (SelectElementsDialog) data);
+    }
     if (!(data instanceof TransferTreeListDialog)) {
       return false;
     }
@@ -74,6 +78,55 @@ final class CapellaDialogs {
       shell.close();
       return true;
     }
+    event.put("action", "answered (OK)");
+    Ui.event(event);
+    ok.notifyListeners(SWT.Selection, new Event());
+    return true;
+  }
+
+  /**
+   * Capella's selection dialogs ({@link SelectElementsDialog}, e.g. "select the functional exchange this sequence
+   * message carries"): the elements listed in {@link HeadlessCallBack#pickIds} are selected in its viewer and the real
+   * OK button is pressed, so the dialog's own result handling runs. Without pick= ids: cancelled, choices reported.
+   */
+  private static boolean select(Shell shell, SelectElementsDialog dialog) {
+    Map<String, Object> event = new LinkedHashMap<>();
+    event.put("type", "dialog");
+    event.put("dialog", dialog.getClass().getSimpleName());
+    event.put("title", shell.getText());
+    StructuredViewer viewer;
+    try {
+      java.lang.reflect.Method gv = SelectElementsDialog.class.getDeclaredMethod("getViewer");
+      gv.setAccessible(true);
+      Object tlv = gv.invoke(dialog);
+      viewer = (StructuredViewer) tlv.getClass().getMethod("getClientViewer").invoke(tlv);
+    } catch (ReflectiveOperationException e) {
+      event.put("action", "closed (cancel): viewer not reachable: " + e);
+      Ui.event(event);
+      shell.close();
+      return true;
+    }
+    AbstractData input = viewer.getInput() instanceof AbstractData ? (AbstractData) viewer.getInput() : null;
+    event.put("available", input == null ? List.of() : describe(input));
+    List<String> ids = HeadlessCallBack.pickIds;
+    List<Object> selected = new ArrayList<>();
+    if (input != null) {
+      for (Object o : input.getValidElements()) {
+        if (o instanceof EObject && ids.contains(EcoreUtil.getID((EObject) o))) {
+          selected.add(o);
+        }
+      }
+    }
+    Button ok = findButton(shell, "OK");
+    if (selected.isEmpty() || ok == null) {
+      event.put("action", ids.isEmpty() ? "closed (cancel): pass pick=ids to answer" : "closed (cancel): none of the pick= ids is offered");
+      Ui.event(event);
+      shell.close();
+      return true;
+    }
+    viewer.setSelection(new StructuredSelection(selected), true);
+    ok.setEnabled(true);
+    event.put("picked", ids);
     event.put("action", "answered (OK)");
     Ui.event(event);
     ok.notifyListeners(SWT.Selection, new Event());

@@ -464,14 +464,15 @@ def _locked_by_other(ids: list[str | None], client: str | None) -> JSONResponse 
 @app.post("/api/diagram/{uid}/tool")
 def run_tool(uid: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
     """Run a palette tool: {tool, container?|source+target?|element?, x?, y? (absolute diagram coords), name?,
-    show?/hide? (answers for Capella's transfer dialog)}."""
+    show?/hide? (answers for Capella's transfer dialog), pick? (ids to choose in a selection dialog), after?, cover?
+    (scenarios: the event a new message or fragment follows, the instance roles a fragment covers)}."""
     params = {k: v for k, v in body.items() if k in ("tool", "container", "source", "target", "element", "x", "y",
-                                                     "name") and v is not None}
-    for k in ("show", "hide"):
+                                                     "name", "after") and v is not None}
+    for k in ("show", "hide", "pick", "cover"):
         if body.get(k):
             params[k] = ",".join(body[k])
     r = puppet("POST", "/tool", uid=uid, client_id=x_client_id, user=x_user, **params)
-    if r.get("executed"):
+    if r.get("executed") and not r.get("sequence"):  # scenarios: vertical order is meaning, nothing to route
         r["route"] = auto_route(uid, {a["uid"] for a in r.get("added", [])} | set((r.get("place") or {}).get("shifted", [])),
                                 x_client_id, x_user)
     return r
