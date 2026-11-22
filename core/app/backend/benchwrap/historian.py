@@ -67,6 +67,7 @@ class Historian:
         self.written_seq = 0  # actually in a git commit (what callers may wait for)
         self.enabled = (self.dir / ".git").is_dir()
         self.push_state: dict = {"remote": None}
+        self.push_enabled = True  # off in a public sandbox (BENCHWRAP_PUBLIC): visitors' edits stay local
 
     # ------------------------------------------------------------------ feed side
 
@@ -129,7 +130,7 @@ class Historian:
     async def push(self) -> None:
         """Push to `origin` after each commit (if there is one). Failures are reported, never fatal: the next commit
         retries, and the live session never waits for the remote."""
-        if not self.enabled or not self._git("remote", "get-url", "origin").stdout.strip():
+        if not self.enabled or not self.push_enabled or not self._git("remote", "get-url", "origin").stdout.strip():
             return
         t0 = time.perf_counter()
         r = await asyncio.to_thread(self._git, "push", "-q", "origin", "HEAD")

@@ -15,7 +15,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import sys
 import threading
 import time
@@ -41,7 +42,15 @@ MODEL_DIR = os.environ.get("PUPPET_MODEL_DIR", "/tmp/claude-1000/pm-app/IFE")
 # display name of the modelling tool BenchWrap wraps: from the puppet's /capabilities; BENCHWRAP_TOOL overrides it
 TOOL_OVERRIDE = os.environ.get("BENCHWRAP_TOOL") or None
 
-app = FastAPI(title="BenchWrap backend")
+# A public sandbox (the lobby's demo, core/lobby): anonymous visitors from the internet. Refuses what a hostile visitor
+# could abuse (the language model, git remote and branch operations, reads outside the model's images, global undo),
+# caps request sizes, hides internal addresses. Editing, diagrams, per-user undo, local save, presence and locks stay.
+PUBLIC = os.environ.get("BENCHWRAP_PUBLIC", "").strip().lower() in ("1", "true", "yes", "on")
+MAX_FIELD = int(os.environ.get("BENCHWRAP_MAX_FIELD", "10000"))  # public: longest string in a body / query (chars)
+MAX_BODY = int(os.environ.get("BENCHWRAP_MAX_BODY", "262144"))  # public: largest request body (bytes)
+MAX_USER = 400  # public: X-User / X-Client-Id header length (percent-encoded)
+
+app = FastAPI(title="BenchWrap backend", **({"docs_url": None, "redoc_url": None, "openapi_url": None} if PUBLIC else {}))
 client = httpx.Client(base_url=PUPPET, timeout=120)
 
 # The tool-specific half (adapters/): chosen from the puppet's /capabilities, at startup or, if the puppet is not up
@@ -125,6 +134,10 @@ async def open_when_up() -> None:
         await asyncio.sleep(3)
 
 
+#: puppet features the public sandbox does not offer (their routes are refused): importing git branches
+PUBLIC_OFF_FEATURES = {"import"}
+
+
 @app.get("/api/status")
 def status():
     try:
@@ -139,10 +152,14 @@ def status():
                 ad = tool()
         models = client.get("/models").json()
     except httpx.HTTPError as e:
-        return {"puppet": PUPPET, "tool": tool_name(), "ok": False, "error": str(e)}
+        return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": False, "public": PUBLIC,
+                "error": "the modelling tool is not reachable" if PUBLIC else str(e)}
     m = model()
-    return {"puppet": PUPPET, "tool": tool_name(), "ok": True, "mode": health.get("mode"), "model": m,
-            "models": models, "capabilities": ad.capabilities(), "feed": "missing" if feed.get("missing") else
+    caps = ad.capabilities()
+    if PUBLIC:
+        caps["features"] = [f for f in caps["features"] if f not in PUBLIC_OFF_FEATURES]
+    return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": True, "mode": health.get("mode"), "model": m,
+            "models": models, "capabilities": caps, "public": PUBLIC, "feed": "missing" if feed.get("missing") else
             ("ok" if feed.get("ok") else "down")}
 
 
@@ -162,7 +179,7 @@ def tree(id: str | None = None, offset: int = 0, limit: int = 200, filters: str 
          external: str | None = None):
     """A tree level. At the root, ``external`` (csv of resource URIs, feature "resources") adds the roots of those
     resources (imported models, profiles, libraries) after the model's own root."""
-    params = {"offset": offset, "limit": limit, **_filters(filters)}
+    params = {"offset": offset, "limit": min(limit, 1000) if PUBLIC else limit, **_filters(filters)}
     if id:
         params["id"] = id
     elif external:
@@ -253,9 +270,29 @@ def icon(key: str):
                     headers={"Cache-Control": "public, max-age=31536000, immutable"})
 
 
+PUBLIC_FILE_TYPES = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg", ".webp", ".ico"}
+
+
+def check_public_file(path: str) -> None:
+    """Public sandbox: only an image of a project the backend lists (one of its root models), no way out of it."""
+    p = PurePosixPath(path.lstrip("/"))
+    if (not path or "\\" in path or "\x00" in path or ".." in p.parts or p.suffix.lower() not in PUBLIC_FILE_TYPES
+            or len(p.parts) < 2):
+        raise HTTPException(403, "public sandbox: only images of the model's own project")
+    projects = {PurePosixPath(model().lstrip("/")).parts[0]}
+    try:
+        projects |= {x["project"] for x in tool().root_models(client) if x.get("project")}
+    except Exception:
+        pass
+    if p.parts[0] not in projects:
+        raise HTTPException(403, "public sandbox: only images of the model's own project")
+
+
 @app.get("/api/file")
 def project_file(path: str):
     """Images referenced from rich-text descriptions (workspace-relative paths)."""
+    if PUBLIC:
+        check_public_file(path)
     r = puppet("GET", "/file", raw=True, path=path)
     return Response(r.content, media_type=r.headers.get("content-type", "application/octet-stream"),
                     headers={"Cache-Control": "public, max-age=300"})
@@ -605,7 +642,7 @@ def delete_model_element(id: str, x_client_id: str | None = Header(None), x_user
 @app.get("/api/search")
 def search(q: str = "", type: str | None = None, limit: int = 25):
     """Model elements by name (exact, prefix, substring), optionally of a metaclass or any of its subtypes."""
-    params = {"q": q, "limit": limit}
+    params = {"q": q, "limit": min(limit, 200) if PUBLIC else limit}
     if type:
         params["type"] = type
     return puppet("GET", "/search", **params)
@@ -685,6 +722,8 @@ def create_diagram(body: dict, x_client_id: str | None = Header(None), x_user: s
 def undo(x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
     """Per-user undo (M5): your latest change, unless someone has changed the same elements since."""
     if not x_user:
+        if PUBLIC:  # the global stack undo would undo whoever changed something last
+            raise HTTPException(403, "public sandbox: undo needs a name (X-User)")
         return puppet("POST", "/undo", client_id=x_client_id)  # anonymous: the old global stack undo
     r = puppet("POST", "/undoMine", client_id=x_client_id, user=x_user)
     if r.get("reason") and "%" in r["reason"]:
@@ -776,6 +815,8 @@ async def presence(body: dict, x_client_id: str = Header(...), x_user: str | Non
     state = {"client": x_client_id, "user": user, "diagram": body.get("diagram"), "selection": body.get("selection"),
              "selectionName": body.get("selectionName")}
     old = peers.get(x_client_id)
+    if PUBLIC and not old and len(peers) >= PUBLIC_MAX_PEERS:
+        return JSONResponse({"detail": "too many people on this model"}, status_code=429)
     peers[x_client_id] = {**state, "since": old["since"] if old else time.time(), "seen": time.time()}
     if not old or any(old.get(k) != v for k, v in state.items()):
         broadcast_presence()
@@ -821,6 +862,8 @@ async def lock(body: dict, x_client_id: str = Header(...), x_user: str | None = 
     if other:
         return JSONResponse({"locked": False, "holder": {k: v for k, v in other.items() if k != "expires"}},
                             status_code=409)
+    if PUBLIC and id not in locks and len(locks) >= PUBLIC_MAX_LOCKS:
+        return JSONResponse({"locked": False, "detail": "too many locks"}, status_code=429)
     fresh = id not in locks or locks[id]["client"] != x_client_id or locks[id].get("feature") != body.get("feature")
     locks[id] = {"client": x_client_id, "user": urllib.parse.unquote(x_user) if x_user else "anonymous",
                  "feature": body.get("feature"), "since": locks.get(id, {}).get("since", time.time()),
@@ -896,6 +939,7 @@ def save_model() -> dict:
 
 
 historian = Historian(MODEL_DIR, save_model, diagram_name, broadcast, lambda: tool())
+historian.push_enabled = not PUBLIC
 
 
 # ---------------------------------------------------------------- import (multiplayer M5)
@@ -985,6 +1029,9 @@ async def import_merge(body: dict, x_client_id: str | None = Header(None), x_use
 
 @app.get("/api/history")
 def history(limit: int = 100):
+    if PUBLIC:  # no host paths, no remote (its URL may carry credentials; nothing is pushed anyway)
+        return {"enabled": historian.enabled, "dir": "", "commits": historian.log(min(limit, 200)), "remote": None,
+                "push": {"remote": None}}
     return {"enabled": historian.enabled, "dir": MODEL_DIR, "commits": historian.log(limit),
             "remote": historian.remote_status() if historian.enabled else None, "push": historian.push_state}
 
@@ -1011,8 +1058,15 @@ async def start_feed() -> None:
     asyncio.create_task(presence_reaper())
 
 
+PUBLIC_MAX_SUBSCRIBERS = 200
+PUBLIC_MAX_PEERS = 300
+PUBLIC_MAX_LOCKS = 2000
+
+
 @app.get("/api/events")
 async def events(request: Request, client: str | None = None):
+    if PUBLIC and len(subscribers) >= PUBLIC_MAX_SUBSCRIBERS:
+        return JSONResponse({"detail": "too many open sessions on this model"}, status_code=429)
     q: asyncio.Queue = asyncio.Queue(maxsize=1000)
     subscribers.add(q)
     q.put_nowait({"type": "presence", "peers": presence_snapshot()})
@@ -1043,4 +1097,89 @@ async def events(request: Request, client: str | None = None):
 
 @app.exception_handler(httpx.HTTPError)
 def puppet_down(_: Request, e: httpx.HTTPError):
-    return JSONResponse({"detail": f"puppet unreachable: {e}"}, status_code=502)
+    return JSONResponse({"detail": "the modelling tool is not reachable" if PUBLIC else f"puppet unreachable: {e}"},
+                        status_code=502)
+
+
+# ---------------------------------------------------------------- public sandbox guard (BENCHWRAP_PUBLIC)
+
+#: refused outright in public mode: the assistant (a language model: costs, and none runs next to the demo), and
+#: importing git branches (fetches from the remote, writes files, records merges). /api/file is restricted in its route.
+PUBLIC_BLOCKED = [re.compile(r"^/api/agent(/|$)"), re.compile(r"^/api/branches/?$"), re.compile(r"^/api/import(/|$)")]
+
+
+def _too_long(v, limit: int) -> bool:
+    if isinstance(v, str):
+        return len(v) > limit
+    if isinstance(v, dict):
+        return any(_too_long(k, limit) or _too_long(x, limit) for k, x in v.items())
+    if isinstance(v, list):
+        return any(_too_long(x, limit) for x in v)
+    return False
+
+
+class PublicGuard:
+    """Pure ASGI (it must not buffer the SSE stream): refuses blocked routes, oversized headers, queries and bodies.
+    A body is read once, checked (every string in its JSON at most MAX_FIELD characters) and handed on unchanged."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not PUBLIC:
+            return await self.inner(scope, receive, send)
+
+        async def refuse(status: int, detail: str):
+            body = json.dumps({"detail": detail, "public": True}).encode()
+            await send({"type": "http.response.start", "status": status,
+                        "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
+            await send({"type": "http.response.body", "body": body})
+
+        path = scope["path"]
+        if any(p.match(path) for p in PUBLIC_BLOCKED):
+            return await refuse(403, "not available in the public sandbox")
+        headers = dict(scope.get("headers") or [])
+        if len(headers.get(b"x-user", b"")) > MAX_USER or len(headers.get(b"x-client-id", b"")) > MAX_USER:
+            return await refuse(400, "name too long")
+        qs = scope.get("query_string", b"")
+        if len(qs) > MAX_FIELD * 3 or any(_too_long(v, MAX_FIELD) for v in urllib.parse.parse_qs(qs.decode("latin-1")).values()):
+            return await refuse(413, f"query too long (at most {MAX_FIELD} characters per value)")
+        if scope["method"] not in ("POST", "PUT", "PATCH"):
+            return await self.inner(scope, receive, send)
+        try:
+            if int(headers.get(b"content-length", b"0") or 0) > MAX_BODY:
+                return await refuse(413, f"request too large (at most {MAX_BODY} bytes)")
+        except ValueError:
+            return await refuse(400, "bad content-length")
+        chunks, size = [], 0
+        while True:
+            m = await receive()
+            if m["type"] == "http.disconnect":
+                return
+            chunks.append(m.get("body", b""))
+            size += len(chunks[-1])
+            if size > MAX_BODY:
+                return await refuse(413, f"request too large (at most {MAX_BODY} bytes)")
+            if not m.get("more_body"):
+                break
+        body = b"".join(chunks)
+        if body:
+            try:
+                parsed = json.loads(body)
+            except ValueError:
+                parsed = None
+            if _too_long(parsed, MAX_FIELD):
+                return await refuse(413, f"text too long (at most {MAX_FIELD} characters per field)")
+        sent = False
+
+        async def replay():
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": body, "more_body": False}
+            return await receive()
+
+        return await self.inner(scope, replay, send)
+
+
+app.add_middleware(PublicGuard)
