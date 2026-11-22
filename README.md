@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 # BenchWrap: Capella as a headless RPC puppet
 
 Spike: run Capella with no human screen (Xvfb only, no xpra/desktop), drive it over HTTP, get diagrams back as SVG.
-Later, apply ELK layouts (from capellambse-context-diagrams) back into the Sirius/GMF notation and iterate.
+Later, apply ELK layouts back into the Sirius/GMF notation and iterate.
 
 ## Layout
 
@@ -194,8 +194,10 @@ Pipeline (`tools/capella/scripts/roundtrip.sh`):
 2. `core/scripts/elk_layout.py` builds the ELK graph from that dump.
    - It is 1:1 with the Sirius structure: containers become ELK children, border nodes become ELK ports, and edges
      keep their ends.
-   - It runs on contextdiagrams' elkjs runtime and default layered options.
-   - Label sizes are the drawn ones.
+   - It runs on elkjs 0.12.0 (a warm node process, `core/app/router/elk.mjs`) with the layered options
+     capellambse-context-diagrams uses.
+   - Label sizes are the drawn ones, measured in Open Sans 10 (install `fonts-open-sans` for exact sizes; without
+     it fontconfig substitutes, e.g. Noto Sans, and boxes shift by a few pixels).
 3. `POST /layout` writes absolute coordinates back into the notation.
 4. Save, start a new JVM, `GET /openEditor`, save, diff.
 

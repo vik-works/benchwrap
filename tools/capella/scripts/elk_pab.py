@@ -4,7 +4,8 @@
 
 """Run contextdiagrams' auto_layout pipeline on a Sirius diagram; dump ELK input + output JSON.
 
-usage: elk_pab.py [aird] [diagram name] [outdir]
+usage: uv run --with capellambse-context-diagrams python tools/capella/scripts/elk_pab.py [aird] [diagram name] [outdir]
+(capellambse is not a backend dependency; this spike script brings its own)
 """
 import json, sys, time, pathlib, warnings
 warnings.filterwarnings("ignore")

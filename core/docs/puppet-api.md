@@ -259,7 +259,7 @@ matching `/scenario|sequence/i` as a sequence diagram (App.tsx:390,568).
 |---|---|
 | main.py:38-44 | `PUPPET_AIRD` default IFE `.aird`, `PUPPET_PROJECT`, `BENCHWRAP_TOOL="Capella"` |
 | main.py:56,66-75,85 | `aird` injected into every call; startup `import`/`open` by `.aird`; `/api/status` returns `aird` (shown in the UI, App.tsx:473,705) |
-| main.py:31-32; core/scripts/elk_layout.py:20-21 | ELK via `capellambse` (text extents) and `capellambse_context_diagrams._elkjs` (runtime + layered defaults) |
+| ~~main.py:31-32; core/scripts/elk_layout.py:20-21~~ | done: ELK runs on plain elkjs (`core/app/router/elk.mjs`); text extents via Pillow; no capellambse dependency in core |
 | core/scripts/elk_layout.py:79-82 | port offset rule for Sirius border nodes ("10px port 2px outside") |
 | core/scripts/elk_layout.py:104 | edge name label picked by GMF visual ID suffix `":6001"` (Sirius `DEdgeNameEditPart`) |
 | main.py:179-263, router.py:284-316 | keep_pinned/routing need notation fields `border`, `parent`, `pinned`, `abs`, `visible`, `source`, `target` (generic, but they must exist) |

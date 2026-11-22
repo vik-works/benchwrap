@@ -2,8 +2,9 @@
   "name": "benchwrap-router",
   "private": true,
   "type": "module",
-  "description": "Orthogonal edge routing around fixed boxes (libavoid via libavoid-js), line protocol on stdin/stdout",
+  "description": "Node helpers on a line protocol (stdin/stdout): ELK layout (elkjs) and orthogonal edge routing around fixed boxes (libavoid via libavoid-js)",
   "dependencies": {
+    "elkjs": "0.12.0",
     "libavoid-js": "0.4.5"
   }
 }

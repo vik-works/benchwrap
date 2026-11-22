@@ -29,7 +29,6 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 warnings.filterwarnings("ignore")
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import elk_layout  # noqa: E402  (the same builder the round-trip test scripts use)
-from capellambse_context_diagrams import _elkjs  # noqa: E402
 
 from .historian import Historian  # noqa: E402
 from . import adapters, agent  # noqa: E402
@@ -44,7 +43,6 @@ TOOL_OVERRIDE = os.environ.get("BENCHWRAP_TOOL") or None
 
 app = FastAPI(title="BenchWrap backend")
 client = httpx.Client(base_url=PUPPET, timeout=120)
-elk_lock = threading.Lock()  # one elkjs subprocess, line protocol: serialize
 
 # The tool-specific half (adapters/): chosen from the puppet's /capabilities, at startup or, if the puppet is not up
 # yet, on the first request that needs it.
@@ -280,8 +278,10 @@ def elk(uid: str, x_client_id: str | None = Header(None), x_user: str | None = H
     notation = puppet("GET", "/notation", uid=uid)
     t1 = time.perf_counter()
     graph = elk_layout.build(notation, **tool().elk_options())
-    with elk_lock:
-        out = _elkjs.elk_manager.call_elkjs(_elkjs.ELKInputData.model_validate(graph)).model_dump(exclude_defaults=True)
+    try:
+        out = elk_layout.layout(graph)
+    except RuntimeError as e:  # ELK rejected the graph (e.g. a scenario diagram); its process keeps running
+        raise HTTPException(422, str(e)) from e
     layout = elk_layout.to_layout(out)
     rerouted = keep_pinned(notation, layout)
     t2 = time.perf_counter()

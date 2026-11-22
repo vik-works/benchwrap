@@ -5,7 +5,7 @@
 """Simulate work done OUTSIDE the live session (as on a desktop, or by a script): clone the shared remote, branch,
 edit the model with capellambse, commit as another person, push. Feeds the M5 import.
 
-usage: desktop_branch.py <origin.git> <workdir> [branch]
+usage: uv run --with capellambse python tools/capella/scripts/desktop_branch.py <origin.git> <workdir> [branch]
 """
 
 import pathlib

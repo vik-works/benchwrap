@@ -2,6 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
+# usage: uv run --with capellambse python tools/capella/scripts/match_ids.py (capellambse is not a backend dependency)
 import json, sys, warnings
 warnings.filterwarnings("ignore")
 from collections import Counter
