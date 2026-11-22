@@ -17,6 +17,7 @@ project = "IFE"
 model = "/In-Flight Entertainment System/In-Flight Entertainment System.aird"
 mode = "workbench"
 memory = "2g"
+cpus = "2"
 
 [[model]]
 id = "sysml-demo"
@@ -27,3 +28,4 @@ image = "localhost/papyrus-puppet:latest"
 source = "pristine/SysMLDemo"
 model = "/SysMLDemo/SysMLDemo.di"
 memory = "2g"
+cpus = "2"

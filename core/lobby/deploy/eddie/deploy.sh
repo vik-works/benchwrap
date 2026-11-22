@@ -4,36 +4,63 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Deploy the demo lobby to eddie (sandbox.vik.works/benchwrap/), from a rig checkout.
-#   core/lobby/deploy/eddie/deploy.sh            code + frontend + router deps, restart the lobby
-#   core/lobby/deploy/eddie/deploy.sh --images   also ship capella-puppet:latest and papyrus-puppet:latest
+#   core/lobby/deploy/eddie/deploy.sh            code + frontend + router deps + venvs, restart the lobby
+#   core/lobby/deploy/eddie/deploy.sh --images   also load capella-puppet:latest and papyrus-puppet:latest into benchwrap's podman
 #   core/lobby/deploy/eddie/deploy.sh --models   also (re)ship the pristine models (IFE prepared like fresh.sh)
-#   core/lobby/deploy/eddie/deploy.sh --caddy    also install the Caddy snippets + sandbox-demo (needs sudo there;
-#                                                keeps the switch states; the demo stays as it was)
-# On eddie: ~/benchwrap (tracked files of HEAD), ~/benchwrap-demo/{catalog.toml,pristine,state},
-# systemd user unit benchwrap-lobby. Switches: `sudo sandbox-demo benchwrap on|off` (Caddy, the public path) and
-# `~/benchwrap/core/lobby/benchwrap-demo on|off` (the lobby; off also stops the instances). Restarting the lobby
-# stops running instances (users get the "stopped" banner and can start it again).
+#   core/lobby/deploy/eddie/deploy.sh --caddy    also install the Caddy snippets + sandbox-demo (keeps the switch states)
+#   core/lobby/deploy/eddie/deploy.sh --setup    first time: the service account, /srv dirs, egress firewall, slice limits
+#
+# Layout on eddie:
+#   benchwrap            service account: nologin, no sudo, linger, own rootless podman (images, containers);
+#                        owns only ~/state (instances, logs, the lobby switch) and its container storage
+#   /srv/benchwrap       HEAD's tracked files, the built frontend, the router's node_modules, venvs on /usr/bin/python3.13
+#   /srv/benchwrap-demo  catalog.toml + pristine models
+#   (both /srv dirs belong to the deploying admin and are read-only for benchwrap: it cannot change its own code)
+#   nftables             table inet benchwrap_egress: benchwrap may send on loopback only (no internet, LAN, WireGuard)
+#   user-<uid>.slice     CPUWeight=30, MemoryMax=12G (rek and the rest of eddie win under load)
+# Switches: `sudo sandbox-demo benchwrap on|off` (Caddy, the public path) and the lobby's own (off also stops instances):
+#   sudo -u benchwrap BENCHWRAP_STATE=/home/benchwrap/state BENCHWRAP_LOBBY_PORT=8791 /srv/benchwrap/core/lobby/benchwrap-demo on|off|status
+# Restarting the lobby stops running instances (users get the "stopped" banner and can start it again).
 set -euo pipefail
 HOST=${EDDIE:-eddie}
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 HERE=$ROOT/core/lobby/deploy/eddie
 cd "$ROOT"
-images=0 models=0 caddy=0
-for a in "$@"; do case $a in --images) images=1;; --models) models=1;; --caddy) caddy=1;;
+images=0 models=0 caddy=0 setup=0
+for a in "$@"; do case $a in --images) images=1;; --models) models=1;; --caddy) caddy=1;; --setup) setup=1;;
   *) echo "unknown option $a" >&2; exit 2;; esac; done
 [ -z "$(git status --porcelain --untracked-files=no)" ] || echo "note: uncommitted changes are NOT deployed (HEAD is)"
+AS_BW='sudo -u benchwrap env XDG_RUNTIME_DIR=/run/user/$(id -u benchwrap)'
+
+if [ $setup = 1 ]; then
+  scp -q "$HERE/nftables-benchwrap.nft" "$HOST":/tmp/nftables-benchwrap.nft
+  ssh "$HOST" 'set -e; cd /tmp
+    id benchwrap >/dev/null 2>&1 || sudo useradd --create-home --shell /usr/sbin/nologin --comment "benchwrap demo" benchwrap
+    sudo chmod 700 /home/benchwrap && sudo loginctl enable-linger benchwrap
+    sudo install -d -o "$USER" -g "$USER" -m 755 /srv/benchwrap /srv/benchwrap-demo
+    if ! sudo nft list table inet benchwrap_egress >/dev/null 2>&1; then
+      sudo nft -c -f nftables-benchwrap.nft && sudo nft -f nftables-benchwrap.nft
+      sudo cp -a /etc/nftables.conf /etc/nftables.conf.pre-benchwrap
+      grep -v "^# SPDX\|^#$" nftables-benchwrap.nft | sudo tee -a /etc/nftables.conf >/dev/null
+      sudo nft -c -f /etc/nftables.conf
+    fi
+    rm nftables-benchwrap.nft
+    sudo systemctl set-property "user-$(id -u benchwrap).slice" CPUWeight=30 MemoryMax=12G'
+fi
 
 (cd core/app/frontend && npm run build >/dev/null)
-ssh "$HOST" 'mkdir -p ~/benchwrap ~/benchwrap-demo ~/.config/systemd/user'
-# HEAD's tracked files; files deleted from the repo are removed by a fresh unpack (venvs are rebuilt by uv sync)
-git archive --format=tar HEAD | ssh "$HOST" 'rm -rf ~/benchwrap.new && mkdir ~/benchwrap.new && tar -x -C ~/benchwrap.new'
-rsync -a core/app/frontend/dist/ "$HOST":benchwrap.new/core/app/frontend/dist/
-rsync -a core/app/router/node_modules/ "$HOST":benchwrap.new/core/app/router/node_modules/
-scp -q "$HERE/catalog.toml" "$HOST":benchwrap-demo/catalog.toml
-scp -q "$HERE/benchwrap-lobby.service" "$HOST":.config/systemd/user/benchwrap-lobby.service
+# HEAD's tracked files into a fresh tree (files deleted from the repo disappear); venvs are built there by the admin
+# (benchwrap has no network) on the system Python, so nothing points into the admin's home
+git archive --format=tar HEAD | ssh "$HOST" 'sudo rm -rf /srv/benchwrap.new && sudo install -d -o "$USER" -g "$USER" -m 755 /srv/benchwrap.new && tar -x -C /srv/benchwrap.new'
+rsync -a core/app/frontend/dist/ "$HOST":/srv/benchwrap.new/core/app/frontend/dist/
+rsync -a core/app/router/node_modules/ "$HOST":/srv/benchwrap.new/core/app/router/node_modules/
+ssh "$HOST" 'set -e; for p in core/app/backend core/lobby; do
+    (cd /srv/benchwrap.new/$p && UV_PYTHON_DOWNLOADS=never ~/.local/bin/uv sync -q --frozen --python /usr/bin/python3.13); done
+  chmod -R go+rX,go-w /srv/benchwrap.new'
+scp -q "$HERE/catalog.toml" "$HOST":/srv/benchwrap-demo/catalog.toml
 
 if [ $images = 1 ]; then
-  for i in capella-puppet:latest papyrus-puppet:latest; do podman save "$i" | ssh "$HOST" podman load; done
+  for i in capella-puppet:latest papyrus-puppet:latest; do podman save "$i" | ssh "$HOST" "cd /tmp && $AS_BW podman load"; done
 fi
 if [ $models = 1 ]; then
   t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
@@ -42,7 +69,7 @@ if [ $models = 1 ]; then
     && git init -q && git add -A && git -c user.name=Import -c user.email=import@puppet.local commit -qm "Import the IFE sample" \
     && git branch -M main)
   cp -r models/papyrus/SysMLDemo "$t/SysMLDemo"
-  rsync -a --delete "$t/" "$HOST":benchwrap-demo/pristine/
+  rsync -a --delete --chmod=Dgo+rx,Fgo+r "$t/" "$HOST":/srv/benchwrap-demo/pristine/
 fi
 if [ $caddy = 1 ]; then
   scp -q "$HERE"/caddy/*.caddy "$HERE/caddy/sandbox-demo" "$HOST":/tmp/
@@ -53,8 +80,14 @@ if [ $caddy = 1 ]; then
     sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && sudo systemctl reload caddy && sudo sandbox-demo status'
 fi
 
-ssh "$HOST" 'set -e; systemctl --user stop benchwrap-lobby 2>/dev/null || true
-  rm -rf ~/benchwrap.old; [ -d ~/benchwrap ] && mv ~/benchwrap ~/benchwrap.old; mv ~/benchwrap.new ~/benchwrap
-  systemctl --user daemon-reload && systemctl --user enable --now benchwrap-lobby
-  for i in $(seq 120); do curl -sf localhost:8790/lobby/api/health >/dev/null && break; sleep 1; done
-  curl -s localhost:8790/lobby/api/models | head -c 300; echo; rm -rf ~/benchwrap.old'
+scp -q "$HERE/benchwrap-lobby.service" "$HOST":/tmp/benchwrap-lobby.service
+ssh "$HOST" 'set -e; cd /tmp; U=$(id -u benchwrap)
+  sudo install -d -o benchwrap -g benchwrap -m 700 /home/benchwrap/.config /home/benchwrap/.config/systemd /home/benchwrap/.config/systemd/user
+  sudo install -o benchwrap -g benchwrap -m 644 benchwrap-lobby.service /home/benchwrap/.config/systemd/user/; rm benchwrap-lobby.service
+  sudo systemctl --user -M benchwrap@ stop benchwrap-lobby 2>/dev/null || true
+  sudo rm -rf /srv/benchwrap.old; if [ -d /srv/benchwrap ]; then sudo mv /srv/benchwrap /srv/benchwrap.old; fi; sudo mv /srv/benchwrap.new /srv/benchwrap
+  sudo systemctl --user -M benchwrap@ daemon-reload && sudo systemctl --user -M benchwrap@ enable --now benchwrap-lobby
+  # a first install starts switched on; a lobby someone switched off stays off
+  sudo test -e /home/benchwrap/state || sudo -u benchwrap env BENCHWRAP_STATE=/home/benchwrap/state BENCHWRAP_LOBBY_PORT=8791 /srv/benchwrap/core/lobby/benchwrap-demo on >/dev/null 2>&1 || true
+  for i in $(seq 120); do curl -sf localhost:8791/lobby/api/health >/dev/null && break; sleep 1; done
+  curl -s localhost:8791/lobby/api/models | head -c 300; echo; sudo rm -rf /srv/benchwrap.old'

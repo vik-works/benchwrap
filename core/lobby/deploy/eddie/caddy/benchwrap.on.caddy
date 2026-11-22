@@ -2,10 +2,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Demo open: the benchwrap lobby on this box (systemd user unit benchwrap-lobby,
-# 127.0.0.1:8790). It serves at its root with relative URLs, so the prefix is stripped.
-# The lobby has its own switch too: ~/benchwrap/core/lobby/benchwrap-demo on|off
+# Demo open: the benchwrap lobby on this box (systemd user unit benchwrap-lobby of the service account benchwrap,
+# 127.0.0.1:8791). It serves at its root with relative URLs, so the prefix is stripped.
+# The lobby has its own switch too (see benchwrap-lobby.service): benchwrap-demo on|off
 redir /benchwrap /benchwrap/ 308
 handle_path /benchwrap/* {
-	reverse_proxy 127.0.0.1:8790
+	reverse_proxy 127.0.0.1:8791
 }

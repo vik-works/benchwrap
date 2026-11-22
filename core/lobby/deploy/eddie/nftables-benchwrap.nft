@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Appended to eddie's /etc/nftables.conf (deploy.sh --setup). The service account "benchwrap" runs strangers'
+# sessions (lobby, backends, rootless puppet containers whose traffic leaves through its pasta process). It needs
+# loopback only: Caddy -> lobby -> backends -> puppets. Everything else it sends (internet, LAN, WireGuard) is dropped.
+table inet benchwrap_egress
+delete table inet benchwrap_egress
+
+table inet benchwrap_egress {
+	chain output {
+		type filter hook output priority filter; policy accept;
+		meta skuid "benchwrap" oifname "lo" accept
+		meta skuid "benchwrap" counter drop
+	}
+}

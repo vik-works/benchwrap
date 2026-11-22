@@ -2,11 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# systemd user unit for the demo lobby (rootless podman: run as the user that owns the puppet images).
-#   cp core/lobby/benchwrap-lobby.service.example ~/.config/systemd/user/benchwrap-lobby.service   # edit paths
-#   loginctl enable-linger $USER          # keep user services (and their containers) running without a login
-#   systemctl --user daemon-reload && systemctl --user enable --now benchwrap-lobby
-#   core/lobby/benchwrap-demo on          # a fresh state directory starts switched off
+# The demo lobby on eddie, as the service account "benchwrap" (nologin, no sudo, linger, its own rootless podman).
+# Code and venvs live in /srv/benchwrap, catalog and pristine models in /srv/benchwrap-demo: owned by the deploying
+# admin and read-only for benchwrap. benchwrap owns only its state (~/state) and its container storage.
+#   install: ~benchwrap/.config/systemd/user/benchwrap-lobby.service (deploy.sh does it)
+#   manage:  sudo systemctl --user -M benchwrap@ status|restart benchwrap-lobby
+#   switch:  sudo -u benchwrap BENCHWRAP_STATE=/home/benchwrap/state /srv/benchwrap/core/lobby/benchwrap-demo on|off
 # Stopping the unit stops every instance it started (puppet containers, backends, working copies).
 
 [Unit]
@@ -14,20 +15,21 @@ Description=benchwrap demo lobby
 After=network-online.target
 
 [Service]
-WorkingDirectory=%h/benchwrap/core/lobby
-Environment=BENCHWRAP_CATALOG=%h/benchwrap-demo/catalog.toml
-Environment=BENCHWRAP_STATE=%h/benchwrap-demo/state
-Environment=BENCHWRAP_LOBBY_PORT=8790
-Environment=BENCHWRAP_DIST=%h/benchwrap/core/app/frontend/dist
+WorkingDirectory=/srv/benchwrap/core/lobby
+Environment=BENCHWRAP_CATALOG=/srv/benchwrap-demo/catalog.toml
+Environment=BENCHWRAP_STATE=%h/state
+Environment=BENCHWRAP_DIST=/srv/benchwrap/core/app/frontend/dist
+Environment=BENCHWRAP_LOBBY_PORT=8791
+Environment=BENCHWRAP_PUPPET_PORTS=8900-8949
+Environment=BENCHWRAP_BACKEND_PORTS=8950-8999
 Environment=BENCHWRAP_MAX_INSTANCES=4
-# the proxy in front (Caddy) and, if it forwards from another host, that host's address too
 # Caddy (local) and the VPS over WireGuard, whose X-Forwarded-For carries the visitor
 Environment=BENCHWRAP_TRUSTED_PROXIES=127.0.0.1,::1,10.88.0.1
-# podman and uv must be on PATH
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStartPre=%h/.local/bin/uv sync --frozen --project %h/benchwrap/core/app/backend
-ExecStartPre=%h/.local/bin/uv sync --frozen
-ExecStart=%h/.local/bin/uv run --frozen benchwrap-lobby
+# backends straight from their venv (no uv at run time; benchwrap has no network beyond loopback)
+Environment=BENCHWRAP_BACKEND_CWD=/srv/benchwrap/core/app/backend
+Environment="BENCHWRAP_BACKEND_CMD=/srv/benchwrap/core/app/backend/.venv/bin/uvicorn benchwrap.main:app --host 127.0.0.1 --port {port}"
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/srv/benchwrap/core/lobby/.venv/bin/benchwrap-lobby
 KillMode=mixed
 TimeoutStopSec=60
 Restart=on-failure
