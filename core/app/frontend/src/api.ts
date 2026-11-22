@@ -158,7 +158,11 @@ export type Capabilities = {
   diagramListRoutes?: string[]
 }
 
-export type Status = { ok: boolean; puppet: string; tool?: string; model?: string; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing' }
+export type Status = {
+  ok: boolean; puppet: string; tool?: string; model?: string; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing'
+  /** BENCHWRAP_PUBLIC: a public sandbox, some routes are refused (403) */
+  public?: boolean
+}
 
 export type SvgMap = { width: number; height: number; origin: [number, number]; elements: MapElement[] }
 
@@ -176,6 +180,7 @@ export const clientId: string = (() => {
   }
 })()
 import { getUser } from './identity'
+import { apiFetch } from './base'
 
 /** Who is acting: tab id + display name (percent-encoded: HTTP headers are latin-1). */
 function who(): Record<string, string> {
@@ -312,7 +317,7 @@ async function json<T>(r: Response): Promise<T> {
 }
 
 async function post<T>(url: string, body: unknown): Promise<T> {
-  const r = await fetch(url, { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+  const r = await apiFetch(url, { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
   if (r.status === 423) {
     const d = await r.json()
     throw new Error(`${d.holder?.user ?? 'someone'} is editing this element right now`)
@@ -321,35 +326,35 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 }
 
 export const api = {
-  status: () => fetch('/api/status').then(json<Status>),
+  status: () => apiFetch('/api/status').then(json<Status>),
   tree: (id: string | null, offset = 0, limit = 200, filters?: string, external?: string[]) =>
-    fetch(
+    apiFetch(
       `/api/tree?${new URLSearchParams({ ...(id ? { id } : {}), offset: String(offset), limit: String(limit), ...(filters !== undefined ? { filters } : {}), ...(!id && external?.length ? { external: external.join(',') } : {}) })}`,
     ).then(json<TreePage>),
-  resources: () => fetch('/api/resources').then(json<Resources>),
-  models: () => fetch('/api/models').then(json<{ model: string; models: RootModel[] }>),
+  resources: () => apiFetch('/api/resources').then(json<Resources>),
+  models: () => apiFetch('/api/models').then(json<{ model: string; models: RootModel[] }>),
   openModel: (model: string) => post<{ model: string; previous: string; switched: boolean }>('/api/model/open', { model }),
-  treeFilters: () => fetch('/api/treeFilters').then(json<TreeFilter[]>),
+  treeFilters: () => apiFetch('/api/treeFilters').then(json<TreeFilter[]>),
   object: (id: string, filters?: string) =>
-    fetch(`/api/object/${encodeURIComponent(id)}${filters !== undefined ? `?${new URLSearchParams({ filters })}` : ''}`).then(
+    apiFetch(`/api/object/${encodeURIComponent(id)}${filters !== undefined ? `?${new URLSearchParams({ filters })}` : ''}`).then(
       json<ObjectProps>,
     ),
-  browse: (id: string) => fetch(`/api/browse/${encodeURIComponent(id)}`).then(json<BrowseResult>),
-  diagrams: () => fetch('/api/diagrams').then(json<DiagramInfo[]>),
+  browse: (id: string) => apiFetch(`/api/browse/${encodeURIComponent(id)}`).then(json<BrowseResult>),
+  diagrams: () => apiFetch('/api/diagrams').then(json<DiagramInfo[]>),
   svg: async (uid: string) => {
-    const r = await fetch(`/api/diagram/${encodeURIComponent(uid)}/svg`)
+    const r = await apiFetch(`/api/diagram/${encodeURIComponent(uid)}/svg`)
     if (!r.ok) throw new Error(`${r.status}: ${(await r.text()).slice(0, 300)}`)
     return { blob: await r.blob(), ms: r.headers.get('X-Puppet-Ms') }
   },
-  map: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/map`).then(json<SvgMap>),
-  scenario: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/scenario`).then(json<ScenarioOutline>),
+  map: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/map`).then(json<SvgMap>),
+  scenario: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/scenario`).then(json<ScenarioOutline>),
   elk: (uid: string) =>
-    fetch(`/api/diagram/${encodeURIComponent(uid)}/elk`, mutating()).then(
+    apiFetch(`/api/diagram/${encodeURIComponent(uid)}/elk`, mutating()).then(
       json<{ nodes: number; edges: number; labelsMoved: number; pinnedKept?: { pinned: number; kept: number; moved: number; rerouted: number } | null; timings: Record<string, number> }>,
     ),
-  undo: () => fetch('/api/undo', mutating()).then(json<{ undone: boolean; seq?: number | null; how?: string; reason?: string; label?: string | null }>),
+  undo: () => apiFetch('/api/undo', mutating()).then(json<{ undone: boolean; seq?: number | null; how?: string; reason?: string; label?: string | null }>),
   set: async (body: { id: string; feature: string; value: unknown; baseVersion: number }): Promise<SetResult> => {
-    const r = await fetch('/api/set', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const r = await apiFetch('/api/set', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const d = await r.json()
     if (r.ok) return { ok: true, value: d.value, version: d.version }
     if (r.status === 409) return { ok: false, conflict: d.conflict }
@@ -357,22 +362,22 @@ export const api = {
     return { ok: false, error: d.detail ?? d.error ?? r.statusText }
   },
   lock: async (id: string, feature: string): Promise<{ locked: boolean; holder?: Lock }> => {
-    const r = await fetch('/api/lock', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ id, feature }) })
+    const r = await apiFetch('/api/lock', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ id, feature }) })
     return r.json()
   },
   unlock: (id: string) =>
-    fetch('/api/unlock', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }),
-  history: () => fetch('/api/history').then(json<HistoryInfo>),
-  branches: () => fetch('/api/branches').then(json<Branch[]>),
+    apiFetch('/api/unlock', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ id }) }),
+  history: () => apiFetch('/api/history').then(json<HistoryInfo>),
+  branches: () => apiFetch('/api/branches').then(json<Branch[]>),
   importPreview: (branch: string) =>
-    fetch('/api/import/preview', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ branch }) }).then(json<ImportPreview>),
+    apiFetch('/api/import/preview', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ branch }) }).then(json<ImportPreview>),
   importMerge: (token: string, indices: number[]) =>
-    fetch('/api/import/merge', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ token, indices }) }).then(
+    apiFetch('/api/import/merge', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify({ token, indices }) }).then(
       json<{ merged: number; chosen: number; branch: string; ms: number }>,
     ),
-  palette: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/palette`).then(json<Palette>),
+  palette: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/palette`).then(json<Palette>),
   targets: (uid: string, tool: string, source?: string | null) =>
-    fetch(`/api/diagram/${encodeURIComponent(uid)}/targets?${new URLSearchParams({ tool, ...(source ? { source } : {}) })}`).then(
+    apiFetch(`/api/diagram/${encodeURIComponent(uid)}/targets?${new URLSearchParams({ tool, ...(source ? { source } : {}) })}`).then(
       json<ToolTargets>,
     ),
   tool: (
@@ -386,13 +391,13 @@ export const api = {
   remove: (uid: string, element: string, targetId: string | null, fromModel: boolean) =>
     post<ToolResult>(`/api/diagram/${encodeURIComponent(uid)}/delete`, { element, targetId, fromModel }),
   dropTargets: (uid: string, q: { element?: string; id?: string }) =>
-    fetch(`/api/diagram/${encodeURIComponent(uid)}/dropTargets?${new URLSearchParams(q as Record<string, string>)}`)
+    apiFetch(`/api/diagram/${encodeURIComponent(uid)}/dropTargets?${new URLSearchParams(q as Record<string, string>)}`)
       .then(json<{ targets: string[]; ms: number }>)
       .then((r) => r.targets),
   drop: (uid: string, body: { element?: string; id?: string; target: string; x: number; y: number }) =>
     post<ToolResult & { route?: RouteInfo }>(`/api/diagram/${encodeURIComponent(uid)}/drop`, body),
   reconnectTargets: (uid: string, edge: string, end: 'source' | 'target') =>
-    fetch(`/api/diagram/${encodeURIComponent(uid)}/reconnectTargets?${new URLSearchParams({ edge, end })}`)
+    apiFetch(`/api/diagram/${encodeURIComponent(uid)}/reconnectTargets?${new URLSearchParams({ edge, end })}`)
       .then(json<{ targets: string[] }>)
       .then((r) => r.targets),
   reconnect: (uid: string, edge: string, end: 'source' | 'target', to: string) =>
@@ -406,10 +411,10 @@ export const api = {
   noteMove: (uid: string, view: string, x: number, y: number, w?: number, h?: number) =>
     post<{ ok: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/note/move`, { view, x, y, w, h }),
   noteDelete: (uid: string, view: string) => post<{ ok: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/note/delete`, { view }),
-  kinds: (id: string) => fetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
-  home: () => fetch('/api/home').then(json<HomeData>),
-  table: (uid: string) => fetch(`/api/table/${encodeURIComponent(uid)}`).then(json<TableData>),
-  agentInfo: () => fetch('/api/agent').then(json<{ baseUrl: string; model: string; thinking: boolean; override: boolean; models?: string[] }>),
+  kinds: (id: string) => apiFetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
+  home: () => apiFetch('/api/home').then(json<HomeData>),
+  table: (uid: string) => apiFetch(`/api/table/${encodeURIComponent(uid)}`).then(json<TableData>),
+  agentInfo: () => apiFetch('/api/agent').then(json<{ baseUrl: string; model: string; thinking: boolean; override: boolean; models?: string[] }>),
   agentPlan: (body: {
     message: string
     history: { role: string; content: string }[]
@@ -424,13 +429,13 @@ export const api = {
     const q = new URLSearchParams({ where: t.where })
     if (t.target) q.set('target', t.target)
     if (t.where === 'diagram') q.set('diagram', t.diagram)
-    return fetch(`/api/menu?${q}`, { headers: who() }).then(json<{ ms: number; items: ToolMenuItem[] }>)
+    return apiFetch(`/api/menu?${q}`, { headers: who() }).then(json<{ ms: number; items: ToolMenuItem[] }>)
   },
   menuRun: (t: MenuTarget, path: string[]) =>
     post<MenuRunResult>('/api/menu/run', { ...t, targetId: t.where === 'tree' ? t.target : t.targetId, path }),
   deleteElement: (id: string) => post<{ executed: boolean; interactions?: Interaction[] }>(`/api/element/${encodeURIComponent(id)}/delete`, {}),
   tableCell: (uid: string, body: { line: string; column: string; value: string }) => post<{ executed: boolean }>(`/api/table/${encodeURIComponent(uid)}/cell`, body),
-  filters: (uid: string) => fetch(`/api/diagram/${encodeURIComponent(uid)}/filters`).then(json<DiagramFilterState>),
+  filters: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/filters`).then(json<DiagramFilterState>),
   setFilter: (uid: string, body: { kind: 'filter' | 'layer'; name: string; on: boolean }) =>
     post<{ changed: boolean }>(`/api/diagram/${encodeURIComponent(uid)}/filter`, body),
   createFromActivity: (activity: string, id?: string) =>
@@ -441,7 +446,7 @@ export const api = {
   createDiagram: (id: string, kind: string, name?: string) =>
     post<{ uid: string; name: string; kind: string; ms: number; elements: number | null }>('/api/diagrams', { id, kind, name }),
   presence: (body: { diagram: string | null; selection: string | null; selectionName: string | null }) =>
-    fetch('/api/presence', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    apiFetch('/api/presence', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   cursor: (body: { diagram: string; x: number | null; y: number | null }) =>
-    fetch('/api/cursor', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    apiFetch('/api/cursor', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
 }

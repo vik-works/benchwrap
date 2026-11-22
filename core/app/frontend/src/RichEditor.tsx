@@ -5,6 +5,7 @@
 import DOMPurify from 'dompurify'
 import { Bold, Check, Italic, List, ListOrdered, Underline, X } from 'lucide-react'
 import { useEffect, useRef } from 'react'
+import { apiUrl } from './base'
 
 const URI_OK = /^(?:(?:https?|mailto|hlink):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i
 
@@ -22,7 +23,7 @@ export function RichEditor({ html, onSave, onCancel }: { html: string; onSave: (
       const src = img.getAttribute('src') ?? ''
       if (!/^(https?:|data:)/i.test(src)) {
         img.setAttribute('data-orig-src', src)
-        img.setAttribute('src', `/api/file?${new URLSearchParams({ path: decodeURIComponent(src) })}`)
+        img.setAttribute('src', apiUrl(`/api/file?${new URLSearchParams({ path: decodeURIComponent(src) })}`))
       }
     })
     clean.querySelectorAll('a[href^="hlink:"]').forEach((a) => a.classList.add('hlink'))

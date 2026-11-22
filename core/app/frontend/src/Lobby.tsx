@@ -1,0 +1,308 @@
+// SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+//
+// SPDX-License-Identifier: Apache-2.0
+
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Boxes, CircleAlert, LogIn, Loader2, Users } from 'lucide-react'
+import { lobbyApi, lobbyRoot } from './base'
+import { Avatar } from './Avatar'
+import { getUser, setUser } from './identity'
+
+/** The lobby's API (core/lobby): the models on offer, their instances, who is in. */
+export type LobbyModel = {
+  id: string
+  title: string
+  tool: string
+  description: string
+  state: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
+  users: number
+  startedAt?: number | string | null
+  error?: string | null
+}
+export type LobbyModels = { enabled: boolean; capacity: { running: number; max: number }; models: LobbyModel[] }
+
+const POLL_MS = 4000
+const START_POLL_MS = 2000
+const START_TIMEOUT_S = 240
+const NAME_MAX = 60
+
+const toolLabel = (t: string) => (/papyrus/i.test(t) ? 'Papyrus' : /capella/i.test(t) ? 'Capella' : t)
+
+const stateLabel: Record<LobbyModel['state'], string> = {
+  stopped: 'not running',
+  starting: 'starting…',
+  running: 'running',
+  stopping: 'stopping…',
+  error: 'failed',
+}
+
+const who = (name: string | null): Record<string, string> => (name ? { 'X-User': encodeURIComponent(name) } : {})
+
+type Joining = { id: string; since: number; error?: string }
+type Problem = { kind: 'disabled' | 'capacity' | 'full' | 'rate' | 'other'; text: string; id?: string }
+
+async function readJson(r: Response): Promise<Record<string, unknown>> {
+  try {
+    return (await r.json()) as Record<string, unknown>
+  } catch {
+    return {}
+  }
+}
+
+/** One model's current entry: GET models/<id>, or the list when the lobby has no per-model route. */
+async function modelNow(id: string): Promise<LobbyModel | null> {
+  const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(id)}`)
+  if (r.ok) {
+    const d = (await r.json()) as LobbyModel | LobbyModels
+    if ('models' in d) return d.models.find((m) => m.id === id) ?? null
+    return d
+  }
+  const all = (await fetch(`${lobbyApi}/models`).then((x) => x.json())) as LobbyModels
+  return all.models.find((m) => m.id === id) ?? null
+}
+
+export function Lobby() {
+  const [data, setData] = useState<LobbyModels | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [me, setMe] = useState<string | null | undefined>(undefined)
+  const [name, setName] = useState(getUser() ?? '')
+  const [joining, setJoining] = useState<Joining | null>(null)
+  const [problem, setProblem] = useState<Problem | null>(null)
+  const [, tick] = useState(0)
+  const nameRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    document.title = 'BenchWrap · Sandbox'
+    fetch(`${lobbyApi}/me`)
+      .then((r) => r.json())
+      .then((d: { user: string | null }) => setMe(d.user ?? null))
+      .catch(() => setMe(null))
+  }, [])
+
+  const load = useCallback(() => {
+    fetch(`${lobbyApi}/models`)
+      .then(async (r) => {
+        if (r.status === 429) throw new Error('rate limited, retrying')
+        if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
+        return (await r.json()) as LobbyModels
+      })
+      .then((d) => {
+        setData(d)
+        setLoadError(null)
+      })
+      .catch((e) => setLoadError(String(e).replace(/^Error: /, '')))
+  }, [])
+  useEffect(() => {
+    load()
+    const t = window.setInterval(() => !document.hidden && load(), POLL_MS)
+    return () => window.clearInterval(t)
+  }, [load])
+
+  // the "starting…" clock
+  useEffect(() => {
+    if (!joining || joining.error) return
+    const t = window.setInterval(() => tick((x) => x + 1), 1000)
+    return () => window.clearInterval(t)
+  }, [joining])
+
+  const identity = me ?? (name.trim() || null)
+
+  const join = async (m: LobbyModel) => {
+    if (!identity) {
+      nameRef.current?.focus()
+      setProblem({ kind: 'other', text: 'Pick a name first: the others in the model see it next to your cursor and your changes.' })
+      return
+    }
+    if (!me) setUser(name.trim())
+    setProblem(null)
+    const started = Date.now()
+    setJoining({ id: m.id, since: started })
+    const go = (path: unknown) => {
+      location.href = lobbyRoot + (typeof path === 'string' ? path : `m/${encodeURIComponent(m.id)}/`)
+    }
+    try {
+      const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(m.id)}/join`, { method: 'POST', headers: who(identity) })
+      const d = await readJson(r)
+      if (r.status === 429) {
+        const after = Number(r.headers.get('Retry-After') ?? '') || null
+        setJoining(null)
+        setProblem({ kind: 'rate', id: m.id, text: `Too many requests just now${after ? `: try again in ${after} s` : ', try again in a moment'}.` })
+        return
+      }
+      if (r.status === 503) {
+        setJoining(null)
+        const e = String(d.error ?? '')
+        setProblem(
+          e === 'disabled'
+            ? { kind: 'disabled', text: 'The sandbox is paused right now. Please come back later.' }
+            : e === 'capacity'
+              ? { kind: 'capacity', id: m.id, text: `All ${data?.capacity.max ?? ''} instances are in use. Join a model that is already running, or try again in a few minutes.` }
+              : e === 'full'
+                ? { kind: 'full', id: m.id, text: `“${m.title}” has as many visitors as it can take right now. Try another model, or again later.` }
+                : { kind: 'other', id: m.id, text: `The lobby could not start “${m.title}” (${e || r.statusText}).` },
+        )
+        load()
+        return
+      }
+      if (!r.ok) throw new Error(String(d.error ?? d.detail ?? `${r.status} ${r.statusText}`))
+      if (d.state === 'running') return go(d.path)
+      // starting: wait for the instance (a cold start takes 30–90 s)
+      for (;;) {
+        await new Promise((res) => window.setTimeout(res, START_POLL_MS))
+        const now = await modelNow(m.id).catch(() => null)
+        if (now?.state === 'running') return go(d.path)
+        if (now?.state === 'error') throw new Error(now.error || 'the instance failed to start')
+        if (now?.state === 'stopped' || now?.state === 'stopping') throw new Error('the instance stopped while starting')
+        if ((Date.now() - started) / 1000 > START_TIMEOUT_S) throw new Error('it is taking far longer than usual')
+      }
+    } catch (e) {
+      setJoining({ id: m.id, since: started, error: String(e).replace(/^Error: /, '') })
+      load()
+    }
+  }
+
+  const enabled = data?.enabled !== false
+  const atCapacity = !!data && data.capacity.running >= data.capacity.max
+
+  return (
+    <div className="lobby">
+      <header className="lobby-head">
+        <div className="brand">
+          BenchWrap<span className="dim"> · Sandbox</span>
+        </div>
+        <span style={{ flex: 1 }} />
+        <div className="lobby-me">
+          {me ? (
+            <>
+              <Avatar name={me} />
+              <span>
+                signed in as <b>{me}</b>
+              </span>
+            </>
+          ) : (
+            <>
+              {name.trim() && <Avatar name={name.trim()} />}
+              <label htmlFor="lobby-name" className="muted">
+                You appear as
+              </label>
+              <input
+                id="lobby-name"
+                ref={nameRef}
+                className="lobby-name"
+                placeholder="your name"
+                maxLength={NAME_MAX}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                onBlur={() => name.trim() && setUser(name.trim())}
+              />
+            </>
+          )}
+        </div>
+      </header>
+
+      <div className="lobby-body">
+        <section className="lobby-intro">
+          <h1>Model in the browser, together</h1>
+          <p>
+            Each model below runs in a real, unmodified modelling tool (Eclipse Capella or Papyrus) on the server, driven
+            headless. Open one to browse it, edit diagrams and properties, and see the others who are in the same model
+            live: their cursors, selections and edits.
+          </p>
+          <ul className="lobby-rules">
+            <li>
+              <b>Public sandbox.</b> Whoever opens a model works on the same copy as everyone else in it right now.
+            </li>
+            <li>
+              <b>Resets after idle.</b> An instance stops when nobody has used it for a while; the next visitor starts from
+              the original model.
+            </li>
+            <li>
+              <b>Nothing confidential.</b> Everything you type is visible to the other visitors. Do not enter personal or
+              confidential data.
+            </li>
+          </ul>
+        </section>
+
+        {!enabled && (
+          <div className="lobby-banner warn">
+            <CircleAlert size={15} /> The sandbox is paused right now. Running sessions may end; please come back later.
+          </div>
+        )}
+        {problem && (
+          <div className={`lobby-banner ${problem.kind === 'other' ? 'info' : 'warn'}`}>
+            <CircleAlert size={15} /> {problem.text}
+          </div>
+        )}
+        {loadError && !data && <div className="lobby-banner warn"><CircleAlert size={15} /> The lobby does not answer ({loadError}).</div>}
+
+        <div className="lobby-cap muted small">
+          {data ? (
+            <>
+              <Boxes size={13} /> {data.capacity.running} of {data.capacity.max} instances running
+              {atCapacity && ' · all in use: running models can still be joined'}
+              {loadError && <span className="dim"> · {loadError}</span>}
+            </>
+          ) : (
+            !loadError && 'loading…'
+          )}
+        </div>
+
+        <div className="lobby-grid">
+          {data?.models.map((m) => {
+            const busy = joining?.id === m.id && !joining.error
+            const failed = joining?.id === m.id && joining.error
+            const running = m.state === 'running'
+            const canStart = enabled && (running || m.state === 'starting' || !atCapacity) && m.state !== 'stopping'
+            const elapsed = busy ? Math.round((Date.now() - joining.since) / 1000) : 0
+            return (
+              <article key={m.id} className={`lobby-card${busy ? ' busy' : ''}`}>
+                <div className="lobby-card-top">
+                  <span className={`tool-badge ${toolLabel(m.tool).toLowerCase()}`}>{toolLabel(m.tool)}</span>
+                  <span className={`lobby-state ${m.state}`}>● {stateLabel[m.state] ?? m.state}</span>
+                </div>
+                <h2>{m.title}</h2>
+                <p className="lobby-desc">{m.description}</p>
+                {m.state === 'error' && m.error && <p className="lobby-err small">{m.error}</p>}
+                <div className="lobby-card-foot">
+                  <span className="muted small" title="people in this model now">
+                    <Users size={13} /> {m.users} {m.users === 1 ? 'person' : 'people'} here
+                  </span>
+                  <span style={{ flex: 1 }} />
+                  <button className="primary" disabled={!canStart || !!(joining && !joining.error)} onClick={() => void join(m)}>
+                    {busy ? (
+                      <>
+                        <Loader2 size={14} className="spin" /> {running ? 'Joining…' : 'Starting…'}
+                      </>
+                    ) : (
+                      <>
+                        <LogIn size={14} /> {m.users > 0 ? `Join (${m.users} here)` : 'Open'}
+                      </>
+                    )}
+                  </button>
+                </div>
+                {busy && (
+                  <div className="lobby-progress">
+                    <div className="bar">
+                      <span style={{ width: `${Math.min(95, (elapsed / 90) * 100)}%` }} />
+                    </div>
+                    <div className="muted small">
+                      {running
+                        ? 'opening…'
+                        : `starting ${toolLabel(m.tool)} and loading the model · ${elapsed} s (a cold start takes 30–90 s)`}
+                    </div>
+                  </div>
+                )}
+                {failed && <p className="lobby-err small">Could not open it: {joining.error}</p>}
+              </article>
+            )
+          })}
+        </div>
+
+        <div className="lobby-foot dim small">
+          BenchWrap wraps stock Eclipse Capella and Papyrus (EPL-2.0); this demo is an experiment and may be reset or taken
+          offline at any time.
+        </div>
+      </div>
+    </div>
+  )
+}

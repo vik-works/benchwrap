@@ -19,9 +19,11 @@ export type Tool = {
   /** feed routes after which the representation list must be re-read */
   diagramListRoutes: string[]
   loaded: boolean
+  /** a public sandbox (BENCHWRAP_PUBLIC on the backend): the assistant, imports and the like are off */
+  public: boolean
 }
 
-export function makeTool(name: string | undefined, caps: Capabilities | undefined): Tool {
+export function makeTool(name: string | undefined, caps: Capabilities | undefined, isPublic = false): Tool {
   const features = new Set(caps?.features ?? [])
   const seq = (caps?.diagramKinds?.sequence ?? []).map((s) => s.toLowerCase())
   return {
@@ -31,6 +33,7 @@ export function makeTool(name: string | undefined, caps: Capabilities | undefine
     isSequence: (kind) => !!kind && seq.some((s) => kind.toLowerCase().includes(s)),
     diagramListRoutes: caps?.diagramListRoutes ?? ['/createDiagram', '/delete'],
     loaded: !!caps,
+    public: isPublic,
   }
 }
 

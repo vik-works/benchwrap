@@ -5,6 +5,7 @@
 import DOMPurify from 'dompurify'
 import { useMemo } from 'react'
 import type { Link } from './api'
+import { apiUrl } from './base'
 
 type Props = {
   html: string
@@ -63,7 +64,7 @@ function render(html: string, links: Record<string, Link>): string {
       a.setAttribute('title', `${l.type ?? ''} ${l.name ?? ''}`.trim())
       if (l.icon) {
         const img = document.createElement('img')
-        img.src = `/api/icon/${l.icon}`
+        img.src = apiUrl(`/api/icon/${l.icon}`)
         img.className = 'ico inline'
         img.alt = ''
         a.prepend(img)
@@ -77,7 +78,7 @@ function render(html: string, links: Record<string, Link>): string {
     const src = img.getAttribute('src') ?? ''
     if (img.classList.contains('ico')) return
     if (!/^(https?:|data:)/i.test(src)) {
-      img.setAttribute('src', `/api/file?${new URLSearchParams({ path: decodeURIComponent(src) })}`)
+      img.setAttribute('src', apiUrl(`/api/file?${new URLSearchParams({ path: decodeURIComponent(src) })}`))
     }
     img.setAttribute('loading', 'lazy')
   })

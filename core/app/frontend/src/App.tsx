@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Eye, FolderTree, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
+import { ArrowLeft, CircleAlert, Eye, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, WandSparkles, Workflow, X } from 'lucide-react'
 import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
 import { makeTool, ToolContext } from './tool'
 import { FilterMenu } from './FilterMenu'
@@ -23,16 +23,18 @@ import { Properties } from './Properties'
 import { Assistant } from './Assistant'
 import { Splitter, useStoredFlag, useStoredWidth } from './Splitter'
 import { ResourcesPanel } from './Resources'
+import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, setInstanceState } from './base'
+import { Lobby } from './Lobby'
 
 const LEFT_W = 340
 const RIGHT_W = 380
 /** a collapsed side panel: a rail with its name */
 const RAIL_W = 30
 
-export default function App() {
+function Workbench() {
   const [status, setStatus] = useState<Status | null>(null)
   // what the puppet offers (its /capabilities): optional panels and requests are gated on it
-  const tool = useMemo(() => makeTool(status?.tool, status?.capabilities), [status])
+  const tool = useMemo(() => makeTool(status?.tool, status?.capabilities, status?.public), [status])
   const toolRef = useRef(tool)
   toolRef.current = tool
   const [tab, setTab] = useState<'model' | 'diagrams' | 'history' | 'resources'>('model')
@@ -44,6 +46,21 @@ export default function App() {
   const [live, setLive] = useState<{ ok: boolean; last: ChangeEvent | null }>({ ok: false, last: null })
   const diagramIds = useRef<Set<string>>(new Set())
   const [user, setUserState] = useState<string | null>(getUser())
+  // under the lobby: the proxy's identity (X-Forwarded-Email) wins over a chosen name; undefined = not asked yet
+  const [lobbyUser, setLobbyUser] = useState<string | null | undefined>(modelId ? undefined : null)
+  useEffect(() => {
+    if (!modelId) return
+    fetch(`${lobbyApi}/me`)
+      .then((r) => r.json())
+      .then((d: { user?: string | null }) => {
+        setLobbyUser(d.user ?? null)
+        if (d.user) setUserState(d.user)
+      })
+      .catch(() => setLobbyUser(null))
+  }, [])
+  // the lobby stopped this model's instance (idle reaper, kill switch): its proxy answers 503 {"state"}
+  const [instanceDown, setInstanceDown] = useState<string | null>(null)
+  useEffect(() => onInstanceState(setInstanceDown), [])
   const [peers, setPeers] = useState<Peer[]>([])
   const [locks, setLocks] = useState<Lock[]>([])
   const [historyVersion, setHistoryVersion] = useState(0)
@@ -229,11 +246,45 @@ export default function App() {
   const selectedRef = useRef(selectedId)
   selectedRef.current = selectedId
   useEffect(() => {
-    const es = new EventSource(`/api/events?client=${clientId}`)
-    es.onopen = () => setLive((l) => ({ ...l, ok: true }))
-    es.onerror = () => setLive((l) => ({ ...l, ok: false }))
-    es.onmessage = (m) => {
-      const e = JSON.parse(m.data) as ChangeEvent
+    // The browser reconnects an EventSource by itself after a dropped stream, but gives up for good on a non-200
+    // answer (the lobby's 503 while the instance is stopped, a 502 while the backend restarts): then we retry, backing
+    // off. After any gap events were missed, so the first open after it resynchronises everything.
+    let es: EventSource | null = null
+    let timer: number | undefined
+    let delay = 2000
+    let gap = false
+    let closed = false
+    const resync = () => {
+      handle({ type: 'reset' })
+      api.status().then(setStatus).catch(() => {})
+      api.diagrams().then(setDiagrams).catch(() => {})
+    }
+    const connect = () => {
+      if (closed) return
+      const src = new EventSource(apiUrl(`/api/events?client=${clientId}`))
+      es = src
+      src.onopen = () => {
+        setLive((l) => ({ ...l, ok: true }))
+        setInstanceState(null)
+        delay = 2000
+        if (gap) {
+          gap = false
+          resync()
+        }
+      }
+      src.onerror = () => {
+        setLive((l) => ({ ...l, ok: false }))
+        gap = true
+        if (src.readyState === EventSource.CLOSED) {
+          src.close()
+          api.status().catch(() => {}) // under the lobby, a 503 here tells the banner why
+          timer = window.setTimeout(connect, delay)
+          delay = Math.min(delay * 2, 30000)
+        }
+      }
+      src.onmessage = (m) => handle(JSON.parse(m.data) as ChangeEvent)
+    }
+    const handle = (e: ChangeEvent) => {
       if (e.type === 'presence') {
         setPeers(e.peers.filter((p) => p.client !== clientId))
         return
@@ -299,7 +350,12 @@ export default function App() {
       if (e.treeParents.length) setTreeRefresh((r) => ({ ids: e.treeParents, token: (r?.token ?? 0) + 1 }))
       resourcesSoon()
     }
-    return () => es.close()
+    connect()
+    return () => {
+      closed = true
+      window.clearTimeout(timer)
+      es?.close()
+    }
   }, [resourcesSoon])
 
   // presence: tell the others where we are (on every move) and that we are still here (heartbeat)
@@ -536,6 +592,11 @@ export default function App() {
     <ToolContext.Provider value={tool}>
     <div className="app" style={{ gridTemplateColumns: `${leftOpen ? leftW : RAIL_W}px 1fr ${rightOpen ? rightW : RAIL_W}px` }}>
       <header>
+        {modelId && (
+          <a className="lobby-link" href={lobbyRoot} title="Back to the model selection">
+            <ArrowLeft size={13} /> Lobby
+          </a>
+        )}
         <div className="brand">
           BenchWrap{status?.tool && <span className="dim"> · {status.tool}</span>}
         </div>
@@ -785,7 +846,7 @@ export default function App() {
         {!rightOpen && (
           <button className="rail" onClick={() => setRightOpen(true)} title="Show the panel (])">
             <PanelRightOpen size={15} />
-            <span>{assistantTab ? 'Assistant' : 'Properties'}</span>
+            <span>{assistantTab && !tool.public ? 'Assistant' : 'Properties'}</span>
           </button>
         )}
         {rightOpen && <Splitter edge="left" width={rightW} min={260} max={1100} initial={RIGHT_W} onChange={setRightW} />}
@@ -793,13 +854,20 @@ export default function App() {
           <button className="collapse" onClick={() => setRightOpen(false)} title="Hide this panel (])">
             <PanelRightClose size={15} />
           </button>
-          <button className={assistantTab ? '' : 'on'} onClick={() => setAssistantTab(false)}>
+          <button className={assistantTab && !tool.public ? '' : 'on'} onClick={() => setAssistantTab(false)}>
             <SlidersHorizontal size={14} /> Properties
           </button>
-          <button className={assistantTab ? 'on' : ''} onClick={() => setAssistantTab(true)}>
-            <Sparkles size={14} /> Assistant
-          </button>
+          {tool.public ? (
+            <button disabled title="The modelling assistant (a language model) is off in the public sandbox">
+              <Sparkles size={14} /> Assistant
+            </button>
+          ) : (
+            <button className={assistantTab ? 'on' : ''} onClick={() => setAssistantTab(true)}>
+              <Sparkles size={14} /> Assistant
+            </button>
+          )}
         </div>
+        {status && !tool.public && ( // not before /api/status says whether this is the public sandbox
         <div className="assistant-wrap" style={{ display: assistantTab ? 'contents' : 'none' }}>
           <Assistant
             diagram={diagram}
@@ -812,7 +880,8 @@ export default function App() {
             }}
           />
         </div>
-        <div style={{ display: assistantTab ? 'none' : 'contents' }}>
+        )}
+        <div style={{ display: assistantTab && !tool.public ? 'none' : 'contents' }}>
         <Properties
           obj={obj}
           loading={objLoading}
@@ -837,7 +906,8 @@ export default function App() {
         </div>
       </aside>
 
-      {!user && <NameDialog onDone={(n) => {
+      {instanceDown && <InstanceDown state={instanceDown} />}
+      {!user && lobbyUser !== undefined && <NameDialog onDone={(n) => {
         storeUser(n)
         setUserState(n)
       }} />}
@@ -886,4 +956,67 @@ function NameDialog({ onDone }: { onDone: (name: string) => void }) {
       </form>
     </div>
   )
+}
+
+/** The lobby stopped this model's instance (idle, or the sandbox was paused): say so, offer the way back or a restart. */
+function InstanceDown({ state }: { state: string }) {
+  const [starting, setStarting] = useState<string | null>(null)
+  const restart = async () => {
+    setStarting('starting…')
+    try {
+      const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(modelId!)}/join`, {
+        method: 'POST',
+        headers: getUser() ? { 'X-User': encodeURIComponent(getUser()!) } : {},
+      })
+      if (r.status === 429) return setStarting('too many requests: try again in a moment')
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}))
+        return setStarting(d.error === 'capacity' ? 'all instances are in use right now' : d.error === 'disabled' ? 'the sandbox is paused' : `could not start it (${d.error ?? r.status})`)
+      }
+      // poll until the backend answers again: apiFetch clears the banner on the first good answer, the feed reconnects
+      for (let i = 0; i < 80; i++) {
+        await new Promise((res) => window.setTimeout(res, 3000))
+        const ok = await api.status().then((s) => s.ok).catch(() => false)
+        if (ok) {
+          setInstanceState(null)
+          return
+        }
+      }
+      setStarting('it is taking far longer than usual')
+    } catch (e) {
+      setStarting(String(e))
+    }
+  }
+  const why =
+    state === 'stopped' ? 'stopped (nobody used it for a while, so it was reset)' : state === 'starting' ? 'starting' : state === 'stopping' ? 'stopping' : state
+  return (
+    <div className="instance-down" role="alert">
+      <CircleAlert size={16} />
+      <span>
+        This model's instance is {why}. {starting ?? 'A new start begins from the original model.'}
+      </span>
+      {state !== 'starting' && !starting && (
+        <button onClick={() => void restart()}>Start it again</button>
+      )}
+      {starting === 'starting…' && <Loader2 size={14} className="spin" />}
+      <a href={lobbyRoot}>Back to the lobby</a>
+    </div>
+  )
+}
+
+/**
+ * Which view this page is: under the lobby `…/m/<id>/` the workbench; at the lobby's root the lobby (model selection);
+ * without a lobby (development: Vite proxying /api to one backend) the workbench, as before.
+ */
+export default function App() {
+  const [view, setView] = useState<'probe' | 'lobby' | 'workbench'>(modelId ? 'workbench' : 'probe')
+  useEffect(() => {
+    if (view !== 'probe') return
+    fetch(`${lobbyApi}/models`, { headers: { Accept: 'application/json' } })
+      .then(async (r) => ((r.ok || r.status === 429) && (r.headers.get('content-type') ?? '').includes('json') ? r.json() : null))
+      .then((d) => setView(d && (Array.isArray(d.models) || d.error) ? 'lobby' : 'workbench'))
+      .catch(() => setView('workbench'))
+  }, [view])
+  if (view === 'probe') return null
+  return view === 'lobby' ? <Lobby /> : <Workbench />
 }
