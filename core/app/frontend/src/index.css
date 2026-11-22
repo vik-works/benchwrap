@@ -803,3 +803,8 @@ aside.left .tabs { container: sidetabs / inline-size; }
   .app.mobile .link-btn .lbl { display: none; }
   .link-ask button { min-height: 40px; }
 }
+
+/* phone: the Model pane switches between the model tree and its files (Papyrus' federated resources) */
+.mobile-seg { display: flex; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.mobile-seg button { flex: 1; min-height: 40px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px; }
+.mobile-seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }

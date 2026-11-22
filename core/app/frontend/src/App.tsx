@@ -867,6 +867,16 @@ function Workbench() {
           </button>
         )}
         {leftOpen && <Splitter edge="right" width={leftW} min={200} max={700} initial={LEFT_W} onChange={setLeftW} />}
+        {mobile && hasResources && (tab === 'model' || tab === 'resources') && (
+          <div className="mobile-seg" role="tablist" aria-label="Model or files">
+            <button role="tab" aria-selected={tab === 'model'} className={tab === 'model' ? 'on' : ''} onClick={() => setTab('model')}>
+              <ListTree size={15} /> Model
+            </button>
+            <button role="tab" aria-selected={tab === 'resources'} className={tab === 'resources' ? 'on' : ''} onClick={() => setTab('resources')}>
+              <FolderTree size={15} /> Files
+            </button>
+          </div>
+        )}
         <div className="tabs">
           <button className={sideTab('model')} onClick={() => setTab('model')} title="Model" aria-label="Model">
             <ListTree size={14} /> <span className="lbl">Model</span>
@@ -1203,7 +1213,7 @@ function Workbench() {
       )}
       {mobile && (
         <nav className="mobile-nav" aria-label="Panes">
-          <button className={pane === 'left' && tab === 'model' ? 'on' : ''} onClick={() => showSide('model')}>
+          <button className={pane === 'left' && (tab === 'model' || tab === 'resources') ? 'on' : ''} onClick={() => showSide('model')}>
             <ListTree size={19} />
             <span>Model</span>
           </button>
@@ -1215,21 +1225,35 @@ function Workbench() {
             {diagram ? <Workflow size={19} /> : <House size={19} />}
             <span>{diagram ? 'Diagram' : 'Home'}</span>
           </button>
-          <button className={pane === 'right' ? 'on' : ''} onClick={() => setPane('right')}>
+          <button
+            className={pane === 'right' && !assistantShown ? 'on' : ''}
+            onClick={() => {
+              setPane('right')
+              setAssistantTab(false)
+            }}
+          >
             <SlidersHorizontal size={19} />
             <span>Properties</span>
             {selectedId && <i className="nav-dot" />}
           </button>
+          {assistantEnabled && (
+            <button
+              className={pane === 'right' && assistantShown ? 'on' : ''}
+              disabled={!assistantUp}
+              title={assistantUp ? 'The modelling assistant' : "The assistant's language model is offline right now"}
+              onClick={() => {
+                setPane('right')
+                setAssistantTab(true)
+              }}
+            >
+              <Sparkles size={19} />
+              <span>Assistant</span>
+            </button>
+          )}
           <button className={pane === 'left' && tab === 'history' ? 'on' : ''} onClick={() => showSide('history')}>
             <HistoryIcon size={19} />
             <span>History</span>
           </button>
-          {hasResources && (
-            <button className={pane === 'left' && tab === 'resources' ? 'on' : ''} onClick={() => showSide('resources')}>
-              <FolderTree size={19} />
-              <span>Files</span>
-            </button>
-          )}
         </nav>
       )}
       <footer>
