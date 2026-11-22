@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The benchwrap demo's assistant -> the language model (giq) on rig1, allowlisted. The service account benchwrap may
+# send on loopback only (nftables benchwrap_egress), so its backends reach the model through this, which runs as
+# Caddy: chat completions and the model list, nothing else of giq's API (pause, downloads, apps, ...). Imported at
+# the top level of /etc/caddy/Caddyfile. When rig1 or giq is down, the backends see that and grey the assistant out.
+http://:8085 {
+	bind 127.0.0.1
+	request_body {
+		max_size 2MB
+	}
+	@chat {
+		method POST
+		path /v1/chat/completions
+	}
+	@models {
+		method GET
+		path /v1/models
+	}
+	handle @chat {
+		reverse_proxy 192.168.1.177:8084
+	}
+	handle @models {
+		reverse_proxy 192.168.1.177:8084 {
+			transport http {
+				dial_timeout 2s
+			}
+		}
+	}
+	handle {
+		respond "not on this gateway" 403
+	}
+}

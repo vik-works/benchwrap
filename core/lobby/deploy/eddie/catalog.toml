@@ -5,6 +5,14 @@
 # benchwrap demo lobby catalog on eddie (see ~/benchwrap/core/lobby/catalog.example.toml)
 
 [backend.env]
+# the assistant: through eddie's allowlisting gateway (caddy/llm-gateway.caddy) to giq on rig1; offered only while
+# that answers. The lobby limits assistant calls per visitor (BENCHWRAP_RL_AGENT).
+BENCHWRAP_PUBLIC_AGENT = "1"
+AGENT_BASE_URL = "http://127.0.0.1:8085/v1"
+AGENT_MODEL = "qwen3.8-27b-nvfp4"
+AGENT_THINKING = "on"
+AGENT_THINK_BUDGET = "2048"
+AGENT_ALLOW_OVERRIDE = "0"
 
 [[model]]
 id = "ife"

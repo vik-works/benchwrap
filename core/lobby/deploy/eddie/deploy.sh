@@ -73,6 +73,11 @@ if [ $caddy = 1 ]; then
   scp -q "$HERE"/caddy/*.caddy "$HERE/caddy/sandbox-demo" "$HOST":/tmp/
   ssh "$HOST" 'set -e; cd /tmp; for f in fishermans-eyes.on fishermans-eyes.off benchwrap.on benchwrap.off; do
       sudo install -m 644 $f.caddy /etc/caddy/sandbox/$f.caddy; rm $f.caddy; done
+    # the gateway of the assistant (a top-level site: 127.0.0.1:8085 -> giq on rig1, allowlisted)
+    sudo install -m 644 llm-gateway.caddy /etc/caddy/llm-gateway.caddy; rm llm-gateway.caddy
+    grep -q "^import /etc/caddy/llm-gateway.caddy" /etc/caddy/Caddyfile || {
+      sudo cp -a /etc/caddy/Caddyfile /etc/caddy/Caddyfile.pre-llm-gateway
+      printf "\n# benchwrap demo: the gateway of the assistant to the language model on rig1\nimport /etc/caddy/llm-gateway.caddy\n" | sudo tee -a /etc/caddy/Caddyfile >/dev/null; }
     [ -L /etc/caddy/sandbox/benchwrap.caddy ] || sudo ln -sfn benchwrap.off.caddy /etc/caddy/sandbox/benchwrap.caddy
     sudo install -m 755 sandbox-demo /usr/local/sbin/sandbox-demo; rm sandbox-demo
     sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && sudo systemctl reload caddy && sudo sandbox-demo status'
