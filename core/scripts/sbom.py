@@ -64,9 +64,11 @@ def npm(lock: Path, part: str) -> list[dict]:
 
 
 def py_licence(name: str) -> str | None:
-    """From the installed metadata, if the backend's environment exists."""
+    """From the installed metadata, if the backend's (or the lobby's) environment exists."""
     norm = re.sub(r"[-_.]+", "_", name).lower()
-    for meta in (ROOT / "core/app/backend/.venv").glob("lib/python*/site-packages/*.dist-info/METADATA"):
+    metas = [m for venv in ("core/app/backend/.venv", "core/lobby/.venv")
+             for m in (ROOT / venv).glob("lib/python*/site-packages/*.dist-info/METADATA")]
+    for meta in metas:
         if re.sub(r"[-_.]+", "_", meta.parent.name.split("-", 1)[0]).lower() != norm:
             continue
         m = email.parser.Parser().parsestr(meta.read_text(encoding="utf-8", errors="ignore"), headersonly=True)
@@ -80,7 +82,7 @@ def py_licence(name: str) -> str | None:
     return None
 
 
-def python(lock: Path, project: str) -> list[dict]:
+def python(lock: Path, project: str, part: str = "backend") -> list[dict]:
     data = tomllib.loads(lock.read_text(encoding="utf-8"))
     out = []
     for p in data.get("package", []):
@@ -92,7 +94,7 @@ def python(lock: Path, project: str) -> list[dict]:
             "version": p.get("version", ""),
             "purl": f"pkg:pypi/{p['name']}@{p.get('version', '')}",
             "scope": "required",
-            "properties": [prop("benchwrap:part", "backend"), prop("benchwrap:distributed", "false"),
+            "properties": [prop("benchwrap:part", part), prop("benchwrap:distributed", "false"),
                            prop("benchwrap:source", "PyPI")],
         }
         lic = py_licence(p["name"])
@@ -186,6 +188,7 @@ def main() -> int:
     components = (npm(ROOT / "core/app/frontend/package-lock.json", "frontend")
                   + npm(ROOT / "core/app/router/package-lock.json", "router")
                   + python(ROOT / "core/app/backend/uv.lock", "benchwrap")
+                  + python(ROOT / "core/lobby/uv.lock", "benchwrap-lobby", "lobby")
                   + [c for t in tools() for c in eclipse(t) + image_contents(t)])
     bom = {
         "bomFormat": "CycloneDX",

@@ -20,6 +20,7 @@ core/puppet/                 OSGi bundle benchwrap.puppet.core: the tool-indepen
 core/app/backend/            FastAPI (uv): proxies the puppet, runs ELK (warm elkjs); loads tools/*/adapter/*.py
 core/app/frontend/           React + Vite UI: lazy model tree, diagram list, SVG with hit-test overlay, properties
 core/app/router/             elkjs edge router helper (node)
+core/lobby/                  demo lobby (uv): model selector, one puppet + backend per model on demand, proxy, reaper
 core/docs/puppet-api.md      the puppet HTTP contract
 core/scripts/                build-core.sh (core bundle against a tool's plugins), elk_layout.py (notation dump ->
                              ELK graph -> /layout body), check_layout.py, sbom.py, check_third_party.py
@@ -736,6 +737,63 @@ the table editor's own path, `buildCreateCellFromTool` on an empty cell or `buil
 with "X" / "" — in Capella's traceability matrices "X" creates the trace link and "" deletes it (odesign direct edit).
 One undoable step, summarised in the history ("Set “X” in cell “line” × “column” of table …").
 Edition tables (feature columns) are read-only in the browser for now.
+
+## Demo lobby (core/lobby/)
+
+A public sandbox in front of several models: visitors pick a model, the first one in starts an instance (a puppet
+container plus a backend), everyone after joins it (multiplayer as usual), and an instance nobody used for a while is
+stopped and its working copy thrown away, so every start is a clean model. FastAPI + httpx, its own uv project.
+
+```sh
+cd core/lobby && uv sync && cp catalog.example.toml catalog.toml     # edit: sources, images, model handles
+./benchwrap-demo on                                                  # a fresh state dir starts switched off
+uv run benchwrap-lobby                                               # :8790
+uv run python smoke.py --catalog catalog.toml --state /tmp/lobby-smoke   # end-to-end test (starts its own lobby)
+```
+
+The lobby is prefix-agnostic: it serves at its root, and a proxy in front strips a prefix (`handle_path /benchwrap/*`).
+
+| Path | |
+|---|---|
+| `GET /`, `GET /m/<id>/…` | the built SPA (`BENCHWRAP_DIST`, `index.html` for any non-file path); its files at `/<file>` and `/m/<id>/<file>`; a placeholder page without a build |
+| `GET /lobby/api/models[/<id>]` | `{enabled, capacity:{running,max}, models:[{id,title,tool,description,state,users,startedAt?,error?}]}`; state = stopped, starting, running, stopping, error |
+| `POST /lobby/api/models/<id>/join` | 202 `{state:"starting",path}` (starts it if stopped; concurrent joins share one start), 200 `{state:"running",path}`, 503 `{error: capacity\|disabled\|full}`, 429 + Retry-After |
+| `GET /lobby/api/me` | `{user}`: `X-Forwarded-Email` from a trusted proxy, else null |
+| `* /m/<id>/api/<rest>` | streamed reverse proxy to that instance's backend (SSE unbuffered); 503 `{state}` when not running. The trusted `X-Forwarded-Email` becomes `X-User`, else the client's `X-User` (guest name) passes |
+
+A start copies the catalog's pristine `source` to `$BENCHWRAP_STATE/instances/<id>/` (git remotes removed; a source
+without a repository is git-initialised, so the historian works), runs `podman run -d --name bw-<id> --label
+benchwrap.lobby=1 --memory … -p 127.0.0.1:<port>:8642 -v <copy>:/models <image>`, waits for `/health`, imports and
+opens the model, then starts a backend (`uv run uvicorn benchwrap.main:app` in `core/app/backend`, with
+`PUPPET_URL`, `PUPPET_MODEL`, `PUPPET_PROJECT`, `PUPPET_MODEL_DIR` and `BENCHWRAP_PUBLIC=1`) and waits for
+`/api/status`. A stop ends the backend's process group (the one the lobby started; PIDs are recorded in
+`state/run/`), removes `bw-<id>` and deletes the copy; open event streams are closed. Nothing is killed by pattern:
+on startup the lobby removes leftover containers by name (`podman ps -a --filter label=benchwrap.lobby=1`) and
+leftover backends by their recorded PID. Users = distinct `X-Client-Id`s seen in the last 40 s plus open event
+streams. Every proxied request counts as activity for the idle reaper.
+
+Switch: `core/lobby/benchwrap-demo on|off|status` (the file `$BENCHWRAP_STATE/enabled`, checked per request). Off:
+the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disabled"}`, running instances stop.
+
+| Variable | Default | |
+|---|---|---|
+| `BENCHWRAP_CATALOG` | `core/lobby/catalog.toml` | models (`catalog.example.toml` documents the fields); re-read when it changes |
+| `BENCHWRAP_STATE` | `~/.local/state/benchwrap-lobby` | `enabled`, `instances/`, `run/`, `logs/<id>-backend.log` |
+| `BENCHWRAP_DIST` | `core/app/frontend/dist` | the built web UI |
+| `BENCHWRAP_LOBBY_HOST`, `_PORT` | `127.0.0.1`, `8790` | |
+| `BENCHWRAP_PUPPET_PORTS`, `BENCHWRAP_BACKEND_PORTS` | `8800-8849`, `8850-8899` | instance ports (127.0.0.1 only; the rig's fixed stack ports are never used) |
+| `BENCHWRAP_IDLE`, `BENCHWRAP_MAX_AGE` | `15m`, `0` (off) | stop after no request for / after running for |
+| `BENCHWRAP_MAX_INSTANCES`, `BENCHWRAP_MAX_USERS` | `5`, `12` | concurrent instances (a puppet needs ~1.2 GB); users per instance |
+| `BENCHWRAP_START_TIMEOUT` | `5m` | |
+| `BENCHWRAP_BACKEND_CMD`, `BENCHWRAP_BACKEND_CWD` | `uv run --frozen uvicorn benchwrap.main:app --host 127.0.0.1 --port {port}`, `core/app/backend` | |
+| `BENCHWRAP_PODMAN` | `podman` | |
+| `BENCHWRAP_TRUSTED_PROXIES` | `127.0.0.1,::1` | IPs/CIDRs whose `X-Forwarded-For` / `X-Forwarded-Email` are believed; the client is the right-most untrusted hop |
+| `BENCHWRAP_RL_GENERAL`, `BENCHWRAP_RL_WRITE` | `30/1:120`, `5/1:30` | per IP, `<count>/<seconds>[:<burst>]`; write = POST/PUT/PATCH/DELETE except cursor and presence heartbeats |
+| `BENCHWRAP_RL_SPAWN_IP`, `BENCHWRAP_RL_SPAWN_GLOBAL` | `4/60`, `12/60` | joins that start an instance |
+| `BENCHWRAP_SSE_PER_IP`, `BENCHWRAP_BODY_LIMIT` | `6`, `2097152` | open event streams per IP; request body bytes |
+
+Deployment: rootless podman with the puppet images, uv, the backend synced (`uv sync` in `core/app/backend`) and the
+frontend built; `benchwrap-lobby.service.example` is a systemd user unit.
 
 ## Licence, third-party content and releases
 
