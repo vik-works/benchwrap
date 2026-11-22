@@ -832,18 +832,7 @@ function Workbench() {
             <Undo2 size={15} /> <span className="lbl">Undo</span>
           </button>
         </div>
-        {mobile && <PeersButton peers={peers} user={user} diagrams={diagrams} onFollow={follow} onRename={() => setUserState(null)} />}
-        <div className="peers">
-          {peers.map((p) => (
-            <Avatar
-              key={p.client}
-              name={p.user}
-              title={`${p.user}${p.diagram ? ` · ${diagrams.find((d) => d.uid === p.diagram)?.name ?? 'a diagram'}` : ''}${p.selectionName ? ` · ${p.selectionName}` : ''} — click to follow`}
-              onClick={() => follow(p)}
-            />
-          ))}
-          {user && <Avatar name={user} title={`you: ${user} (click to rename)`} onClick={() => setUserState(null)} />}
-        </div>
+        <PeersButton variant={mobile ? 'count' : 'avatars'} peers={peers} user={user} diagrams={diagrams} onFollow={follow} onRename={() => setUserState(null)} />
         <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.model}>
           ● <span className="lbl">{status ? `${status.tool ?? 'puppet'}${status.ok ? '' : ' down'}` : '…'}</span>
         </div>
@@ -1240,8 +1229,9 @@ function Workbench() {
   )
 }
 
-/** Phone header: everyone here as one count; tap for the list (follow someone, or rename yourself). */
-function PeersButton({ peers, user, diagrams, onFollow, onRename }: { peers: Peer[]; user: string | null; diagrams: DiagramInfo[]; onFollow: (p: Peer) => void; onRename: () => void }) {
+/** Who is here: on a phone one count, on a desktop the avatars (a few, then +n). Click for the list: where each one is
+ * (diagram, selection); pick someone to follow, or yourself to rename. */
+function PeersButton({ variant, peers, user, diagrams, onFollow, onRename }: { variant: 'count' | 'avatars'; peers: Peer[]; user: string | null; diagrams: DiagramInfo[]; onFollow: (p: Peer) => void; onRename: () => void }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -1249,25 +1239,45 @@ function PeersButton({ peers, user, diagrams, onFollow, onRename }: { peers: Pee
     const close = (e: PointerEvent) => {
       if (box.current && !box.current.contains(e.target as Node)) setOpen(false)
     }
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false)
     window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
+    window.addEventListener('keydown', esc)
+    return () => {
+      window.removeEventListener('pointerdown', close)
+      window.removeEventListener('keydown', esc)
+    }
   }, [open])
+  const total = peers.length + (user ? 1 : 0)
+  if (!total) return null
+  const SHOWN = 4
+  const where = (p: Peer) => (p.diagram ? (diagrams.find((x) => x.uid === p.diagram)?.name ?? 'a diagram') : 'home')
   return (
-    <div className="peers-mobile" ref={box}>
-      <button className="peers-count" onClick={() => setOpen(!open)} title="Who is here" aria-label={`${peers.length + (user ? 1 : 0)} here`}>
-        <Users size={16} /> {peers.length + (user ? 1 : 0)}
-      </button>
+    <div className="peers-menu" ref={box}>
+      {variant === 'count' ? (
+        <button className="peers-count" onClick={() => setOpen(!open)} title="Who is here" aria-label={`${total} here`} aria-expanded={open}>
+          <Users size={16} /> {total}
+        </button>
+      ) : (
+        <button className="peers-stack" onClick={() => setOpen(!open)} title="Who is here, and where" aria-label={`${total} here`} aria-expanded={open}>
+          {peers.slice(0, SHOWN).map((p) => (
+            <Avatar key={p.client} name={p.user} />
+          ))}
+          {peers.length > SHOWN && <span className="peers-more">+{peers.length - SHOWN}</span>}
+          {user && <Avatar name={user} />}
+        </button>
+      )}
       {open && (
-        <div className="peers-pop">
+        <div className="peers-pop" role="menu">
           {user && (
-            <button onClick={() => (setOpen(false), onRename())}>
+            <button role="menuitem" onClick={() => (setOpen(false), onRename())}>
               <Avatar name={user} /> <span>{user}</span> <span className="muted small">you · rename</span>
             </button>
           )}
           {peers.map((p) => (
-            <button key={p.client} onClick={() => (setOpen(false), onFollow(p))}>
+            <button role="menuitem" key={p.client} onClick={() => (setOpen(false), onFollow(p))} title={`follow ${p.user}`}>
               <Avatar name={p.user} /> <span>{p.user}</span>
-              <span className="muted small">{p.diagram ? (diagrams.find((d) => d.uid === p.diagram)?.name ?? 'a diagram') : 'home'} · follow</span>
+              <span className="muted small" title={where(p)}>{where(p)}</span>
+              {p.selectionName && <span className="muted small" title={p.selectionName}>◦ {p.selectionName}</span>}
             </button>
           ))}
           {!peers.length && <div className="muted small pad-l">nobody else here right now</div>}
