@@ -77,7 +77,7 @@ if [ $models = 1 ]; then
   rsync -a --delete --chmod=Dgo+rx,Fgo+r "$t/" "$HOST":/srv/benchwrap-demo/pristine/
 fi
 if [ $caddy = 1 ]; then
-  scp -q "$HERE"/caddy/*.caddy "$HERE/caddy/sandbox-demo" "$HOST":/tmp/
+  scp -q "$HERE"/caddy/*.caddy "$HERE/caddy/sandbox-demo" "$HERE/wake-rig1" "$HOST":/tmp/
   ssh "$HOST" 'set -e; cd /tmp; for f in fishermans-eyes.on fishermans-eyes.off benchwrap.on benchwrap.off; do
       sudo install -m 644 $f.caddy /etc/caddy/sandbox/$f.caddy; rm $f.caddy; done
     # the gateway of the assistant (a top-level site: 127.0.0.1:8085 -> giq on rig1, allowlisted)
@@ -87,6 +87,7 @@ if [ $caddy = 1 ]; then
       printf "\n# benchwrap demo: the gateway of the assistant to the language model on rig1\nimport /etc/caddy/llm-gateway.caddy\n" | sudo tee -a /etc/caddy/Caddyfile >/dev/null; }
     [ -L /etc/caddy/sandbox/benchwrap.caddy ] || sudo ln -sfn benchwrap.off.caddy /etc/caddy/sandbox/benchwrap.caddy
     sudo install -m 755 sandbox-demo /usr/local/sbin/sandbox-demo; rm sandbox-demo
+    sudo install -m 755 wake-rig1 /usr/local/bin/wake-rig1; rm wake-rig1  # wake the GPU box for the assistant
     sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && sudo systemctl reload caddy && sudo sandbox-demo status'
 fi
 

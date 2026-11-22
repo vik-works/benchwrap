@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Wake the GPU box (rig1) from suspend for the demo's assistant, wait for its language model, and warm it.
+
+  wake-rig1            magic packet, wait (up to 3 min) until giq answers, load the demo's model with a 1-token request
+  wake-rig1 --no-warm  wake and wait only
+  wake-rig1 --status   is it up?
+
+Installed on eddie as /usr/local/bin/wake-rig1 (core/lobby/deploy/eddie/deploy.sh --caddy). The demo greys its assistant
+out while rig1 sleeps and offers it again by itself once the model answers (benchwrap's agent.available()).
+"""
+
+import json
+import socket
+import sys
+import time
+import urllib.request
+
+MAC = "30:56:0f:58:14:da"  # rig1 enp14s0 (Wake-on-LAN: magic)
+BROADCAST = "192.168.1.255"
+GIQ = "http://192.168.1.177:8084/v1/models"  # direct from eddie (the benchwrap account itself has no LAN access)
+GATEWAY = "http://127.0.0.1:8085/v1/chat/completions"  # the demo's allowlisting gateway (caddy/llm-gateway.caddy)
+MODEL = "qwen3.8-27b-nvfp4"
+
+
+def up(timeout: float = 3) -> bool:
+    try:
+        with urllib.request.urlopen(GIQ, timeout=timeout) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def magic() -> None:
+    payload = b"\xff" * 6 + bytes.fromhex(MAC.replace(":", "")) * 16
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        for port in (9, 7):
+            s.sendto(payload, (BROADCAST, port))
+
+
+def warm() -> float:
+    body = json.dumps({"model": MODEL, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 1}).encode()
+    t = time.time()
+    req = urllib.request.Request(GATEWAY, body, {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        r.read()
+    return time.time() - t
+
+
+def main() -> int:
+    if "--status" in sys.argv:
+        print("rig1: up (language model answers)" if up() else "rig1: down or asleep")
+        return 0
+    if up():
+        print("rig1 is already up")
+    else:
+        t0 = time.time()
+        magic()
+        print("magic packet sent; waiting for rig1 …", flush=True)
+        while not up():
+            if time.time() - t0 > 180:
+                print("rig1 did not come up within 3 minutes (asleep without Wake-on-LAN? powered off?)")
+                return 1
+            if int(time.time() - t0) % 20 == 0:
+                magic()  # a packet sent while the link renegotiated may be lost
+            time.sleep(2)
+        print(f"rig1 is up after {time.time() - t0:.0f} s")
+    if "--no-warm" not in sys.argv:
+        try:
+            print(f"model loaded and answering after {warm():.0f} s")
+        except OSError as e:
+            print(f"warming the model failed: {e}")
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
