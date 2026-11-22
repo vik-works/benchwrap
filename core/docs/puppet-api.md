@@ -171,6 +171,16 @@ component already (`unlink` it first); **403** read-only resource (`ResourceOps.
 changes: the source, the exchange's functions and container, the region). `dryRun: true` runs exactly these checks.
 `/connect` returns the new element's id for later steps (the assistant's `$ref`).
 
+Backend (main.py): `POST /api/link`, `/api/unlink`, `/api/connect` pass the body on (same fields), refuse with 423
+while someone else holds a lease on either end (like `/api/set`), and are open in the public sandbox (its body and
+field size caps apply). `POST /api/diagrams/compose {target, kind, name?, elements:[ids], layout?}` (or `{uid,
+elements}` for an existing diagram) is a composition of existing routes, not a puppet route: `/createDiagram`, then
+per element not yet shown a `/drop` as a person drags it from the tree (`/dropTargets`: on the background; a function
+only onto the box of a component it is allocated to, since a drop elsewhere would allocate or move it), the dropped
+boxes unpinned, then the backend's ELK (`/api/diagram/{uid}/elk`). Contextual diagrams show related elements by
+themselves (a CC its involved actors, an MSM the region's states and transitions). Answer `{uid, created, name, kind,
+shown[], dropped[], notShown:[{id, name, reason}], layout}`; each drop is its own change-feed entry.
+
 Reading them back: `/object` lists the derived references (`involvedSystemComponents`, `involvedAbstractFunctions`,
 `involvedFunctionalChains`, `availableInStates`, `allocatedFunctions` on a component, `allocatingSystemComponents` /
 `allocationBlocks` on a function, `outgoing`/`incoming` exchanges).

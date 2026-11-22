@@ -202,6 +202,26 @@ def tool(uid: str, name: str, **kw) -> dict:
     return r
 
 
+def link(relation: str, source: str, target: str) -> dict:
+    return post("/api/link", {"relation": relation, "source": source, "target": target})
+
+
+def connect(kind: str, source: str, target: str, name: str | None = None, trigger: str | None = None) -> dict:
+    return post("/api/connect", {"kind": kind, "source": source, "target": target, "name": name, "trigger": trigger})
+
+
+def compose(**body) -> str:
+    """A new diagram (or the one of that name) showing the given elements: POST /api/diagrams/compose."""
+    for d in get("/api/diagrams"):
+        if d["name"] == body.get("name"):
+            body = {"uid": d["uid"], **{k: v for k, v in body.items() if k in ("elements", "layout")}}
+            break
+    r = post("/api/diagrams/compose", body)
+    if r.get("notShown") and Step.current:
+        Step.current.note(f"not shown: {r['notShown']}")
+    return r["uid"]
+
+
 def new_diagram(target: str, kind: str, name: str) -> str:
     for d in get("/api/diagrams"):
         if d["name"] == name:
@@ -274,29 +294,20 @@ def main() -> int:
                 s.via("POST /api/menu/run Add Capella Element ▸ System Actor (on Structure) + /api/set name")
                 ids[key] = create(ids["structure"], "System Actor", name, prefer="SystemComponent")
                 s.note(f"{name}: created {ids[key]} (and its Part)")
-        s.note("the menu creates Part + SystemComponent and reports both in 'created' (order not fixed): the "
-               "assistant's create takes created[0], so it may hand the Part on as 'the actor' (names stay in sync, "
-               "so it looks right, but involving or allocating the Part fails)")
+        s.note("the menu creates Part + SystemComponent and reports both in 'created' (Part first on the IFE): "
+               "this script and the assistant's create (adapter: meant()) take the SystemComponent")
 
     with Step("3", "Involve the actors in the capability (CapabilityInvolvement)") as s:
-        s.status = "workaround"
-        s.missing = ("link(relation=involves, source=capability, target=actor): creates a CapabilityInvolvement "
-                     "(CtxFactory.createCapabilityInvolvement, capability.ownedCapabilityInvolvements += it, "
-                     "involved = actor); /set refuses: involvedSystemComponents is derived, the involvement a "
-                     "containment")
-        cc = diagrams["cc"] = new_diagram(ids["cap"], "Contextual Capability", f"[CC] {CAPABILITY}")
-        s.via("POST /api/diagrams kind=Contextual Capability")
-        tool(cc, "actors", show=[ids[k] for k in ACTORS])
-        s.via("POST /api/diagram/{cc}/tool actors (Insert/Remove Actors, show=ids)")
-        cap_view = view_of(cc, ids["cap"])
         already = {t["id"] for t in refs(ids["cap"], "involvedSystemComponents")}
         for k in ACTORS:
-            if ids[k] in already:
-                continue
-            tool(cc, "involved.actor", source=cap_view, target=view_of(cc, ids[k]))
-        s.via("POST /api/diagram/{cc}/tool involved.actor (capability -> actor edge), per actor")
+            if ids[k] not in already:
+                link("involves", ids["cap"], ids[k])
+        s.via("POST /api/link relation=involves source=capability target=actor, per actor")
         inv = sorted(t["name"] for t in refs(ids["cap"], "involvedSystemComponents"))
         s.note(f"involved now: {inv}")
+        cc = diagrams["cc"] = new_diagram(ids["cap"], "Contextual Capability", f"[CC] {CAPABILITY}")
+        s.via("POST /api/diagrams kind=Contextual Capability (shows the involved actors by itself)")
+        s.note(f"CC {cc}: {sorted(e['name'] for e in views(cc) if e.get('kind') == 'node')}")
 
     with Step("4", "Actor and system functions under Root System Function") as s:
         s.via("POST /api/menu/run Add Capella Element ▸ System Function + /api/set name")
@@ -306,61 +317,40 @@ def main() -> int:
         s.note("SA keeps actor functions with the system's, under Root System Function; 'actor function' is only "
                "their allocation")
 
-    with Step("5", "Capability SAB with system and actors") as s:
-        sab = diagrams["sab"] = new_diagram(ids["system"], "System Architecture Blank", f"[SAB] {CAPABILITY}")
-        s.via("POST /api/diagrams kind=System Architecture Blank on the system")
-        tool(sab, "actors.monopart", show=[ids[k] for k in ACTORS])
-        s.via("POST /api/diagram/{sab}/tool actors.monopart (Insert/Remove Actors, show=ids)")
-        shown = [e["name"] for e in views(sab) if e.get("semanticId") in {ids["system"], *(ids[k] for k in ACTORS)}]
-        s.note(f"{sab}: boxes {shown}")
-
-    with Step("6", "Allocate functions to actors and the system") as s:
-        s.status = "workaround"
-        s.missing = ("allocate(function, component): ComponentFunctionalAllocation (owned by the component, "
-                     "sourceElement=component, targetElement=function); no tree menu offers it, so only a drop on "
-                     "a diagram box does it")
+    with Step("5", "Allocate functions to actors and the system") as s:
         for key, (name, owner) in FUNCTIONS.items():
             comp = ids["system"] if owner == "system" else ids[owner]
-            if any(t["id"] == comp for t in refs(ids["fn_" + key], "allocatingSystemComponents")):
-                continue
-            box = view_of(diagrams["sab"], comp)
-            post(f"/api/diagram/{diagrams['sab']}/drop", {"id": ids["fn_" + key], "target": box, "x": 0, "y": 0})
-        s.via("POST /api/diagram/{sab}/drop id=function target=part box (Capella's D&D allocation)")
+            if not any(t["id"] == comp for t in refs(ids["fn_" + key], "allocatingSystemComponents")):
+                link("allocates", comp, ids["fn_" + key])
+        s.via("POST /api/link relation=allocates source=component target=function")
         for key, (name, owner) in FUNCTIONS.items():
             al = [t["name"] for t in refs(ids["fn_" + key], "allocatingSystemComponents")]
             s.note(f"{name} -> {al}")
 
+    with Step("6", "Capability SAB with system, actors and their functions") as s:
+        sab = diagrams["sab"] = compose(target=ids["system"], kind="System Architecture Blank",
+                                        name=f"[SAB] {CAPABILITY}",
+                                        elements=[ids[k] for k in ACTORS] + [ids["fn_" + k] for k in FUNCTIONS],
+                                        layout=False)
+        s.via("POST /api/diagrams/compose target=system kind=System Architecture Blank elements=actors+functions "
+              "(drops: actors on the background, functions on their component's box)")
+        shown = [e["name"] for e in views(sab) if e.get("kind") == "node"]
+        s.note(f"{sab}: boxes {shown}")
+
     with Step("7", "Functional exchanges between the functions") as s:
-        s.status = "workaround"
-        s.missing = ("create exchange(source function, target function, name): FunctionalExchange in the common "
-                     "ancestor function + output/input FunctionPorts (FunctionalExchangeExt.createFunctionalExchange); "
-                     "the tree offers ports but no exchange, so only the SAB/SDFB edge tool does it")
-        sab = diagrams["sab"]
         for key, (name, src, tgt) in EXCHANGES.items():
             f = find(name, "FunctionalExchange")
-            if f:
-                ids["fe_" + key] = f["id"]
-                continue
-            r = tool(sab, "functional.exchange", source=view_of(sab, ids["fn_" + src], "node"),
-                     target=view_of(sab, ids["fn_" + tgt], "node"))
-            fe = [a["targetId"] for a in r["added"] if a.get("kind") == "DEdge" or a.get("targetType") == "FunctionalExchange"]
-            ids["fe_" + key] = fe[-1]
-            rename(fe[-1], name)
-        s.via("POST /api/diagram/{sab}/tool functional.exchange (function view -> function view) + /api/set name")
-        s.note(f"{len(EXCHANGES)} exchanges, ports created by Capella")
+            ids["fe_" + key] = f["id"] if f else connect("functional_exchange", ids["fn_" + src], ids["fn_" + tgt],
+                                                         name=name)["id"]
+        s.via("POST /api/connect kind=functional_exchange source/target=functions name (ports by Capella's helper)")
+        s.note(f"{len(EXCHANGES)} exchanges; on the SAB: "
+               f"{sorted(e['name'] for e in views(diagrams['sab']) if e.get('kind') == 'edge' and e.get('name'))}")
 
     with Step("8", "Modes: a mode machine on the system (Connected / Degraded / Offline) with transitions") as s:
-        s.status = "workaround"
-        s.missing = ("create transition(source state, target state, trigger?): StateTransition in the region "
-                     "(CapellacommonFactory.createStateTransition, source/target set); the tree offers no "
-                     "transition, so only the MSM edge tool does it")
         old = [x["name"] for x in get("/api/search", q="Degraded", type="Mode")["results"]]
         s.note(f"existing modes named like ours (reuse candidates, other machine): {old}")
         sm = find("Connectivity Modes", "StateMachine")
-        if sm:
-            ids["sm"] = sm["id"]
-        else:
-            ids["sm"] = create(ids["system"], "State Machine", "Connectivity Modes")
+        ids["sm"] = sm["id"] if sm else create(ids["system"], "State Machine", "Connectivity Modes")
         s.via("POST /api/menu/run Add Capella Element ▸ State Machine (on the system) + /api/set name")
         region = get("/api/tree", id=ids["sm"])["items"][0]["id"]
         s.via("GET /api/tree (the default region Capella creates)")
@@ -368,48 +358,31 @@ def main() -> int:
         for m in MODES:
             ids["mode_" + m] = create(region, "Mode", m)
         s.via("POST /api/menu/run Add Capella Element ▸ Mode / Initial Pseudo State (on the region)")
-        msm = diagrams["msm"] = new_diagram(region, "Mode State Machine", "[MSM] Connectivity Modes")
-        s.via("POST /api/diagrams kind=Mode State Machine on the region")
-        vv = {m: view_of(msm, ids["mode_" + m]) for m in MODES}
-        vv["initial"] = view_of(msm, ids["initial"])
+        key = {"initial": ids["initial"], **{m: ids["mode_" + m] for m in MODES}}
         for a, b, trig in TRANSITIONS:
-            r = tool(msm, "transition", source=vv[a], target=vv[b])
-            t = [x["targetId"] for x in r["added"] if x.get("targetType") == "StateTransition"]
-            if trig and t:
-                rename(t[0], trig)
-        s.via("POST /api/diagram/{msm}/tool transition (state view -> state view) + /api/set name")
-        s.note(f"{len(MODES)} modes, {len(TRANSITIONS)} transitions; guards/triggers as names only (a trigger is an "
-               "event reference: /set would take one, but the IFE has no fitting events)")
+            connect("transition", key[a], key[b], trigger=trig)
+        s.via("POST /api/connect kind=transition source/target=states trigger (StateTransition.triggerDescription)")
+        msm = diagrams["msm"] = new_diagram(region, "Mode State Machine", "[MSM] Connectivity Modes")
+        s.via("POST /api/diagrams kind=Mode State Machine on the region (shows modes and transitions by itself)")
+        edges = [e for e in views(msm) if e.get("kind") == "edge"]
+        s.note(f"{len(MODES)} modes, {len(TRANSITIONS)} transitions ({len(edges)} on the MSM); triggers as "
+               "triggerDescription (no fitting events in the IFE)")
 
     with Step("9", "Capability available in modes Connected, Degraded") as s:
-        s.status = "workaround"
-        s.missing = ("add to a many-valued reference: link(capability, availableInStates, mode) / "
-                     "{op:'add', id, feature, value} (AddCommand on AbstractCapability.availableInStates); /set "
-                     "refuses many-valued features")
-        try:
-            post("/api/set", {"id": ids["cap"], "feature": "availableInStates", "value": ids["mode_Connected"],
-                              "force": True})
-        except HttpError as e:
-            s.note(f"/api/set availableInStates -> {e.status} (expected: many-valued)")
-        mx = diagrams["matrix"] = new_diagram(ids["sm"], "Contextual State And Mode - Matrix",
-                                              "[CFSMM] Connectivity Modes")
-        s.via("POST /api/diagrams kind=Contextual State And Mode - Matrix on the machine")
-        t = get(f"/api/table/{mx}")
-        col = {c["label"]: c["uid"] for c in t["columns"]}
-        line = next(l["uid"] for l in t["lines"] if l.get("targetId") == ids["cap"])
         for m in AVAILABLE_IN:
-            post(f"/api/table/{mx}/cell", {"line": line, "column": col[m], "value": "X"})
-        s.via("POST /api/table/{matrix}/cell value=X (capability line × mode column)")
+            if not any(t["id"] == ids["mode_" + m] for t in refs(ids["cap"], "availableInStates")):
+                link("available_in", ids["cap"], ids["mode_" + m])
+        s.via("POST /api/link relation=available_in source=capability target=mode")
         s.note(f"availableInStates: {[x['name'] for x in refs(ids['cap'], 'availableInStates')]}")
 
     with Step("10", "Involve the functions in the capability") as s:
-        s.status = "missing"
-        s.missing = ("link(relation=involves, source=capability, target=function): "
-                     "AbstractFunctionAbstractCapabilityInvolvement (InteractionFactory."
-                     "createAbstractFunctionAbstractCapabilityInvolvement, capability."
-                     "ownedAbstractFunctionAbstractCapabilityInvolvements += it, involved = function); no menu, no "
-                     "diagram tool (the capability SDFB only shows functions), no matrix")
-        s.note("skipped: no route; the scenarios below carry the functions through their exchanges")
+        have = {t["id"] for t in refs(ids["cap"], "involvedAbstractFunctions")}
+        for key in FUNCTIONS:
+            if ids["fn_" + key] not in have:
+                link("involves", ids["cap"], ids["fn_" + key])
+        s.via("POST /api/link relation=involves source=capability target=function "
+              "(AbstractFunctionAbstractCapabilityInvolvement)")
+        s.note(f"involved functions: {sorted(t['name'] for t in refs(ids['cap'], 'involvedAbstractFunctions'))}")
 
     def scenario(key: str, name: str) -> tuple[str, str]:
         found = find(name, "Scenario")

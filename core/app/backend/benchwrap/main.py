@@ -22,6 +22,7 @@ import threading
 import time
 import urllib.parse
 import warnings
+from typing import Any
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -663,6 +664,119 @@ def context_menu_run(body: dict, x_client_id: str | None = Header(None), x_user:
         params["uid"] = body["diagram"]
     return puppet("POST", "/menuRun", content=json.dumps({"path": body["path"]}).encode(), client_id=x_client_id,
                   user=x_user, **params)
+
+
+def _relation(route: str, body: dict, keys: tuple[str, ...], client: str | None, user: str | None):
+    """/link, /unlink, /connect: refused while someone else holds a lease on either end (423, like /api/set)."""
+    for k in ("source", "target"):
+        if not isinstance(body.get(k), str) or not body[k]:
+            raise HTTPException(400, f"missing {k} (an element id)")
+    refused = _locked_by_other([body["source"], body["target"]], client)
+    if refused:
+        return refused
+    sent = {k: body[k] for k in keys if body.get(k) is not None}
+    return puppet("POST", route, content=json.dumps(sent).encode(), client_id=client, user=user)
+
+
+@app.post("/api/link")
+def link(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """A model relation the properties cannot set: {relation: involves | allocates | available_in, source, target,
+    dryRun?} (core/docs/puppet-api.md §1.6). One undoable change; 400 wrong pair or layers, 409 duplicate."""
+    return _relation("/link", body, ("relation", "source", "target", "dryRun"), x_client_id, x_user)
+
+
+@app.post("/api/unlink")
+def unlink(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Remove such a relation again: {relation, source, target}; 404 if there is none."""
+    return _relation("/unlink", body, ("relation", "source", "target", "dryRun"), x_client_id, x_user)
+
+
+@app.post("/api/connect")
+def connect(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """A new exchange or transition between two elements: {kind: functional_exchange | component_exchange |
+    transition, source, target, name?, trigger?, dryRun?}; returns its id (and its ports)."""
+    return _relation("/connect", body, ("kind", "source", "target", "name", "trigger", "dryRun"), x_client_id, x_user)
+
+
+def compose_diagram(body: dict, client: str | None, user: str | None) -> dict:
+    """A diagram that shows given elements: a new one ({target, kind, name?}) or an existing one ({uid}), then each
+    element of {elements:[ids]} that is not shown yet is dropped the way a person drags it from the tree: on the
+    background, a function on the box of a shown component it is allocated to (a drop elsewhere would allocate or
+    move it, so that is never done). Contextual diagrams (CC, MSM) show what is related on creation. Then the dropped
+    boxes are unpinned and ELK lays the diagram out ({layout: false} skips it). Each drop is its own change."""
+    elements = [e for e in body.get("elements") or [] if isinstance(e, str) and e]
+    if PUBLIC and len(elements) > 50:
+        raise HTTPException(413, "at most 50 elements per diagram")
+    created = None
+    if body.get("uid"):
+        uid = body["uid"]
+    else:
+        if not body.get("target") or not body.get("kind"):
+            raise HTTPException(400, "give uid (an existing diagram) or target and kind (a new one)")
+        try:
+            created = puppet("POST", "/createDiagram", id=body["target"], kind=body["kind"],
+                             **({"name": body["name"]} if body.get("name") else {}), client_id=client, user=user)
+        except HTTPException as e:
+            kinds = [k["name"] for k in puppet("GET", "/diagramKinds", id=body["target"]).get("kinds", [])
+                     if k.get("diagram")]
+            raise HTTPException(e.status_code, f"{e.detail}; diagrams on this element: {', '.join(kinds) or 'none'}") from e
+        uid = created["uid"]
+
+    def shown() -> dict[str, str]:  # semantic id -> view uid (boxes first)
+        out: dict[str, str] = {}
+        for e in puppet("GET", "/svgmap", uid=uid).get("elements", []):
+            for k in ("semanticId", "targetId"):
+                if e.get(k) and (e[k] not in out or e.get("kind") == "node"):
+                    out[e[k]] = e["uid"]
+        return out
+
+    views = shown()
+    result: dict[str, Any] = {"uid": uid, "created": created is not None, "shown": [], "dropped": [], "notShown": []}
+    if created:
+        result.update(name=created.get("name"), kind=created.get("kind"))
+    dropped_views: list[str] = []
+    for el in elements:
+        if el in views:
+            result["shown"].append(el)
+            continue
+        targets = puppet("GET", "/dropTargets", uid=uid, id=el).get("targets", [])
+        o = puppet("GET", "/object", id=el)
+        allocators = {t["id"] for r in o.get("references", []) if r["name"] in ("allocationBlocks",) or
+                      r["name"].startswith("allocating") for t in r.get("targets", [])}
+        is_function = any(r["name"] == "allocationBlocks" for r in o.get("references", [])) or "Function" in (o.get("type") or "")
+        target = None
+        if is_function:  # a box shows a Part; svgmap gives its type (the component) as semanticId
+            target = next((t for t in targets if t and any(views.get(a) == t for a in allocators)), None)
+            why = "not allocated to a component shown here (allocate it first)" if target is None else None
+        elif "" in targets:
+            target = ""
+        else:
+            why = "the diagram offers no drop for it" if not targets else "it can only be dropped into another box"
+        if target is None:
+            result["notShown"].append({"id": el, "name": o.get("name"), "reason": why})
+            continue
+        r = puppet("POST", "/drop", uid=uid, id=el, target=target, x=0, y=0, client_id=client, user=user)
+        added = [a["uid"] for a in r.get("added", []) if a.get("kind") != "DEdge"]
+        dropped_views += added
+        result["dropped"].append(el)
+        views = shown()
+    if dropped_views:  # dropped boxes are pinned where they landed (0, 0): let ELK place them
+        try:
+            puppet("POST", "/pin", uid=uid, elements=",".join(dropped_views), pinned="false", client_id=client, user=user)
+        except HTTPException:
+            pass
+    if body.get("layout", True):
+        try:
+            result["layout"] = elk(uid, client, user)
+        except HTTPException as e:  # e.g. a scenario: nothing to lay out with ELK
+            result["layout"] = {"error": str(e.detail)[:200]}
+    return result
+
+
+@app.post("/api/diagrams/compose")
+def diagrams_compose(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Create a diagram of a kind on a target (or take {uid}) and show the given elements in it, then ELK."""
+    return compose_diagram(body, x_client_id, x_user)
 
 
 @app.post("/api/element/{id}/delete")
