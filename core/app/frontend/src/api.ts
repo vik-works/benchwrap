@@ -162,6 +162,8 @@ export type Status = {
   ok: boolean; puppet: string; tool?: string; model?: string; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing'
   /** BENCHWRAP_PUBLIC: a public sandbox, some routes are refused (403) */
   public?: boolean
+  /** the modelling assistant: offered by this deployment, and its language model answering right now */
+  assistant?: { enabled: boolean; available: boolean }
 }
 
 export type SvgMap = { width: number; height: number; origin: [number, number]; elements: MapElement[] }
@@ -414,7 +416,7 @@ export const api = {
   kinds: (id: string) => apiFetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
   home: () => apiFetch('/api/home').then(json<HomeData>),
   table: (uid: string) => apiFetch(`/api/table/${encodeURIComponent(uid)}`).then(json<TableData>),
-  agentInfo: () => apiFetch('/api/agent').then(json<{ baseUrl: string; model: string; thinking: boolean; override: boolean; models?: string[] }>),
+  agentInfo: () => apiFetch('/api/agent').then(json<{ baseUrl?: string; model: string; thinking: boolean; override: boolean; models?: string[]; enabled?: boolean; available?: boolean }>),
   agentPlan: (body: {
     message: string
     history: { role: string; content: string }[]

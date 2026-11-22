@@ -49,6 +49,11 @@ PUBLIC = os.environ.get("BENCHWRAP_PUBLIC", "").strip().lower() in ("1", "true",
 MAX_FIELD = int(os.environ.get("BENCHWRAP_MAX_FIELD", "10000"))  # public: longest string in a body / query (chars)
 MAX_BODY = int(os.environ.get("BENCHWRAP_MAX_BODY", "262144"))  # public: largest request body (bytes)
 MAX_USER = 400  # public: X-User / X-Client-Id header length (percent-encoded)
+# The assistant in the public sandbox: off unless switched on here (the deployment then points AGENT_BASE_URL at an
+# allowlisting gateway and the lobby limits calls per visitor). Either way it is offered only while its language
+# model answers (agent.available), and visitors cannot pick another model or thinking setting.
+PUBLIC_AGENT = os.environ.get("BENCHWRAP_PUBLIC_AGENT", "").strip().lower() in ("1", "true", "yes", "on")
+ASSISTANT = not PUBLIC or PUBLIC_AGENT
 
 app = FastAPI(title="BenchWrap backend", **({"docs_url": None, "redoc_url": None, "openapi_url": None} if PUBLIC else {}))
 client = httpx.Client(base_url=PUPPET, timeout=120)
@@ -159,7 +164,8 @@ def status():
     if PUBLIC:
         caps["features"] = [f for f in caps["features"] if f not in PUBLIC_OFF_FEATURES]
     return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": True, "mode": health.get("mode"), "model": m,
-            "models": models, "capabilities": caps, "public": PUBLIC, "feed": "missing" if feed.get("missing") else
+            "models": models, "capabilities": caps, "public": PUBLIC,
+            "assistant": {"enabled": ASSISTANT, "available": ASSISTANT and agent.available()}, "feed": "missing" if feed.get("missing") else
             ("ok" if feed.get("ok") else "down")}
 
 
@@ -650,21 +656,37 @@ def search(q: str = "", type: str | None = None, limit: int = 25):
 
 @app.get("/api/agent")
 def agent_info():
-    """Where the assistant's language model lives and which models it offers."""
-    return agent.models()
+    """Where the assistant's language model lives and which models it offers, and whether it answers right now."""
+    if PUBLIC:  # no internal address, no model choice
+        info = {"model": agent.MODEL, "thinking": agent.THINKING, "override": False}
+    else:
+        info = agent.models()
+    return {**info, "enabled": ASSISTANT, "available": ASSISTANT and agent.available()}
+
+
+def _assistant_ready() -> None:
+    if not agent.available():
+        raise HTTPException(503, "the assistant's language model is not reachable right now")
 
 
 @app.post("/api/agent/plan")
 def agent_plan(body: dict):
     """Understand, discover (read-only tools), propose a checked plan; or answer / ask back in text."""
-    return agent.plan(puppet, tool(), body["message"], body.get("history") or [], body.get("diagram"), body.get("selection"),
-                      body.get("model"), body.get("phase") or "understand", body.get("thinking"))
+    _assistant_ready()
+    history = body.get("history") or []
+    if PUBLIC:  # a bounded conversation, the deployment's model and thinking setting
+        history = history[-20:]
+    return agent.plan(puppet, tool(), body["message"], history, body.get("diagram"), body.get("selection"),
+                      None if PUBLIC else body.get("model"), body.get("phase") or "understand",
+                      None if PUBLIC else body.get("thinking"))
 
 
 @app.post("/api/agent/apply")
 def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
     """Run an approved plan as ordinary operations (attributed to the user, marked as the assistant's)."""
     steps = body["steps"]
+    if PUBLIC and len(steps) > 50:
+        raise HTTPException(413, "a plan of at most 50 steps")
     ids = [s.get(k) for s in steps for k in ("id", "parent") if s.get(k) and not str(s.get(k)).startswith("$")]
     refused = _locked_by_other(ids, x_client_id)
     if refused:
@@ -675,7 +697,9 @@ def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str 
 @app.post("/api/agent/verify")
 def agent_verify(body: dict):
     """Re-read what the plan touched, compare, and let the model judge whether the request is fulfilled."""
-    return agent.verify(puppet, tool(), body["request"], body["steps"], body["applied"], body.get("model"))
+    _assistant_ready()
+    return agent.verify(puppet, tool(), body["request"], body["steps"], body["applied"],
+                        None if PUBLIC else body.get("model"))
 
 
 @app.get("/api/table/{uid}")
@@ -1103,9 +1127,11 @@ def puppet_down(_: Request, e: httpx.HTTPError):
 
 # ---------------------------------------------------------------- public sandbox guard (BENCHWRAP_PUBLIC)
 
-#: refused outright in public mode: the assistant (a language model: costs, and none runs next to the demo), and
-#: importing git branches (fetches from the remote, writes files, records merges). /api/file is restricted in its route.
-PUBLIC_BLOCKED = [re.compile(r"^/api/agent(/|$)"), re.compile(r"^/api/branches/?$"), re.compile(r"^/api/import(/|$)")]
+#: refused outright in public mode: the assistant unless BENCHWRAP_PUBLIC_AGENT (a language model: costs, shared GPU),
+#: and importing git branches (fetches from the remote, writes files, records merges). /api/file is restricted in its
+#: route.
+PUBLIC_BLOCKED = ([] if PUBLIC_AGENT else [re.compile(r"^/api/agent(/|$)")]) + [
+    re.compile(r"^/api/branches/?$"), re.compile(r"^/api/import(/|$)")]
 
 
 def _too_long(v, limit: int) -> bool:

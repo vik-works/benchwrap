@@ -43,6 +43,23 @@ function Workbench() {
   const [status, setStatus] = useState<Status | null>(null)
   // what the puppet offers (its /capabilities): optional panels and requests are gated on it
   const tool = useMemo(() => makeTool(status?.tool, status?.capabilities, status?.public), [status])
+  // the assistant: offered by the deployment (always, except in a public sandbox that does not switch it on), and shown
+  // only while its language model answers (e.g. while the GPU box is up): re-checked every 30 s
+  const assistantEnabled = !!status && (status.assistant ? status.assistant.enabled : !status.public)
+  const [assistantUp, setAssistantUp] = useState(true)
+  useEffect(() => {
+    if (status?.assistant) setAssistantUp(status.assistant.available)
+  }, [status])
+  useEffect(() => {
+    if (!assistantEnabled || !status?.assistant) return
+    const t = window.setInterval(() => {
+      api
+        .agentInfo()
+        .then((i) => setAssistantUp(i.available !== false))
+        .catch(() => setAssistantUp(false))
+    }, 30000)
+    return () => window.clearInterval(t)
+  }, [assistantEnabled, status?.assistant])
   const toolRef = useRef(tool)
   toolRef.current = tool
   const [tab, setTab] = useState<'model' | 'diagrams' | 'history' | 'resources'>('model')
@@ -159,6 +176,7 @@ function Workbench() {
   const [leftOpen, setLeftOpen] = useStoredFlag('puppet.leftOpen', true)
   const [rightOpen, setRightOpen] = useStoredFlag('puppet.rightOpen', true)
   const [assistantTab, setAssistantTab] = useStoredFlag('puppet.assistantTab', false)
+  const assistantShown = assistantTab && assistantEnabled && assistantUp
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return
@@ -1047,7 +1065,7 @@ function Workbench() {
         {!rightOpen && (
           <button className="rail" onClick={() => setRightOpen(true)} title="Show the panel (])">
             <PanelRightOpen size={15} />
-            <span>{assistantTab && !tool.public ? 'Assistant' : 'Properties'}</span>
+            <span>{assistantShown ? 'Assistant' : 'Properties'}</span>
           </button>
         )}
         {rightOpen && <Splitter edge="left" width={rightW} min={260} max={1100} initial={RIGHT_W} onChange={setRightW} />}
@@ -1055,12 +1073,19 @@ function Workbench() {
           <button className="collapse" onClick={() => setRightOpen(false)} title="Hide this panel (])">
             <PanelRightClose size={15} />
           </button>
-          <button className={assistantTab && !tool.public ? '' : 'on'} onClick={() => setAssistantTab(false)}>
+          <button className={assistantShown ? '' : 'on'} onClick={() => setAssistantTab(false)}>
             <SlidersHorizontal size={14} /> Properties
           </button>
-          {tool.public ? (
-            <button disabled title="The modelling assistant (a language model) is off in the public sandbox">
-              <Sparkles size={14} /> Assistant
+          {!assistantEnabled || !assistantUp ? (
+            <button
+              disabled
+              title={
+                !assistantEnabled
+                  ? 'The modelling assistant (a language model) is off in the public sandbox'
+                  : "The assistant's language model is offline right now; it comes back by itself when its machine is up"
+              }
+            >
+              <Sparkles size={14} /> Assistant{assistantEnabled && <span className="muted small"> · offline</span>}
             </button>
           ) : (
             <button className={assistantTab ? 'on' : ''} onClick={() => setAssistantTab(true)}>
@@ -1068,8 +1093,8 @@ function Workbench() {
             </button>
           )}
         </div>
-        {status && !tool.public && ( // not before /api/status says whether this is the public sandbox
-        <div className="assistant-wrap" style={{ display: assistantTab ? 'contents' : 'none' }}>
+        {status && assistantEnabled && ( // not before /api/status says whether this deployment offers it
+        <div className="assistant-wrap" style={{ display: assistantShown ? 'contents' : 'none' }}>
           <Assistant
             diagram={diagram}
             selectedId={selectedId}
@@ -1082,7 +1107,7 @@ function Workbench() {
           />
         </div>
         )}
-        <div style={{ display: assistantTab && !tool.public ? 'none' : 'contents' }}>
+        <div style={{ display: assistantShown ? 'none' : 'contents' }}>
         <Properties
           obj={obj}
           loading={objLoading}

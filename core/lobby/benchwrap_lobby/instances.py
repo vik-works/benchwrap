@@ -283,10 +283,11 @@ class Manager:
             raise StartError(f"puppet /open: {r.status_code} {r.text[:200]}")
 
         # --- backend
-        env = {**os.environ, **self.catalog.backend_env, **m.env, "PUPPET_URL": puppet, "PUPPET_MODEL": m.model,
+        # the lobby's own BENCHWRAP_* settings are not the backend's; the catalog's backend env (e.g.
+        # BENCHWRAP_PUBLIC_AGENT) is, and BENCHWRAP_PUBLIC is always on
+        base = {k: v for k, v in os.environ.items() if not k.startswith("BENCHWRAP_") or k == "BENCHWRAP_TOOL"}
+        env = {**base, **self.catalog.backend_env, **m.env, "PUPPET_URL": puppet, "PUPPET_MODEL": m.model,
                "PUPPET_PROJECT": f"/models/{m.project}", "PUPPET_MODEL_DIR": str(copy), "BENCHWRAP_PUBLIC": "1"}
-        for k in [k for k in env if k.startswith("BENCHWRAP_") and k not in ("BENCHWRAP_PUBLIC", "BENCHWRAP_TOOL")]:
-            env.pop(k)  # the lobby's own settings are not the backend's
         env.pop("VIRTUAL_ENV", None)  # uv run in the backend's project, not the lobby's environment
         cmd = [a.format(port=inst.backend_port, id=m.id) for a in self.s.backend_cmd]
         logf = open(self.log_dir / f"{m.id}-backend.log", "ab")

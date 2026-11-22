@@ -123,6 +123,24 @@ def _llm(messages: list[dict], tools: list[dict] | None, model: str, thinking: b
     return j["choices"][0]["message"], j.get("usage") or {}, time.time() - t0
 
 
+_avail: dict[str, Any] = {"ok": False, "at": 0.0}
+
+
+def available() -> bool:
+    """Whether the language model's endpoint answers (GET /models), checked at most every 15 s (30 s while it does):
+    the assistant is offered only then, e.g. while the GPU box is up."""
+    now = time.monotonic()
+    if now - _avail["at"] < (30 if _avail["ok"] else 15):
+        return _avail["ok"]
+    headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+    try:
+        ok = httpx.get(f"{BASE_URL}/models", headers=headers, timeout=3).status_code == 200
+    except httpx.HTTPError:
+        ok = False
+    _avail.update(ok=ok, at=time.monotonic())
+    return ok
+
+
 def models() -> dict:
     """What the deployment configured (and, where overrides are allowed, what the endpoint offers)."""
     out: dict[str, Any] = {"baseUrl": BASE_URL, "model": MODEL, "thinking": THINKING, "override": ALLOW_OVERRIDE}

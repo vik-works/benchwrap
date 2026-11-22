@@ -84,6 +84,7 @@ class Settings:
     trusted: list
     rl_general: Rate
     rl_write: Rate
+    rl_agent: Rate
     rl_spawn_ip: Rate
     rl_spawn_global: Rate
     sse_per_ip: int
@@ -130,6 +131,8 @@ def load_settings() -> Settings:
                  for x in _env("BENCHWRAP_TRUSTED_PROXIES", "127.0.0.1,::1").split(",") if x.strip()],
         rl_general=Rate.parse(_env("BENCHWRAP_RL_GENERAL", "30/1:120")),
         rl_write=Rate.parse(_env("BENCHWRAP_RL_WRITE", "5/1:30")),
+        # the assistant (a language model on a shared GPU): plan/apply/verify calls per IP, ~4 per question
+        rl_agent=Rate.parse(_env("BENCHWRAP_RL_AGENT", "30/600:10")),
         rl_spawn_ip=Rate.parse(_env("BENCHWRAP_RL_SPAWN_IP", "4/60")),
         rl_spawn_global=Rate.parse(_env("BENCHWRAP_RL_SPAWN_GLOBAL", "12/60")),
         sse_per_ip=int(_env("BENCHWRAP_SSE_PER_IP", "6")),

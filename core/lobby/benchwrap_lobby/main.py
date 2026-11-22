@@ -57,6 +57,8 @@ def deny(status: int, body: dict, wait: float | None = None) -> JSONResponse:
 
 # live pointer and presence heartbeats (a client sends cursors at ~10/s): only the general rate applies to them
 LIVE = ("/api/cursor", "/api/presence")
+# calls into the assistant's language model: their own, much smaller budget
+AGENT = ("/api/agent/plan", "/api/agent/apply", "/api/agent/verify")
 
 DISABLED = {"error": "disabled", "message": "The demo is switched off for now. Please come back later."}
 
@@ -68,6 +70,7 @@ class Limits:
         self.app, self.s = app, settings
         self.general = Buckets(settings.rl_general)
         self.write = Buckets(settings.rl_write)
+        self.agent = Buckets(settings.rl_agent)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -79,6 +82,8 @@ class Limits:
         wait = self.general.take(ip)
         if not wait and scope["method"] in ("POST", "PUT", "PATCH", "DELETE") and not scope["path"].endswith(LIVE):
             wait = self.write.take(ip)
+        if not wait and scope["method"] == "POST" and scope["path"].endswith(AGENT):
+            wait = self.agent.take(ip)
         if wait:
             return await deny(429, {"error": "rate limited"}, wait)(scope, receive, send)
         try:
