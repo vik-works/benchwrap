@@ -33,6 +33,11 @@ const LEFT_W = 340
 const RIGHT_W = 380
 /** a collapsed side panel: a rail with its name */
 const RAIL_W = 30
+// puppet routes of the operations the diagram editor (and the Undo button) re-render after themselves; the feed's own
+// echo of these is skipped. Others of ours (e.g. /set from Properties) re-render from the feed. A route missing here
+// only costs one extra render.
+const EDITOR_ROUTES = new Set(['/layout', '/move', '/tool', '/drop', '/reconnect', '/pin', '/directEdit', '/noteCreate',
+  '/noteDelete', '/noteMove', '/noteText', '/filter', '/route', '/autoRoute', '/delete', '/undo', '/create'])
 
 function Workbench() {
   const [status, setStatus] = useState<Status | null>(null)
@@ -384,7 +389,9 @@ function Workbench() {
       if (e.route && toolRef.current.diagramListRoutes.includes(e.route)) api.diagrams().then(setDiagrams).catch(() => {})
       const touched = Object.keys(e.objects)
       const d = diagramRef.current
-      const ownDiagramOp = e.client === clientId // our own ELK/undo already re-render after the response
+      // Our own diagram-editor operations (ELK, moves, tools, undo, …) already re-render after their response; anything
+      // else of ours (a rename in Properties, a tree menu or delete, …) must re-render from the feed like anyone's.
+      const ownDiagramOp = e.client === clientId && !!e.route && EDITOR_ROUTES.has(e.route)
       if (d && !ownDiagramOp && (e.diagrams.includes(d) || touched.some((id) => diagramIds.current.has(id)))) {
         window.clearTimeout(rerender.current)
         rerender.current = window.setTimeout(() => setVersion((v) => v + 1), 120)
