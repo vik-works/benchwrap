@@ -107,11 +107,14 @@ public final class Ui {
       if (tool != null) {
         tool.beginRequest();
       }
+      String what = tag == null || tag[0] == null ? "a UI call" : tag[0];
+      SystemColors.repair("background work before " + what); // e.g. an idle editor closing between requests
       try {
         future.complete(work.call());
       } catch (Throwable t) {
         future.completeExceptionally(t);
       } finally {
+        SystemColors.repair(what);
         if (tool != null) {
           tool.endRequest(tag);
         }
