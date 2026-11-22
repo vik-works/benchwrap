@@ -7,7 +7,9 @@
 
   core/scripts/version.py            the build's version: X.Y.Z when HEAD is tagged vX.Y.Z (clean tree), else
                                      X.Y.Z-dev+<commit> (the next release, built from <commit>; "+dirty" if modified)
+  core/scripts/version.py --head     the same for HEAD only (what a deploy from `git archive HEAD` ships)
   core/scripts/version.py check      every mirror equals VERSION (pre-commit)
+A build can be told its version: BENCHWRAP_VERSION (deploy.sh sets it to the --head version).
   core/scripts/version.py set 0.2.0  write VERSION and the mirrors
 
 Releases are tags vX.Y.Z (.github/workflows/release.yml builds and publishes them); VERSION names the release the
@@ -47,8 +49,11 @@ def git(*args: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def build() -> str:
-    """The version of what is checked out (used by builds and deploys)."""
+def build(head: bool = False) -> str:
+    """The version of what is checked out (used by builds and deploys); head: ignore the working tree."""
+    import os
+    if os.environ.get("BENCHWRAP_VERSION"):
+        return os.environ["BENCHWRAP_VERSION"]
     v = base()
     built = ROOT / "BUILD"  # a deployed tree has no .git: deploy.sh writes the version it built from
     if built.exists() and not git("rev-parse", "--git-dir"):
@@ -56,7 +61,7 @@ def build() -> str:
     commit = git("rev-parse", "--short", "HEAD")
     if not commit:
         return f"{v}-dev"
-    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    dirty = not head and bool(git("status", "--porcelain", "--untracked-files=no"))
     if git("tag", "--points-at", "HEAD").split().count(f"v{v}") and not dirty:
         return v
     return f"{v}-dev+{commit}{'.dirty' if dirty else ''}"
@@ -93,8 +98,8 @@ def set_version(v: str) -> None:
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    if not a:
-        print(build())
+    if not a or a == ["--head"]:
+        print(build(head=bool(a)))
     elif a[0] == "check":
         sys.exit(check())
     elif a[0] == "set" and len(a) == 2:

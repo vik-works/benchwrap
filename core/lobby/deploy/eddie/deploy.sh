@@ -52,11 +52,13 @@ if [ $setup = 1 ]; then
     sudo systemctl set-property "user-$(id -u benchwrap).slice" CPUWeight=30 MemoryMax=12G'
 fi
 
+# the version of what ships (HEAD), baked into the frontend and written to the tree as BUILD
+BENCHWRAP_VERSION=$(python3 core/scripts/version.py --head); export BENCHWRAP_VERSION
 (cd core/app/frontend && npm run build >/dev/null)
 # HEAD's tracked files into a fresh tree (files deleted from the repo disappear); venvs are built there by the admin
 # (benchwrap has no network) on the system Python, so nothing points into the admin's home
 git archive --format=tar HEAD | ssh "$HOST" 'sudo rm -rf /srv/benchwrap.new && sudo install -d -o "$USER" -g "$USER" -m 755 /srv/benchwrap.new && tar -x -C /srv/benchwrap.new'
-python3 core/scripts/version.py | ssh "$HOST" 'cat > /srv/benchwrap.new/BUILD'  # the version (the tree has no .git)
+echo "$BENCHWRAP_VERSION" | ssh "$HOST" 'cat > /srv/benchwrap.new/BUILD'  # the version (the tree has no .git)
 rsync -a core/app/frontend/dist/ "$HOST":/srv/benchwrap.new/core/app/frontend/dist/
 rsync -a core/app/router/node_modules/ "$HOST":/srv/benchwrap.new/core/app/router/node_modules/
 ssh "$HOST" 'chmod -R go+rX,go-w /srv/benchwrap.new'
