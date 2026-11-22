@@ -4,7 +4,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Build the puppet bundles (benchwrap.puppet.core + the Capella bundle) against an unpacked Capella, no Tycho/Maven.
-# Output: build/benchwrap.puppet.core_0.1.0.jar, build/benchwrap.capella.puppet_0.1.0.jar
+# Output: build/benchwrap.puppet.core_<version>.jar, build/benchwrap.capella.puppet_<version>.jar (Bundle-Version)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 CAPELLA="${CAPELLA_HOME:-$ROOT/vendor/capella}"
@@ -25,6 +25,8 @@ printf -- '-cp\n%s\n' "$OUT/core-classes:$CP" > "$OUT/javac.args"
   $(find "$ROOT/tools/capella/puppet/src" -name '*.java')
 
 cp "$ROOT/tools/capella/puppet/plugin.xml" "$OUT/classes/"
-JAR="$OUT/benchwrap.capella.puppet_0.1.0.jar"
+BV=$(sed -n "s/^Bundle-Version: *//p" "$ROOT/tools/capella/puppet/META-INF/MANIFEST.MF" | tr -d "\r")  # the bundle version (core/scripts/version.py keeps it = VERSION)
+JAR="$OUT/benchwrap.capella.puppet_$BV.jar"
+rm -f "$OUT"/benchwrap.capella.puppet_*.jar  # one version per bundle in the output (images copy benchwrap.*.jar)
 "$JDK/jar" --create --file "$JAR" --manifest "$ROOT/tools/capella/puppet/META-INF/MANIFEST.MF" -C "$OUT/classes" .
 echo "built $JAR"
