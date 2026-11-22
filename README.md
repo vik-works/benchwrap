@@ -759,6 +759,7 @@ The lobby is prefix-agnostic: it serves at its root, and a proxy in front strips
 | `GET /lobby/api/models[/<id>]` | `{enabled, capacity:{running,max}, models:[{id,title,tool,description,state,users,startedAt?,error?}]}`; state = stopped, starting, running, stopping, error |
 | `POST /lobby/api/models/<id>/join` | 202 `{state:"starting",path}` (starts it if stopped; concurrent joins share one start), 200 `{state:"running",path}`, 503 `{error: capacity\|disabled\|full}`, 429 + Retry-After |
 | `GET /lobby/api/me` | `{user}`: `X-Forwarded-Email` from a trusted proxy, else null |
+| `GET /lobby/api/legal` | the catalog's `[legal]` entries that are set (`operator`, `contact`, `imprint`, `privacy`, `terms`, `source`, `log_retention`, `assistant_host`) plus `idle_minutes`, `tools`, `assistant:{offered,label}` (from the backends' `BENCHWRAP_PUBLIC_AGENT` / `AGENT_LABEL`) |
 | `* /m/<id>/api/<rest>` | streamed reverse proxy to that instance's backend (SSE unbuffered); 503 `{state}` when not running. The trusted `X-Forwarded-Email` becomes `X-User`, else the client's `X-User` (guest name) passes |
 
 A start copies the catalog's pristine `source` to `$BENCHWRAP_STATE/instances/<id>/` (git remotes removed; a source
@@ -771,6 +772,15 @@ opens the model, then starts a backend (`uv run uvicorn benchwrap.main:app` in `
 on startup the lobby removes leftover containers by name (`podman ps -a --filter label=benchwrap.lobby=1`) and
 leftover backends by their recorded PID. Users = distinct `X-Client-Id`s seen in the last 40 s plus open event
 streams. Every proxied request counts as activity for the idle reaper.
+
+Legal section: `<root>/#legal` (linked from the lobby's and the workbench's footer; `#legal-data`, `#legal-ai`,
+`#legal-open-source` jump to a part) shows the deployment's operator and links to its imprint, privacy notice and terms
+(the catalog's `[legal]` table; anything not set is left out), a plain-language summary of what happens with a
+visitor's data (from the same settings and the lobby's idle time), the assistant's AI notice when the backends offer
+it, and the open-source notices: BenchWrap, the Eclipse tools in the catalog, and the web UI's third-party packages.
+`npm run build` writes those to `dist/third-party-licenses.json` (the table) and `dist/third-party-licenses.txt`
+(their licence and notice files in full): `scripts/third-party.mjs`, a Vite plugin, lists the packages whose modules
+are in the production bundle. Without a lobby (development) the page shows the open-source part only.
 
 Switch: `core/lobby/benchwrap-demo on|off|status` (the file `$BENCHWRAP_STATE/enabled`, checked per request). Off:
 the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disabled"}`, running instances stop.

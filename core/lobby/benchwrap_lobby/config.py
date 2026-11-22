@@ -163,11 +163,16 @@ class Model:
     podman_args: list[str] = field(default_factory=list)
 
 
+#: the catalog's [legal] keys (all optional; the web UI's Legal section shows only what is set)
+LEGAL_KEYS = ("operator", "contact", "imprint", "privacy", "terms", "source", "log_retention", "assistant_host")
+
+
 @dataclass
 class Catalog:
     models: dict[str, Model]
     backend_env: dict[str, str]
     mtime: float
+    legal: dict[str, str] = field(default_factory=dict)  # [legal]: who runs this deployment, its notices
 
 
 def load_catalog(path: Path) -> Catalog:
@@ -193,4 +198,9 @@ def load_catalog(path: Path) -> Catalog:
             env={k: str(v) for k, v in (m.get("env") or {}).items()},
             podman_args=[str(a) for a in m.get("podman_args", [])],
         )
-    return Catalog(models, backend_env, path.stat().st_mtime)
+    legal_in = data.get("legal") or {}
+    unknown = sorted(set(legal_in) - set(LEGAL_KEYS))
+    if unknown:
+        raise ValueError(f"catalog: unknown [legal] key(s) {', '.join(unknown)} (known: {', '.join(LEGAL_KEYS)})")
+    legal = {k: str(v).strip() for k, v in legal_in.items() if str(v).strip()}
+    return Catalog(models, backend_env, path.stat().st_mtime, legal)

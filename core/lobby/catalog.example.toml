@@ -26,6 +26,18 @@
 [backend.env]
 # AGENT_BASE_URL = "http://localhost:8084/v1"
 
+# Who runs this deployment, and its notices: the web UI's Legal section (<root>/#legal, linked from the lobby's and the
+# workbench's footer; GET lobby/api/legal) shows what is set here and leaves out the rest. All optional.
+[legal]
+# operator = "Example GmbH"                         # who runs it (the controller, for the privacy notice)
+# contact = "privacy@example.com"                   # for questions and data protection requests
+# imprint = "https://example.com/imprint"
+# privacy = "https://example.com/privacy#sandbox"   # the privacy notice for this deployment
+# terms = "https://example.com/sandbox-terms"       # terms of use
+# source = "https://github.com/example/benchwrap"   # where visitors get the source you run (else "on request")
+# log_retention = "14 days"                         # how long your proxy's access logs keep IP addresses
+# assistant_host = "on our own server in Germany"   # where the assistant's language model runs ("… is processed …")
+
 [[model]]
 id = "ife"
 title = "In-Flight Entertainment System"

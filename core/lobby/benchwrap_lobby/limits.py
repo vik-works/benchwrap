@@ -13,14 +13,22 @@ from .config import Rate
 
 
 class Buckets:
-    def __init__(self, rate: Rate, max_keys: int = 50_000):
+    """Keys (client IPs) live in memory only, and only until their bucket is full again: ``prune`` runs at least every
+    ``prune_every`` seconds, so an IP is forgotten a few minutes after its last request at most (the privacy notice
+    says so)."""
+
+    def __init__(self, rate: Rate, max_keys: int = 50_000, prune_every: float = 60.0):
         self.rate = rate
         self.max_keys = max_keys
+        self.prune_every = prune_every
         self._b: dict[str, tuple[float, float]] = {}  # key -> (tokens, last)
+        self._pruned = time.monotonic()
 
     def take(self, key: str, cost: float = 1.0) -> float:
         """Take ``cost`` tokens. Returns 0 when allowed, else the seconds until it would be."""
         now = time.monotonic()
+        if now - self._pruned > self.prune_every:
+            self.prune()
         tokens, last = self._b.get(key, (self.rate.burst, now))
         tokens = min(self.rate.burst, tokens + (now - last) * self.rate.rate)
         if tokens >= cost:
@@ -40,7 +48,7 @@ class Buckets:
 
     def prune(self) -> None:
         """Forget keys whose bucket is full again (they are indistinguishable from new ones)."""
-        now = time.monotonic()
+        now = self._pruned = time.monotonic()
         full = [k for k, (t, last) in self._b.items() if t + (now - last) * self.rate.rate >= self.rate.burst]
         for k in full:
             del self._b[k]

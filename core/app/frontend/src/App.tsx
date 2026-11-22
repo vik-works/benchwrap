@@ -25,6 +25,7 @@ import { Splitter, useStoredFlag, useStoredWidth } from './Splitter'
 import { ResourcesPanel } from './Resources'
 import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, setInstanceState } from './base'
 import { Lobby } from './Lobby'
+import { Legal, legalHref, useLegalHash } from './Legal'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
 import { linkFor, parseHash, shareLink, writeRoute, type Route as LinkRoute } from './deeplink'
@@ -1248,6 +1249,9 @@ function Workbench() {
         {lastCommit && <span className="last-commit" title="git history (Historian)"><GitCommitHorizontal size={13} /> {lastCommit}</span>}
         <span style={{ flex: 1 }}>{log}</span>
         <span className="dim">{status?.model}</span>
+        <a className="foot-legal" href={legalHref} target="_blank" rel="noopener" title="Imprint, privacy, terms, AI and open-source notices">
+          Legal
+        </a>
       </footer>
     </div>
     </ToolContext.Provider>
@@ -1382,17 +1386,20 @@ function InstanceDown({ state }: { state: string }) {
 
 /**
  * Which view this page is: under the lobby `…/m/<id>/` the workbench; at the lobby's root the lobby (model selection);
- * without a lobby (development: Vite proxying /api to one backend) the workbench, as before.
+ * without a lobby (development: Vite proxying /api to one backend) the workbench, as before. `#legal` on any of them:
+ * the Legal section.
  */
 export default function App() {
+  const legal = useLegalHash() // <root>/#legal: the Legal section, with or without a lobby
   const [view, setView] = useState<'probe' | 'lobby' | 'workbench'>(modelId ? 'workbench' : 'probe')
   useEffect(() => {
-    if (view !== 'probe') return
+    if (view !== 'probe' || legal) return
     fetch(`${lobbyApi}/models`, { headers: { Accept: 'application/json' } })
       .then(async (r) => ((r.ok || r.status === 429) && (r.headers.get('content-type') ?? '').includes('json') ? r.json() : null))
       .then((d) => setView(d && (Array.isArray(d.models) || d.error) ? 'lobby' : 'workbench'))
       .catch(() => setView('workbench'))
-  }, [view])
+  }, [view, legal])
+  if (legal) return <Legal />
   if (view === 'probe') return null
   return view === 'lobby' ? <Lobby /> : <Workbench />
 }
