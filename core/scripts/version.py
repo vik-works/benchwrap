@@ -93,6 +93,9 @@ def set_version(v: str) -> None:
     # the frontend's lock file mirrors its version: let npm rewrite it (no install, no scripts)
     subprocess.run(["npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
                    cwd=ROOT / "core/app/frontend", check=True, capture_output=True)
+    # the uv lock files record each project's own version too
+    for proj in ("core/app/backend", "core/lobby"):
+        subprocess.run(["uv", "lock", "--quiet"], cwd=ROOT / proj, check=True)
     print(f"version {v}")
 
 
