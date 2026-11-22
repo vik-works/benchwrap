@@ -35,6 +35,35 @@ Arcadia layers: Operational Analysis (OA), System Analysis (SA), Logical Archite
 Keep your text short."""
 
 
+def _norm(t: str | None) -> str:
+    return "".join(c for c in str(t or "").lower() if c.isalnum())
+
+
+def meant(puppet: Puppet, label: str, created: list[str]) -> str:
+    """The element an "Add Capella Element ▸ <label>" item was asked for, among all it created, in whatever order
+    Capella reports them: "System Actor" / "System Component" create the component and its Part, "State Machine" the
+    machine and its default Region. The Part is never the one meant (it only represents the component); of the rest,
+    the one whose type is the label ("Capability" -> Capability), else the one that contains the others (the machine,
+    not its region)."""
+    if len(created) <= 1:
+        return created[0]
+    objs = []
+    for i in created:
+        try:
+            objs.append(puppet("GET", "/object", id=i))
+        except Exception:  # noqa: BLE001 - unreadable: not a candidate
+            continue
+    if not objs:
+        return created[0]
+    cands = [o for o in objs if o.get("type") != "Part"] or objs
+    same = [o for o in cands if _norm(o.get("type")) == _norm(label)]
+    if len(same) == 1:
+        return same[0]["id"]
+    ids = {o["id"] for o in cands}
+    outer = [o for o in cands if not any(p.get("id") in ids - {o["id"]} for p in o.get("path") or [])]
+    return (outer or cands)[0]["id"]
+
+
 class CapellaAdapter(Adapter):
     tool = "capella"
     tool_name = "Capella"
@@ -73,7 +102,7 @@ class CapellaAdapter(Adapter):
                    content=json.dumps({"path": [ADD_MENU, type]}).encode())
         if not r.get("created"):
             raise RuntimeError(f"Capella created no {type}")
-        return r["created"][0], False
+        return meant(puppet, type, r["created"]), False
 
     def current_diagram(self, puppet: Puppet, uid: str) -> dict:
         # /elements: the Sirius dump, with the represented element (a Part, not its type) as targetId

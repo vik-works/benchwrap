@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-# Start a puppet container on a fresh scratch copy of the IFE model. usage: tools/capella/scripts/fresh.sh <name> <port> <mode>
+# Start a puppet container on a fresh scratch copy of the IFE model. usage: [IMAGE=capella-puppet:tag] tools/capella/scripts/fresh.sh <name> <port> <mode>
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 NAME=$1 PORT=$2 MODE=$3
@@ -21,7 +21,7 @@ cp -r "$ROOT/models/In-Flight Entertainment System" "$SCR/IFE"
 rm -rf "$SCR-origin.git" && git init -q --bare -b main "$SCR-origin.git" \
   && git -C "$SCR/IFE" remote add origin "$SCR-origin.git" && git -C "$SCR/IFE" push -q -u origin main
 docker rm -f "$NAME" >/dev/null 2>&1 || true
-docker run -d --name "$NAME" -e PUPPET_MODE="$MODE" -p "$PORT:8642" -v "$SCR:/models" capella-puppet >/dev/null 2>&1
+docker run -d --name "$NAME" -e PUPPET_MODE="$MODE" -p "$PORT:8642" -v "$SCR:/models" "${IMAGE:-capella-puppet}" >/dev/null 2>&1
 for _ in $(seq 90); do curl -sf "localhost:$PORT/health" >/dev/null && break; sleep 2; done
 curl -s -X POST "localhost:$PORT/import?path=%2Fmodels%2FIFE" >/dev/null
 curl -s -X POST "localhost:$PORT/open?aird=%2FIn-Flight%20Entertainment%20System%2FIn-Flight%20Entertainment%20System.aird"; echo
