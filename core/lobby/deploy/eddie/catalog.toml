@@ -15,6 +15,18 @@ AGENT_THINK_BUDGET = "2048"
 AGENT_ALLOW_OVERRIDE = "0"
 AGENT_LABEL = "Running on vik.works infrastructure, subject to availability"
 
+# The Legal section (<root>/#legal). The demo's privacy section (#benchwrap) and its terms page (/benchwrap-terms) are
+# drafts (legal-drafts/) until they are published on vik.works. The repository is private: no source link, the
+# section says "on request". log_retention = eddie Caddy's sandbox-access.log (roll_keep_for 2160h).
+[legal]
+operator = "vik.works UG (haftungsbeschränkt)"
+contact = "info@vik.works"
+imprint = "https://vik.works/impressum"
+privacy = "https://vik.works/datenschutz#benchwrap"
+terms = "https://vik.works/benchwrap-terms"
+log_retention = "90 days"
+assistant_host = "on vik.works' own GPU server, not by an external AI provider"
+
 [[model]]
 id = "ife"
 title = "In-Flight Entertainment System"

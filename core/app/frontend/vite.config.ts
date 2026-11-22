@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+import thirdPartyLicenses from './scripts/third-party.mjs'
 
 // no @types/node in this project: just what this file reads
 declare const process: { env: Record<string, string | undefined> }
@@ -9,6 +10,7 @@ declare const process: { env: Record<string, string | undefined> }
 // API from the page's URL)
 export default defineConfig({
   base: './',
-  plugins: [react()],
+  // thirdPartyLicenses: dist/third-party-licenses.{json,txt}, the notices of the packages in the bundle (Legal section)
+  plugins: [react(), thirdPartyLicenses()],
   server: { port: Number(process.env.VITE_PORT ?? 5173), proxy: { '/api': process.env.BACKEND_URL ?? 'http://localhost:8710' } },
 })

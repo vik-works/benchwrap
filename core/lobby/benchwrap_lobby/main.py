@@ -8,6 +8,7 @@
   GET  /lobby/api/models[/<id>]        catalog + instance state, users, capacity, on/off
   POST /lobby/api/models/<id>/join     start it if stopped: 202 starting / 200 running / 503 / 429
   GET  /lobby/api/me                   {"user": X-Forwarded-Email from the trusted proxy, or null}
+  GET  /lobby/api/legal                the catalog's [legal] (operator, notices) and the facts the Legal section states
   *    /m/<id>/api/<rest>              streamed reverse proxy to that instance's backend /api/<rest>
 """
 
@@ -192,6 +193,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/lobby/api/me")
     async def me(request: Request):
         return {"user": forwarded_email(s, request)}
+
+    @app.get("/lobby/api/legal")
+    async def legal():
+        """The web UI's Legal section: the catalog's [legal] entries (only those set) and the facts of this deployment
+        that its plain-language summary states (reset after idle, the tools, whether the assistant is offered)."""
+        mgr.refresh_catalog()
+        cat = mgr.catalog
+        envs = [cat.backend_env] + [m.env for m in cat.models.values()]
+        assistant = any(e.get("BENCHWRAP_PUBLIC_AGENT", "").strip().lower() in ("1", "true", "yes", "on") for e in envs)
+        label = next((e["AGENT_LABEL"] for e in reversed(envs) if e.get("AGENT_LABEL")), "")
+        return {**cat.legal, "idle_minutes": round(s.idle / 60) if s.idle else None,
+                "tools": sorted({m.tool for m in cat.models.values()}),
+                "assistant": {"offered": assistant, "label": label if assistant else ""}}
 
     @app.get("/lobby/api/health")
     async def health():

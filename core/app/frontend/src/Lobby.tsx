@@ -7,6 +7,7 @@ import { Boxes, CircleAlert, LogIn, Loader2, Users } from 'lucide-react'
 import { lobbyApi, lobbyRoot } from './base'
 import { Avatar } from './Avatar'
 import { getUser, setUser } from './identity'
+import { LEGAL_HASH } from './Legal'
 
 /** The lobby's API (core/lobby): the models on offer, their instances, who is in. */
 export type LobbyModel = {
@@ -218,7 +219,7 @@ export function Lobby() {
             </li>
             <li>
               <b>Nothing confidential.</b> Everything you type is visible to the other visitors. Do not enter personal or
-              confidential data.
+              confidential data. What is logged, and for how long: <a href={`${LEGAL_HASH}-data`}>Legal</a>.
             </li>
           </ul>
         </section>
@@ -299,8 +300,11 @@ export function Lobby() {
         </div>
 
         <div className="lobby-foot dim small">
-          BenchWrap wraps stock Eclipse Capella and Papyrus (EPL-2.0); this demo is an experiment and may be reset or taken
-          offline at any time.
+          <span>
+            BenchWrap wraps stock Eclipse Capella and Papyrus (EPL-2.0); this demo is an experiment and may be reset or
+            taken offline at any time.
+          </span>
+          <a href={LEGAL_HASH}>Legal</a>
         </div>
       </div>
     </div>
