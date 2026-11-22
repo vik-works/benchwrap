@@ -6,38 +6,43 @@ package benchwrap.puppet.core;
 
 import java.lang.reflect.Field;
 
+import org.eclipse.swt.SWT;
 import org.eclipse.swt.graphics.Color;
-import org.eclipse.swt.graphics.Device;
+import org.eclipse.swt.graphics.Resource;
 import org.eclipse.swt.widgets.Display;
 
 /**
- * Keeps SWT's shared standard colours alive. {@code Display.getSystemColor(SWT.COLOR_WHITE)} and its 15 siblings
- * are single objects owned by the device, but {@code Color.dispose()} on one of them still nulls its handle, and SWT
- * never recreates it. Some tool code does exactly that (seen in Capella 7.0.1: the explorer's "Add Capella Element"
- * actions), after which every new image GC starts from a null background ({@code Image.internal_new_GC} takes
- * {@code COLOR_WHITE}) and each diagram export fails with "gdkRGBA is null" until the process restarts.
+ * Keeps SWT's shared standard colours alive. {@code Display.getSystemColor(SWT.COLOR_WHITE)} and its siblings are
+ * single objects owned by the device, but {@code Color.dispose()} on one of them still nulls its handle, and SWT never
+ * recreates it. Some tool code does exactly that (seen in Capella 7.0.1 after explorer actions), after which every new
+ * image GC starts from a null background ({@code Image.internal_new_GC} takes {@code COLOR_WHITE}) and each diagram
+ * export fails with "gdkRGBA is null" until the process restarts. Papyrus' SWT behaves the same.
  *
- * {@link #repair} puts a fresh colour with the same value back into any disposed slot. It is cheap (17 field reads)
- * and runs around every UI request; a repair is logged with the request that preceded it, so the culprit can be found.
+ * {@link #repair} revives a disposed standard colour in place: it copies a fresh colour's native value (and device)
+ * into the shared object, so the device's slot and every holder of the old reference work again. That needs neither
+ * the device's field names nor writable fields (SWT 3.130 made them static final). Cheap (17 checks); runs around
+ * every UI request; a repair is logged with the request that preceded it, so the culprit can be found.
  */
 public final class SystemColors {
   private SystemColors() {
   }
 
-  /** Device's standard colours, as SWT 3.123's Device.init creates them: field, red, green, blue, alpha */
-  private static final Object[][] STANDARD = {
-      {"COLOR_TRANSPARENT", 0xFF, 0xFF, 0xFF, 0}, {"COLOR_BLACK", 0, 0, 0, 255}, {"COLOR_DARK_RED", 0x80, 0, 0, 255},
-      {"COLOR_DARK_GREEN", 0, 0x80, 0, 255}, {"COLOR_DARK_YELLOW", 0x80, 0x80, 0, 255},
-      {"COLOR_DARK_BLUE", 0, 0, 0x80, 255}, {"COLOR_DARK_MAGENTA", 0x80, 0, 0x80, 255},
-      {"COLOR_DARK_CYAN", 0, 0x80, 0x80, 255}, {"COLOR_GRAY", 0xC0, 0xC0, 0xC0, 255},
-      {"COLOR_DARK_GRAY", 0x80, 0x80, 0x80, 255}, {"COLOR_RED", 0xFF, 0, 0, 255}, {"COLOR_GREEN", 0, 0xFF, 0, 255},
-      {"COLOR_YELLOW", 0xFF, 0xFF, 0, 255}, {"COLOR_BLUE", 0, 0, 0xFF, 255}, {"COLOR_MAGENTA", 0xFF, 0, 0xFF, 255},
-      {"COLOR_CYAN", 0, 0xFF, 0xFF, 255}, {"COLOR_WHITE", 0xFF, 0xFF, 0xFF, 255}};
+  /** SWT's standard colours and their values (Device.init): constant, red, green, blue, alpha */
+  private static final int[][] STANDARD = {
+      {SWT.COLOR_TRANSPARENT, 0xFF, 0xFF, 0xFF, 0}, {SWT.COLOR_BLACK, 0, 0, 0, 255},
+      {SWT.COLOR_DARK_RED, 0x80, 0, 0, 255}, {SWT.COLOR_DARK_GREEN, 0, 0x80, 0, 255},
+      {SWT.COLOR_DARK_YELLOW, 0x80, 0x80, 0, 255}, {SWT.COLOR_DARK_BLUE, 0, 0, 0x80, 255},
+      {SWT.COLOR_DARK_MAGENTA, 0x80, 0, 0x80, 255}, {SWT.COLOR_DARK_CYAN, 0, 0x80, 0x80, 255},
+      {SWT.COLOR_GRAY, 0xC0, 0xC0, 0xC0, 255}, {SWT.COLOR_DARK_GRAY, 0x80, 0x80, 0x80, 255},
+      {SWT.COLOR_RED, 0xFF, 0, 0, 255}, {SWT.COLOR_GREEN, 0, 0xFF, 0, 255}, {SWT.COLOR_YELLOW, 0xFF, 0xFF, 0, 255},
+      {SWT.COLOR_BLUE, 0, 0, 0xFF, 255}, {SWT.COLOR_MAGENTA, 0xFF, 0, 0xFF, 255}, {SWT.COLOR_CYAN, 0, 0xFF, 0xFF, 255},
+      {SWT.COLOR_WHITE, 0xFF, 0xFF, 0xFF, 255}};
 
-  private static Field[] fields;
+  private static Field handle;
+  private static Field device;
   private static boolean unavailable;
 
-  /** Recreates any disposed standard colour; call on the UI thread. {@code after} names what ran before (for the log). */
+  /** Revives any disposed standard colour; call on the UI thread. {@code after} names what ran before (for the log). */
   public static void repair(String after) {
     if (unavailable) {
       return;
@@ -47,30 +52,34 @@ public final class SystemColors {
       return;
     }
     try {
-      if (fields == null) {
-        Field[] f = new Field[STANDARD.length];
-        for (int i = 0; i < STANDARD.length; i++) {
-          f[i] = Device.class.getDeclaredField((String) STANDARD[i][0]);
-          f[i].setAccessible(true);
-        }
-        fields = f;
-      }
       StringBuilder fixed = null;
-      for (int i = 0; i < STANDARD.length; i++) {
-        Color c = (Color) fields[i].get(display);
+      for (int[] s : STANDARD) {
+        Color c = display.getSystemColor(s[0]);
         if (c == null || !c.isDisposed()) {
-          continue; // null: the display is being disposed (Device.release); leave it alone
+          continue;
         }
-        Object[] s = STANDARD[i];
-        fields[i].set(display, new Color((int) s[1], (int) s[2], (int) s[3], (int) s[4]));
-        fixed = (fixed == null ? new StringBuilder() : fixed.append(", ")).append(s[0]);
+        if (handle == null) {
+          handle = Color.class.getDeclaredField("handle"); // GTK: the GdkRGBA; isDisposed() is handle == null
+          handle.setAccessible(true);
+          device = Resource.class.getDeclaredField("device");
+          device.setAccessible(true);
+        }
+        Color fresh = new Color(display, s[1], s[2], s[3], s[4]);
+        handle.set(c, handle.get(fresh));
+        device.set(c, device.get(fresh));
+        if (fixed == null) {
+          fixed = new StringBuilder();
+        } else {
+          fixed.append(", ");
+        }
+        fixed.append(c.getRGB());
       }
       if (fixed != null) {
-        Log.log("[puppet] recreated SWT standard colour(s) disposed by tool code (" + fixed + ") after " + after);
+        Log.log("recreated SWT standard colour(s) disposed by tool code (" + fixed + ") after " + after);
       }
     } catch (ReflectiveOperationException | RuntimeException e) {
       unavailable = true; // another SWT: no guard rather than a broken request
-      Log.log("[puppet] SWT standard colour guard unavailable: " + e);
+      Log.log("SWT standard colour guard unavailable: " + e);
     }
   }
 }
