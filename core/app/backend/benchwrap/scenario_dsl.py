@@ -1615,6 +1615,10 @@ class _Resolver:
                       f"new, from {self._fname(sf)} to {self._fname(df)}{elsewhere}",
                       create={"op": "needs", "operation": "createFunctionalExchange", "ref": ref,
                               "inputs": {"name": name, "source": sf, "target": df}})
+        else:  # the same new exchange as an earlier message: one exchange, several messages
+            first = next((i.line for i in self.rep.items if i.id == self.created[key] and i.status == "create"), None)
+            self.item(m.line, "exchange", text, "resolved", self.created[key], "FunctionalExchange",
+                      f"the new exchange of line {first}")
         row["resolved"] = self.created[key]
         self._items(m, None, text)
 
