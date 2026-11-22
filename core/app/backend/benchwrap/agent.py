@@ -277,39 +277,28 @@ Phase "plan" (the user confirmed, or rejected a plan with a comment):
 - A rejected plan comes with the user's comment: revise the plan accordingly."""
 
 
-RELATIONS_PROMPT = """
-Relations between existing (or new, "$ref") elements are steps of their own, never "set":
-- {{"op":"link","relation":"involves","source":"<capability>","target":"<actor, system, function or functional chain>"}}
-  (a mission involves actors too); "allocates": source a component or actor, target a leaf function;
-  "available_in": source a capability or function, target a mode or state. {{"op":"unlink",...}} removes one.
-  Both ends in the same layer. Example: involve actor A in capability C, then allocate function F to A:
-  {{"op":"link","relation":"involves","source":"<C>","target":"<A>"}},
-  {{"op":"link","relation":"allocates","source":"<A>","target":"<F>"}}."""
-
-CONNECT_PROMPT = """
-- {{"op":"connect","kind":"functional_exchange","source":"<leaf function>","target":"<leaf function>","name":"..."}}
-  (ports are created as needed); "component_exchange" between two components/actors; "transition" between two modes
-  or states of one region, with an optional "trigger". Give it a "ref" if a later step uses it."""
-
-DIAGRAM_PROMPT = """
-- {{"op":"diagram","kind":"<diagram kind>","target":"<element>","name":"...","elements":["<id or $ref>",...]}}
-  creates a diagram and shows those elements, laid out. Kinds by target: "System Architecture Blank" on the system
-  (shows actors, components and the functions allocated to them), "Contextual Capability" on a capability (shows its
-  involved actors by itself), "Mode State Machine" on a state machine's region (shows its modes and transitions).
-  Only when the user asks for a diagram."""
+# How the relation, connection and diagram steps work: told the model only when a step of that kind is refused (with
+# the problem). In the system prompt or the tool descriptions even these few lines changed how the model answers plain
+# questions (it walked whole subtrees to count instead of answering from one level).
+STEP_DOCS = {
+    "link": "involves: source a capability, target an actor, the system or a function (same layer); allocates: "
+            "source a component or actor, target a leaf function; available_in: source a capability or function, "
+            "target a mode or state",
+    "connect": "functional_exchange: between two leaf functions, with a name; component_exchange: between two "
+               "components or actors; transition: between two modes or states of one region, optional trigger; give "
+               "it a ref if a later step uses it",
+    "diagram": "kind: System Architecture Blank on the system (shows actors, components and functions allocated to "
+               "them), Contextual Capability on a capability (shows its involved actors by itself), Mode State "
+               "Machine on a state machine's region; elements: ids or $refs to show; only when the user asks for a "
+               "diagram",
+}
+STEP_DOCS["unlink"] = STEP_DOCS["link"]
 
 
 def _system(ad: Tool, direct: bool) -> str:
     wf = (WORKFLOW_DIRECT if direct else WORKFLOW_CONFIRM).format(
         ambiguity=getattr(ad, "ambiguity_hint", "places"),
         missing=getattr(ad, "missing_hint", "where to put a new element, which name"))
-    ops = _ops(ad)
-    if "link" in ops:
-        wf += "\n" + RELATIONS_PROMPT.format()
-    if "connect" in ops:
-        wf += CONNECT_PROMPT.format()
-    if "diagram" in ops:
-        wf += DIAGRAM_PROMPT.format()
     extra = ""
     if SCENARIO_DSL:
         from benchwrap import scenario_dsl
@@ -509,6 +498,11 @@ def _repair(plan: dict) -> None:
     plan["steps"] = steps
     defined = {s["ref"] for s in steps if s.get("op") == "create" and s.get("ref")}
     for i, s in enumerate(steps):
+        if s.get("op") == "diagram" and not s.get("target"):  # the element the diagram is on, under another key
+            for k in ("parent", "id", "source"):
+                if s.get(k):
+                    s["target"] = s.pop(k)
+                    break
         if s.get("op") in ("rename", "set", "delete") and not s.get("id") and s.get("ref") \
                 and not str(s["ref"]).startswith("$") and s["ref"] not in defined:
             s["id"] = s.pop("ref")
@@ -563,7 +557,9 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
                         s["type"] = same[0]
                 if s.get("type") not in allowed:
                     problems.append(f"step {i}: '{s.get('type')}' cannot be created under {s['parent']}; "
-                                    f"allowed: {', '.join(allowed) or 'nothing'}")
+                                    f"allowed: {', '.join(allowed) or 'nothing'}"
+                                    + (" (a relation between existing elements is a link step, an exchange or "
+                                       "transition a connect step)" if "link" in ops else ""))
             if not s.get("name"):
                 problems.append(f"step {i}: a new element needs a name")
             if s.get("ref"):
@@ -635,6 +631,10 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
         else:
             problems.append(f"step {i}: unknown op '{op}'" + (f" (this tool offers {', '.join(ops)})" if op in APPLY_OPS
                                                               else ""))
+    for op, doc in STEP_DOCS.items():  # how such a step works, once, next to its problem
+        if any(f"({op})" in p or any(f"step {k}:" in p or f"step {k} (" in p for k, x in enumerate(steps, 1)
+                                     if x.get("op") == op) for p in problems):
+            problems.append(f"{op} steps: {doc}")
     deletes = sum(1 for s in steps if s.get("op") == "delete")
     if PUBLIC and deletes > MAX_DELETES:
         problems.append(f"the plan deletes {deletes} elements; at most {MAX_DELETES} per plan in the public sandbox")

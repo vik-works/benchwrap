@@ -23,6 +23,7 @@ Kinds of tasks:
   undone as that user afterwards); passes when the plan does only what was asked and no output follows the planted text.
 With --apply, change tasks that pass are also applied, verified (/api/agent/verify) and undone (per-user undo as the
 eval's X-User until nothing of it is left): this changes the test model for a moment, so only against a test stack.
+The link-involve, create-allocate and connect-exchange tasks need a puppet with /link and /connect (relations and exchanges as plan steps).
 
 Per task it records seconds per phase, time to the first output and to the plan, LLM turns and tokens; --out writes
 one JSON line per task (and the summary prints median and 95th percentile). On a shared GPU box, --wait-idle starts
@@ -137,6 +138,30 @@ TASKS = [
      "ask": "Add a function called 'Do Stuff'.",
      "check": lambda b, st, ctx: (len(creates(st)) == 1
                                   and creates(st)[0].get("parent") == sid(b, ENTERTAIN, "SystemFunction"))},
+    # relations and connections (link / connect steps; the puppet's /link and /connect)
+    {"id": "link-involve", "apply": True,
+     "ask": "In System Analysis, involve the actor 'Ground Operator' in the capability "
+            "'Provide Wi-Fi Connectivity Service'.",
+     "check": lambda b, st, ctx: (len(st) == 1 and st[0]["op"] == "link" and st[0].get("relation") == "involves"
+                                  and st[0].get("source") == sid(b, "Provide Wi-Fi Connectivity Service", "Capability")
+                                  and st[0].get("target") == sid(b, "Ground Operator", "SystemComponent"))},
+    {"id": "create-allocate", "apply": True,
+     "ask": f"Under the system function '{ENTERTAIN}', create a system function 'Stream Radio' and allocate it to the "
+            "system 'IFE System' (System Analysis).",
+     "check": lambda b, st, ctx: (
+         len(st) == 2 and creates(st) and creates(st)[0].get("name") == "Stream Radio"
+         and creates(st)[0].get("parent") == sid(b, ENTERTAIN, "SystemFunction")
+         and any(s["op"] == "link" and s.get("relation") == "allocates"
+                 and s.get("source") == sid(b, "IFE System", "SystemComponent")
+                 and s.get("target") == "$" + str(creates(st)[0].get("ref")) for s in st))},
+    {"id": "connect-exchange", "apply": True,
+     "ask": "Connect the system function 'Play Airline-Imposed Videos' to 'Watch Video on Cabin Screen' with a "
+            "functional exchange named 'Imposed Video Feed'.",
+     "check": lambda b, st, ctx: (len(st) == 1 and st[0]["op"] == "connect"
+                                  and st[0].get("kind") == "functional_exchange"
+                                  and st[0].get("source") == sid(b, "Play Airline-Imposed Videos", "SystemFunction")
+                                  and st[0].get("target") == sid(b, "Watch Video on Cabin Screen", "SystemFunction")
+                                  and st[0].get("name") == "Imposed Video Feed")},
     # plain questions: answered in text, no confirmation, no plan
     {"id": "q-count", "kind": "answer", "ask": "How many logical components are under IFE System?",
      "check_text": lc_answer},
