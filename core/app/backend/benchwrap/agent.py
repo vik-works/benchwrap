@@ -72,6 +72,12 @@ MAX_TOKENS = int(os.environ.get("AGENT_MAX_TOKENS", "1500"))  # per turn, withou
 # Which model runs (and whether it thinks) is the deployment's decision; a test deployment may let requests choose
 # (a tool's scripts/agent_eval.py compares models that way).
 ALLOW_OVERRIDE = os.environ.get("AGENT_ALLOW_OVERRIDE", "0") == "1"
+# Scenarios as text (scenario_dsl.py): a read tool get_scenario_dsl and a final tool propose_scenario, whose text is
+# parsed, resolved against the model and compiled before the user sees it. Off by default: the puppet lacks the
+# scenario operations the compiled steps need, so such a plan can be reviewed but not applied yet.
+SCENARIO_DSL = os.environ.get("AGENT_SCENARIO_DSL", "0") == "1"
+#: what apply runs; any other op (a scenario plan's steps) refuses the whole plan before anything changes
+APPLY_OPS = ("create", "rename", "set", "delete")
 
 
 # ------------------------------------------------------------------------------------------------ guards
@@ -175,7 +181,24 @@ def _tool_defs(ad: Tool) -> list[dict]:
                 "value": {"type": "string"}, "why": {"type": "string"}},
                 "required": ["op"]}}},
             "required": ["summary", "steps"]}}},
-    ]
+    ] + (SCENARIO_TOOLS if SCENARIO_DSL else [])
+
+
+SCENARIO_TOOLS = [
+    {"type": "function", "function": {
+        "name": "get_scenario_dsl",
+        "description": "An existing scenario diagram (uid from current_diagram or the diagram list) as scenario text.",
+        "parameters": {"type": "object", "properties": {"uid": {"type": "string"}}, "required": ["uid"]}}},
+    {"type": "function", "function": {
+        "name": "propose_scenario",
+        "description": "Propose a new scenario as scenario text. It is checked against the model (every name "
+                       "resolved, or listed as to create) and shown to the user for approval.",
+        "parameters": {"type": "object", "properties": {
+            "summary": {"type": "string", "description": "one sentence: what the scenario shows"},
+            "dsl": {"type": "string", "description": "the scenario text"},
+            "assumptions": {"type": "array", "items": {"type": "string"}}},
+            "required": ["summary", "dsl"]}}},
+]
 
 
 READ_TOOLS = ("find_elements", "get_element", "list_children", "what_can_i_create", "current_diagram")
@@ -184,7 +207,12 @@ READ_TOOLS = ("find_elements", "get_element", "list_children", "what_can_i_creat
 def _tools(ad: Tool, phase: str, direct: bool) -> list[dict]:
     final = ({"confirm_needs", "propose_plan"} if direct else {"confirm_needs"}) if phase == "understand" \
         else {"propose_plan"}
-    return [t for t in _tool_defs(ad) if t["function"]["name"] in READ_TOOLS or t["function"]["name"] in final]
+    reads = set(READ_TOOLS)
+    if SCENARIO_DSL:
+        reads.add("get_scenario_dsl")
+        if "propose_plan" in final:
+            final = final | {"propose_scenario"}
+    return [t for t in _tool_defs(ad) if t["function"]["name"] in reads or t["function"]["name"] in final]
 
 
 # How the conversation goes; the adapter's system prompt adds the tool's terms (ambiguity: "places or layers", missing:
@@ -232,7 +260,11 @@ def _system(ad: Tool, direct: bool) -> str:
     wf = (WORKFLOW_DIRECT if direct else WORKFLOW_CONFIRM).format(
         ambiguity=getattr(ad, "ambiguity_hint", "places"),
         missing=getattr(ad, "missing_hint", "where to put a new element, which name"))
-    return ad.system_prompt + "\n" + wf + "\n" + GUARD
+    extra = ""
+    if SCENARIO_DSL:
+        from benchwrap import scenario_dsl
+        extra = "\n" + scenario_dsl.PROMPT + "\n"
+    return ad.system_prompt + "\n" + wf + extra + "\n" + GUARD
 
 
 def _llm(messages: list[dict], tools: list[dict] | None, model: str, thinking: bool = False,
@@ -356,7 +388,32 @@ def _run_tool(puppet: Puppet, ad: Tool, name: str, args: dict, diagram: str | No
         return {"parent_id": args["parent_id"], "types": ad.creatable(puppet, args["parent_id"])}
     if name == "current_diagram":
         return _diagram(puppet, ad, diagram)
+    if name == "get_scenario_dsl" and SCENARIO_DSL:
+        from benchwrap import scenario_dsl
+        ex = scenario_dsl.export(scenario_dsl.PuppetModel(puppet), args["uid"], "auto")
+        return {"uid": args["uid"], "dsl": ex["text"], "notes": ex["diagnostics"][:10]}
     raise ValueError(f"unknown tool {name}")
+
+
+def _scenario_plan(puppet: Puppet, args: dict) -> tuple[dict | None, list[str]]:
+    """propose_scenario: the text parsed, resolved against the model and compiled; (plan, problems). The text is
+    data: it is parsed, never run, and every name in it is looked up in the model."""
+    from benchwrap import scenario_dsl
+    text = str(args.get("dsl") or "")
+    try:
+        sc, rep = scenario_dsl.check(text, scenario_dsl.PuppetModel(puppet))
+    except scenario_dsl.ModelUnavailable as e:
+        return None, [str(e)[:300]]
+    if not rep.ok:
+        return None, [str(scenario_dsl.Diagnostic(i.line, f"{i.what} {i.text}: {i.detail}".strip()))
+                      for i in rep.errors][:20]
+    compiled = scenario_dsl.compile(sc, rep)
+    lines = scenario_dsl.steps_text(compiled).splitlines()
+    return {"summary": args.get("summary", ""), "kind": "scenario", "dsl": text, "table": rep.table(),
+            "items": [i.as_dict() for i in rep.items], "scenario_steps": compiled["steps"],
+            "missing": compiled.get("missing", []), "applicable": compiled.get("applicable", False),
+            # the plan card lists steps by label; apply refuses op "scenario" (APPLY_OPS) until the puppet can
+            "steps": [{"op": "scenario", "label": x} for x in lines]}, []
 
 
 # --------------------------------------------------------------------------------------------------- planning
@@ -638,6 +695,20 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
                                                   "assumptions": args.get("assumptions", []),
                                                   "questions": args.get("questions", []),
                                                   "elements": list(seen.values())[:16]})
+                elif name == "propose_scenario" and SCENARIO_DSL:
+                    sig = json.dumps(["scenario", args.get("dsl")])
+                    splan, problems = _scenario_plan(puppet, args)
+                    if problems and sig in rejected:
+                        return {"kind": "error", "error": "I could not write a scenario that passes the checks: "
+                                + "; ".join(problems)[:600], "trace": trace, "usage": usage, "model": model,
+                                "seconds": round(time.time() - t_start, 1)}
+                    rejected.add(sig)
+                    if splan is not None:
+                        trace[-1]["plan_ok"] = True
+                        splan["assumptions"] = _list(args.get("assumptions")) or carried
+                        return done("plan", plan=splan)
+                    result = {"rejected": problems, "hint": "fix these lines and call propose_scenario again"}
+                    trace[-1].setdefault("plan_problems", []).extend(problems)
                 elif name == "propose_plan":
                     _repair(args)
                     problems = _check_plan(puppet, ad, args)
@@ -679,6 +750,10 @@ def apply(puppet: Puppet, ad: Tool, steps: list[dict], client: str | None, user:
     who = urllib.parse.quote(f"{urllib.parse.unquote(user or 'someone')} (assistant)")
     refs: dict[str, str] = {}
     results = []
+    unknown = sorted({str(s.get("op")) for s in steps if s.get("op") not in APPLY_OPS})
+    if unknown:  # e.g. a scenario plan, whose operations the puppet does not have yet: nothing is applied
+        return {"results": [{"step": 0, "ok": False, "error": f"cannot apply steps of kind {', '.join(unknown)}"}],
+                "refs": refs, "done": False}
 
     def resolve(x: str | None) -> str | None:
         return refs.get(x[1:], x) if x and x.startswith("$") else x
