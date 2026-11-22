@@ -18,6 +18,12 @@ path = ["core/app/backend/uv.lock", "core/lobby/uv.lock", "core/app/frontend/pac
 SPDX-FileCopyrightText = "2026 vikworks UG (haftungsbeschränkt)"
 SPDX-License-Identifier = "Apache-2.0"
 
+# The version file is the bare version number (read by scripts and builds); no room for a header.
+[[annotations]]
+path = "VERSION"
+SPDX-FileCopyrightText = "2026 vikworks UG (haftungsbeschränkt)"
+SPDX-License-Identifier = "Apache-2.0"
+
 # JSON has no comment syntax; a jar manifest allows no comments either.
 [[annotations]]
 path = ["core/app/frontend/package.json", "core/app/router/package.json", "core/puppet/META-INF/MANIFEST.MF", "tools/capella/puppet/META-INF/MANIFEST.MF", "tools/papyrus/puppet/META-INF/MANIFEST.MF"]

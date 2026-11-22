@@ -635,6 +635,8 @@ svg.lucide { flex: none; }
 .legal-pkgs table { border-collapse: collapse; min-width: 100%; }
 .legal-pkgs th, .legal-pkgs td { text-align: left; padding: 4px 14px 4px 0; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .legal-pkgs th { font-weight: 600; color: var(--muted); font-size: 12px; }
+footer .foot-version { margin-left: 12px; flex: none; white-space: nowrap; }
+.app.mobile footer .foot-version { display: none; }
 footer .foot-legal { margin-left: 12px; color: var(--muted); text-decoration: none; flex: none; }
 footer .foot-legal:hover { color: var(--accent); }
 @media (max-width: 600px) {

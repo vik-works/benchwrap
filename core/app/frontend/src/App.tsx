@@ -27,6 +27,7 @@ import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, setInstanceState
 import { Lobby } from './Lobby'
 import { Legal, legalHref, useLegalHash } from './Legal'
 import { ReportIssue } from './ReportIssue'
+import { APP_VERSION } from './version'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
 import { linkFor, parseHash, shareLink, writeRoute, type Route as LinkRoute } from './deeplink'
@@ -1275,6 +1276,10 @@ function Workbench() {
         {lastCommit && <span className="last-commit" title="git history (Historian)"><GitCommitHorizontal size={13} /> {lastCommit}</span>}
         <span style={{ flex: 1 }}>{log}</span>
         <span className="dim">{status?.model}</span>
+        <span className="dim foot-version" title="BenchWrap's version, and the modelling tool it wraps">
+          BenchWrap {APP_VERSION}
+          {status?.capabilities?.toolVersion ? ` · ${status.capabilities.toolName ?? tool.name} ${status.capabilities.toolVersion}` : ''}
+        </span>
         <a className="foot-legal" href={legalHref} target="_blank" rel="noopener" title="Imprint, privacy, terms, AI and open-source notices">
           Legal
         </a>

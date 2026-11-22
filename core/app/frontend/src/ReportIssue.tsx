@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom'
 import { Check, Loader2, MessageSquareWarning, X } from 'lucide-react'
 import { lobbyApi, lobbyRoot, modelId } from './base'
 import './ReportIssue.css'
+import { APP_VERSION } from './version'
 
 /**
  * "Report an issue": a header button and a small dialog that sends an anonymous report to the deployment's relay
@@ -117,7 +118,7 @@ function ReportDialog({ view, onClose }: { view: string; onClose: () => void }) 
       const r = await fetch(`${REPORT}/report`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ text: trimmed, context: { model: modelId ?? '', view, version: build }, token: t.token, website }),
+        body: JSON.stringify({ text: trimmed, context: { model: modelId ?? '', view, version: APP_VERSION !== 'dev' ? APP_VERSION : build }, token: t.token, website }),
       })
       if (r.status === 202) {
         setPhase({ kind: 'sent' })
@@ -196,7 +197,7 @@ function ReportDialog({ view, onClose }: { view: string; onClose: () => void }) 
             </div>
             <p className="report-note">Anonymous: no name, no address is stored. Please don't include personal data.</p>
             <p className="report-context" title="Sent along with your text">
-              Attached: {where} · build {build}
+              Attached: {where} · version {APP_VERSION !== 'dev' ? APP_VERSION : build}
             </p>
             {phase.kind === 'error' && <p className="report-error">{phase.text}</p>}
             <div className="report-actions">

@@ -158,7 +158,7 @@ type Context struct {
 var (
 	reModel   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}$`)
 	reView    = regexp.MustCompile(`^[a-z][a-z0-9-]{0,19}$`)
-	reVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$`)
+	reVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_-]{0,39}$`) // semver incl. build metadata (0.1.0-dev+abc1234)
 )
 
 func field(v string, re *regexp.Regexp) string {

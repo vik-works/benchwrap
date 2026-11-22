@@ -150,6 +150,7 @@ class Model:
     id: str
     title: str
     tool: str  # capella | papyrus
+    tool_version: str | None  # shown on the lobby card, e.g. "7.0.1" (the image's tool version)
     description: str
     image: str
     source: Path  # pristine project directory on the host (copied fresh for every start)
@@ -191,7 +192,8 @@ def load_catalog(path: Path) -> Catalog:
         if not source.is_absolute():
             source = (base / source).resolve()
         models[mid] = Model(
-            id=mid, title=m.get("title", mid), tool=tool, description=m.get("description", ""),
+            id=mid, title=m.get("title", mid), tool=tool, tool_version=str(m["tool_version"]) if m.get("tool_version") else None,
+            description=m.get("description", ""),
             image=m.get("image", f"{tool}-puppet:latest"), source=source, model=m["model"],
             project=m.get("project") or source.name, mode=m.get("mode") or None, memory=str(m.get("memory", "2g")),
             cpus=str(m["cpus"]) if m.get("cpus") else None, history=bool(m.get("history", True)),

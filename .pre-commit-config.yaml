@@ -45,6 +45,12 @@ repos:
         name: third-party content stays out (or marked as theirs)
         language: system
         entry: python3 core/scripts/check_third_party.py
+      # One version: VERSION and every package's own version field agree (core/scripts/version.py set X.Y.Z).
+      - id: version
+        name: versions agree with VERSION
+        language: system
+        entry: python3 core/scripts/version.py check
+        pass_filenames: false
       # The web app's type check. Uses the checkout's own node_modules (never installs anything).
       - id: frontend-typecheck
         name: frontend typecheck (tsc)

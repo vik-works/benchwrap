@@ -9,12 +9,14 @@ import { Avatar } from './Avatar'
 import { getUser, setUser } from './identity'
 import { LEGAL_HASH } from './Legal'
 import { ReportIssue } from './ReportIssue'
+import { APP_VERSION } from './version'
 
 /** The lobby's API (core/lobby): the models on offer, their instances, who is in. */
 export type LobbyModel = {
   id: string
   title: string
   tool: string
+  toolVersion?: string
   description: string
   state: 'stopped' | 'starting' | 'running' | 'stopping' | 'error'
   users: number
@@ -260,7 +262,10 @@ export function Lobby() {
             return (
               <article key={m.id} className={`lobby-card${busy ? ' busy' : ''}`}>
                 <div className="lobby-card-top">
-                  <span className={`tool-badge ${toolLabel(m.tool).toLowerCase()}`}>{toolLabel(m.tool)}</span>
+                  <span className={`tool-badge ${toolLabel(m.tool).toLowerCase()}`}>
+                    {toolLabel(m.tool)}
+                    {m.toolVersion ? ` ${m.toolVersion}` : ''}
+                  </span>
                   <span className={`lobby-state ${m.state}`}>● {stateLabel[m.state] ?? m.state}</span>
                 </div>
                 <h2>{m.title}</h2>
@@ -306,6 +311,7 @@ export function Lobby() {
             BenchWrap wraps stock Eclipse Capella and Papyrus (EPL-2.0); this demo is an experiment and may be reset or
             taken offline at any time.
           </span>
+          <span title="BenchWrap's version">BenchWrap {APP_VERSION}</span>
           <a href={LEGAL_HASH}>Legal</a>
         </div>
       </div>

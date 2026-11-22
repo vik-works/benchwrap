@@ -135,7 +135,8 @@ class Manager:
 
     def describe(self, inst: Instance) -> dict:
         m = inst.model
-        d = {"id": m.id, "title": m.title, "tool": m.tool, "description": m.description, "state": inst.state,
+        d = {"id": m.id, "title": m.title, "tool": m.tool, **({"toolVersion": m.tool_version} if m.tool_version else {}),
+             "description": m.description, "state": inst.state,
              "users": inst.users(self.s.user_window) if inst.state == RUNNING else 0}
         if inst.started_at and inst.state in ACTIVE:
             d["startedAt"] = _iso(inst.started_at)

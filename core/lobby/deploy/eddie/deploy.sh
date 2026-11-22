@@ -56,6 +56,7 @@ fi
 # HEAD's tracked files into a fresh tree (files deleted from the repo disappear); venvs are built there by the admin
 # (benchwrap has no network) on the system Python, so nothing points into the admin's home
 git archive --format=tar HEAD | ssh "$HOST" 'sudo rm -rf /srv/benchwrap.new && sudo install -d -o "$USER" -g "$USER" -m 755 /srv/benchwrap.new && tar -x -C /srv/benchwrap.new'
+python3 core/scripts/version.py | ssh "$HOST" 'cat > /srv/benchwrap.new/BUILD'  # the version (the tree has no .git)
 rsync -a core/app/frontend/dist/ "$HOST":/srv/benchwrap.new/core/app/frontend/dist/
 rsync -a core/app/router/node_modules/ "$HOST":/srv/benchwrap.new/core/app/router/node_modules/
 ssh "$HOST" 'chmod -R go+rX,go-w /srv/benchwrap.new'

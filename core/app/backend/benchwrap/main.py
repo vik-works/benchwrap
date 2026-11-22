@@ -45,6 +45,12 @@ TOOL_OVERRIDE = os.environ.get("BENCHWRAP_TOOL") or None
 # A public sandbox (the lobby's demo, core/lobby): anonymous visitors from the internet. Refuses what a hostile visitor
 # could abuse (the language model, git remote and branch operations, reads outside the model's images, global undo),
 # caps request sizes, hides internal addresses. Editing, diagrams, per-user undo, local save, presence and locks stay.
+# BenchWrap's version (VERSION; X.Y.Z-dev+<commit> between releases; a deployed tree reads its BUILD file)
+try:
+    import version as _version  # core/scripts/version.py (core/scripts is on sys.path above)
+    APP_VERSION = _version.build()
+except Exception:  # noqa: BLE001 - a version must never stop the backend
+    APP_VERSION = "dev"
 PUBLIC = os.environ.get("BENCHWRAP_PUBLIC", "").strip().lower() in ("1", "true", "yes", "on")
 MAX_FIELD = int(os.environ.get("BENCHWRAP_MAX_FIELD", "10000"))  # public: longest string in a body / query (chars)
 MAX_BODY = int(os.environ.get("BENCHWRAP_MAX_BODY", "262144"))  # public: largest request body (bytes)
@@ -164,7 +170,7 @@ def status():
     if PUBLIC:
         caps["features"] = [f for f in caps["features"] if f not in PUBLIC_OFF_FEATURES]
     return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": True, "mode": health.get("mode"), "model": m,
-            "models": models, "capabilities": caps, "public": PUBLIC,
+            "models": models, "capabilities": caps, "public": PUBLIC, "version": APP_VERSION,
             "assistant": {"enabled": ASSISTANT, "available": ASSISTANT and agent.available()}, "feed": "missing" if feed.get("missing") else
             ("ok" if feed.get("ok") else "down")}
 
