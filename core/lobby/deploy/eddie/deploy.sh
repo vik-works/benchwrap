@@ -54,9 +54,7 @@ fi
 git archive --format=tar HEAD | ssh "$HOST" 'sudo rm -rf /srv/benchwrap.new && sudo install -d -o "$USER" -g "$USER" -m 755 /srv/benchwrap.new && tar -x -C /srv/benchwrap.new'
 rsync -a core/app/frontend/dist/ "$HOST":/srv/benchwrap.new/core/app/frontend/dist/
 rsync -a core/app/router/node_modules/ "$HOST":/srv/benchwrap.new/core/app/router/node_modules/
-ssh "$HOST" 'set -e; for p in core/app/backend core/lobby; do
-    (cd /srv/benchwrap.new/$p && UV_PYTHON_DOWNLOADS=never ~/.local/bin/uv sync -q --frozen --python /usr/bin/python3.13); done
-  chmod -R go+rX,go-w /srv/benchwrap.new'
+ssh "$HOST" 'chmod -R go+rX,go-w /srv/benchwrap.new'
 scp -q "$HERE/catalog.toml" "$HOST":/srv/benchwrap-demo/catalog.toml
 
 if [ $images = 1 ]; then
@@ -86,8 +84,16 @@ ssh "$HOST" 'set -e; cd /tmp; U=$(id -u benchwrap)
   sudo install -o benchwrap -g benchwrap -m 644 benchwrap-lobby.service /home/benchwrap/.config/systemd/user/; rm benchwrap-lobby.service
   sudo systemctl --user -M benchwrap@ stop benchwrap-lobby 2>/dev/null || true
   sudo rm -rf /srv/benchwrap.old; if [ -d /srv/benchwrap ]; then sudo mv /srv/benchwrap /srv/benchwrap.old; fi; sudo mv /srv/benchwrap.new /srv/benchwrap
+  # venvs at their final path (a venv bakes its own path into its scripts and its project link: never move one)
+  for p in core/app/backend core/lobby; do
+    (cd /srv/benchwrap/$p && UV_PYTHON_DOWNLOADS=never ~/.local/bin/uv sync -q --frozen --python /usr/bin/python3.13); done
+  chmod -R go+rX,go-w /srv/benchwrap
   sudo systemctl --user -M benchwrap@ daemon-reload && sudo systemctl --user -M benchwrap@ enable --now benchwrap-lobby
   # a first install starts switched on; a lobby someone switched off stays off
   sudo test -e /home/benchwrap/state || sudo -u benchwrap env BENCHWRAP_STATE=/home/benchwrap/state BENCHWRAP_LOBBY_PORT=8791 /srv/benchwrap/core/lobby/benchwrap-demo on >/dev/null 2>&1 || true
-  for i in $(seq 120); do curl -sf localhost:8791/lobby/api/health >/dev/null && break; sleep 1; done
+  for i in $(seq 60); do curl -sf localhost:8791/lobby/api/health >/dev/null && break; sleep 1; done
+  if ! curl -sf localhost:8791/lobby/api/health >/dev/null; then
+    echo "lobby did not come up (old tree kept at /srv/benchwrap.old):" >&2
+    sudo journalctl _UID=$U -n 15 --no-pager >&2; exit 1
+  fi
   curl -s localhost:8791/lobby/api/models | head -c 300; echo; sudo rm -rf /srv/benchwrap.old'
