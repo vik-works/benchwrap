@@ -290,7 +290,8 @@ class Manager:
                "PUPPET_PROJECT": f"/models/{m.project}", "PUPPET_MODEL_DIR": str(copy), "BENCHWRAP_PUBLIC": "1"}
         env.pop("VIRTUAL_ENV", None)  # uv run in the backend's project, not the lobby's environment
         cmd = [a.format(port=inst.backend_port, id=m.id) for a in self.s.backend_cmd]
-        logf = open(self.log_dir / f"{m.id}-backend.log", "ab")
+        # one start, one log: the previous instance's log goes with its copy (bounded, nothing kept across resets)
+        logf = open(self.log_dir / f"{m.id}-backend.log", "wb")
         try:
             inst.proc = await asyncio.create_subprocess_exec(
                 *cmd, cwd=self.s.backend_cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=logf,

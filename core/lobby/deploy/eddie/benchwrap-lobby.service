@@ -27,7 +27,10 @@ Environment=BENCHWRAP_MAX_INSTANCES=4
 Environment=BENCHWRAP_TRUSTED_PROXIES=127.0.0.1,::1,10.88.0.1
 # backends straight from their venv (no uv at run time; benchwrap has no network beyond loopback)
 Environment=BENCHWRAP_BACKEND_CWD=/srv/benchwrap/core/app/backend
-Environment="BENCHWRAP_BACKEND_CMD=/srv/benchwrap/core/app/backend/.venv/bin/uvicorn benchwrap.main:app --host 127.0.0.1 --port {port}"
+# no per-request access log in the backends (Caddy's sandbox log has the requests already)
+Environment="BENCHWRAP_BACKEND_CMD=/srv/benchwrap/core/app/backend/.venv/bin/uvicorn benchwrap.main:app --host 127.0.0.1 --port {port} --no-access-log"
+# a copy in continuous use still resets once a day
+Environment=BENCHWRAP_MAX_AGE=24h
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/srv/benchwrap/core/lobby/.venv/bin/benchwrap-lobby
 KillMode=mixed
