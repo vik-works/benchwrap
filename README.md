@@ -805,6 +805,11 @@ the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disab
 Deployment: rootless podman with the puppet images, uv, the backend synced (`uv sync` in `core/app/backend`) and the
 frontend built; `benchwrap-lobby.service.example` is a systemd user unit.
 
+"Report an issue" (lobby and workbench header): an anonymous report goes to `<root>/report/`, where the proxy routes
+it to `core/reporter/`, a small relay (Go, standard library only) that rate-limits it, defangs links and mentions,
+and posts it as a plain notice to one Matrix room. The button shows only where `<root>/report/token` answers. Build,
+limits, the Matrix bot account and what to do on abuse: `core/reporter/SETUP.md`.
+
 ## Licence, third-party content and releases
 
 benchwrap is licensed under the Apache License 2.0 (`LICENSE`, `NOTICE`); every file says who holds it and under

@@ -1,0 +1,43 @@
+/*
+ * SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/* "Report an issue" (ReportIssue.tsx): the header button and its dialog */
+.report-btn {
+  display: inline-flex; align-items: center; gap: 5px; flex: none; white-space: nowrap;
+  font-size: 12.5px; padding: 4px 10px; color: var(--muted);
+}
+.report-btn svg { color: #c07a00; }
+@media (max-width: 760px) {
+  .report-btn { padding: 4px 7px; }
+  .report-lbl { display: none; }
+}
+
+.report-back { z-index: 300; padding: 16px; grid-template-columns: minmax(0, 1fr); }
+.modal.report-dialog { justify-self: center; width: min(460px, 100%); max-height: calc(100dvh - 32px); overflow: auto; gap: 10px; }
+.report-dialog form { display: flex; flex-direction: column; gap: 8px; margin: 0; }
+.report-headline { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.modal .report-x { background: none; border: none; color: var(--muted); padding: 4px; display: inline-flex; }
+.modal .report-x:hover { color: var(--text); }
+.report-help { color: var(--muted); }
+.report-dialog textarea {
+  font: inherit; width: 100%; resize: vertical; min-height: 110px; padding: 8px 10px; line-height: 1.45;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text);
+}
+.report-dialog textarea:focus { outline: none; border-color: var(--accent); }
+.report-meta { display: flex; justify-content: flex-end; font-size: 11px; color: var(--dim); margin-top: -4px; }
+.report-over { color: #c8382c; }
+.report-note { margin: 0; font-size: 12px; color: var(--text); }
+.report-context {
+  margin: 0; font-size: 11.5px; color: var(--muted); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 6px; padding: 5px 8px; overflow-wrap: anywhere;
+}
+.report-error { margin: 0; font-size: 12px; color: #a3261c; }
+.report-thanks { margin: 4px 0; display: flex; align-items: center; gap: 8px; line-height: 1.45; }
+.report-thanks svg { color: #1f9d55; flex: none; }
+.report-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+.report-actions button { min-width: 84px; justify-content: center; }
+/* the honeypot: present for bots, never shown to people (not display:none, which some bots skip) */
+.report-hp { position: absolute; left: -10000px; top: auto; width: 1px; height: 1px; overflow: hidden; }
