@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 """The lobby's instance lifecycle with fakes (no podman, no Capella): resume vs fresh copy, retention, max age, the cap
-on kept copies, idle with visible presence, the idle warning, the backend log and the change-log archive.
+on kept copies, idle (presence is not activity), the idle warning, the backend log and the change-log archive.
 
 The puppet is faked at the HTTP client (/health, /import, /open, /save) and podman by a stub; the backend is a real
 process (fake_backend.py: answers {"ok": true}) so the proxy's presence handling runs for real.
@@ -242,20 +242,11 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         r = await self.client.post("/m/alpha/api/presence", json=body, headers={"x-client-id": "c1", "x-user": "Ann"})
         self.assertEqual(r.status_code, 200, r.text)
 
-    async def test_visible_presence_is_activity(self):
+    async def test_presence_and_polls_are_not_activity(self):
         await self.start()
         inst = self.mgr.instances["alpha"]
         inst.last_activity = time.monotonic() - 1000
-        await self.presence(True)
-        self.assertLess(time.monotonic() - inst.last_activity, 5)
-        inst.last_activity = time.monotonic() - 1000
-        await self.presence(None)  # an older app without the field: as before, activity
-        self.assertLess(time.monotonic() - inst.last_activity, 5)
-
-    async def test_hidden_presence_and_polls_are_not_activity(self):
-        await self.start()
-        inst = self.mgr.instances["alpha"]
-        inst.last_activity = time.monotonic() - 1000
+        await self.presence(True)  # a visible tab nobody touches
         await self.presence(False)
         await self.client.get("/m/alpha/api/status", headers={"x-client-id": "c1"})
         await self.client.get("/m/alpha/api/agent", headers={"x-client-id": "c1"})

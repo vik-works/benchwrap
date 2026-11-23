@@ -13,7 +13,7 @@ lobby started (recorded under state/run/ so a lobby that died can clean up after
 name.
 
 Activity (the idle reaper): every proxied request except the background ones (BACKGROUND: heartbeats, polls, the event
-stream), and presence heartbeats from a visible tab. The app shows a warning ``idle_warn`` seconds before an idle stop
+stream, presence heartbeats: an open tab nobody touches is not activity). The app shows a warning ``idle_warn`` seconds before an idle stop
 (``idleStopIn`` in the model's description) with "I'm still here" (POST .../keepalive).
 """
 
@@ -45,8 +45,7 @@ LABEL = "benchwrap.lobby=1"
 META = "lobby.json"  # in an instance's work directory: {"created", "stopped" (null while running), "archived"}
 FRESH, RESUMED = "fresh", "resumed"
 #: proxied backend routes that are not activity: what an open tab does by itself (heartbeats, polls, the event stream).
-#: A presence heartbeat is activity when it says the tab is visible (main.py reads its body).
-BACKGROUND = ("/api/lock", "/api/agent", "/api/status", "/api/events")
+BACKGROUND = ("/api/presence", "/api/lock", "/api/agent", "/api/status", "/api/events")
 STOPPED, STARTING, RUNNING, STOPPING, ERROR = "stopped", "starting", "running", "stopping", "error"
 ACTIVE = (STARTING, RUNNING, STOPPING)
 

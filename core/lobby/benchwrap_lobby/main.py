@@ -266,13 +266,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         route = upstream_path.split("?")[0].rstrip("/")
         body: bytes | None = None
         if route == "/api/presence" and request.method == "POST":
-            # a heartbeat is activity when its tab is visible ({"visible": false} from a hidden tab: presence only)
-            body = await request.body()
-            try:
-                visible = json.loads(body or b"{}").get("visible", True) is not False
-            except (ValueError, AttributeError):
-                visible = True
-            (inst.touch if visible else inst.seen)(client)
+            # a heartbeat is presence, never activity: an open tab nobody touches must not keep an instance alive (it
+            # gets the idle warning with "I'm still here", and a stopped copy is resumed on the next join anyway)
+            inst.seen(client)
         elif route in BACKGROUND:
             inst.seen(client)
         else:
