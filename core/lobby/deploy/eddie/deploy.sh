@@ -115,6 +115,11 @@ if [ $caddy = 1 ]; then
     sudo install -m 755 wake-rig1 /usr/local/bin/wake-rig1; rm wake-rig1  # wake the GPU box for the assistant
     sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile && sudo systemctl reload caddy && sudo sandbox-demo status'
 fi
+if [ $caddy = 1 ]; then
+  # the operator's activity report, with the other admin tools: sudo benchwrap-activity [--since YYYY-MM-DD] [--html f]
+  scp -q core/lobby/benchwrap-activity "$HOST":/tmp/benchwrap-activity
+  ssh "$HOST" 'sudo install -m 755 /tmp/benchwrap-activity /usr/local/sbin/benchwrap-activity; rm /tmp/benchwrap-activity'
+fi
 
 if [ $reporter = 1 ]; then
   # HEAD's sources, as for the rest; a static binary, so eddie needs no Go
