@@ -82,6 +82,8 @@ if [ $caddy = 1 ]; then
       sudo install -m 644 $f.caddy /etc/caddy/sandbox/$f.caddy; rm $f.caddy; done
     # the gateway of the assistant (a top-level site: 127.0.0.1:8085 -> giq on rig1, allowlisted)
     sudo install -m 644 llm-gateway.caddy /etc/caddy/llm-gateway.caddy; rm llm-gateway.caddy
+    # its giq app key (usage per app): kept if there, else empty (anonymous) until the operator writes it
+    sudo test -e /etc/caddy/llm-gateway.key.caddy || sudo install -o root -g caddy -m 640 /dev/null /etc/caddy/llm-gateway.key.caddy
     grep -q "^import /etc/caddy/llm-gateway.caddy" /etc/caddy/Caddyfile || {
       sudo cp -a /etc/caddy/Caddyfile /etc/caddy/Caddyfile.pre-llm-gateway
       printf "\n# benchwrap demo: the gateway of the assistant to the language model on rig1\nimport /etc/caddy/llm-gateway.caddy\n" | sudo tee -a /etc/caddy/Caddyfile >/dev/null; }
