@@ -27,6 +27,7 @@ import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, setInstanceState
 import { Lobby } from './Lobby'
 import { Legal, legalHref, useLegalHash } from './Legal'
 import { ReportIssue } from './ReportIssue'
+import { InstanceNotice, keptTime, useKept } from './InstanceNotice'
 import { APP_VERSION } from './version'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
@@ -432,10 +433,15 @@ function Workbench() {
   // presence: tell the others where we are (on every move) and that we are still here (heartbeat)
   useEffect(() => {
     if (!user) return
-    const send = () => api.presence({ diagram, selection: selectedId, selectionName: obj?.id === selectedId ? (obj?.name ?? null) : null }).catch(() => {})
+    // visible: the lobby counts a heartbeat from a visible tab as activity (a hidden one keeps us present only)
+    const send = () => api.presence({ diagram, selection: selectedId, selectionName: obj?.id === selectedId ? (obj?.name ?? null) : null, visible: document.visibilityState === 'visible' }).catch(() => {})
     send()
     const t = window.setInterval(send, 10000)
-    return () => window.clearInterval(t)
+    document.addEventListener('visibilitychange', send)
+    return () => {
+      window.clearInterval(t)
+      document.removeEventListener('visibilitychange', send)
+    }
   }, [user, diagram, selectedId, obj])
 
   // drop pointers that went quiet
@@ -1152,6 +1158,7 @@ function Workbench() {
       </aside>
 
       {instanceDown && <InstanceDown state={instanceDown} />}
+      <InstanceNotice down={instanceDown} />
       {modelAsk && (
         <div className="link-ask" role="alert">
           <span>
@@ -1373,6 +1380,7 @@ function NameDialog({ onDone }: { onDone: (name: string) => void }) {
 /** The lobby stopped this model's instance (idle, or the sandbox was paused): say so, offer the way back or a restart. */
 function InstanceDown({ state }: { state: string }) {
   const [starting, setStarting] = useState<string | null>(null)
+  const kept = useKept(state)
   const restart = async () => {
     setStarting('starting…')
     try {
@@ -1400,12 +1408,12 @@ function InstanceDown({ state }: { state: string }) {
     }
   }
   const why =
-    state === 'stopped' ? 'stopped (nobody used it for a while, so it was reset)' : state === 'starting' ? 'starting' : state === 'stopping' ? 'stopping' : state
+    state === 'stopped' ? 'stopped (nobody used it for a while)' : state === 'starting' ? 'starting' : state === 'stopping' ? 'stopping' : state
   return (
     <div className="instance-down" role="alert">
       <CircleAlert size={16} />
       <span>
-        This model's instance is {why}. {starting ?? 'A new start begins from the original model.'}
+        This model's instance is {why}. {starting ?? (kept ? `Your work is kept until ${keptTime(kept.until)}: a new start resumes it.` : 'A new start begins from the original model.')}
       </span>
       {state !== 'starting' && !starting && (
         <button onClick={() => void restart()}>Start it again</button>

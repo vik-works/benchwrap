@@ -760,7 +760,7 @@ The lobby is prefix-agnostic: it serves at its root, and a proxy in front strips
 | `POST /lobby/api/models/<id>/join[?fresh=1]` | 202 `{state:"starting",path,copy}` (starts it if stopped, resuming its kept work unless `fresh`; concurrent joins share one start), 200 `{state:"running",path}`, 409 `{error:"in use"}` (fresh while others are in it), 503 `{error: capacity\|disabled\|full}`, 429 + Retry-After |
 | `POST /lobby/api/models/<id>/keepalive` | "I'm still here": activity for the idle reaper; 409 when not running |
 | `GET /lobby/api/me` | `{user}`: `X-Forwarded-Email` from a trusted proxy, else null |
-| `GET /lobby/api/legal` | the catalog's `[legal]` entries that are set (`operator`, `contact`, `imprint`, `privacy`, `terms`, `source`, `log_retention`, `assistant_host`) plus `idle_minutes`, `tools`, `assistant:{offered,label}` (from the backends' `BENCHWRAP_PUBLIC_AGENT` / `AGENT_LABEL`) |
+| `GET /lobby/api/legal` | the catalog's `[legal]` entries that are set (`operator`, `contact`, `imprint`, `privacy`, `terms`, `source`, `log_retention`, `assistant_host`) plus `idle_minutes`, `retain_hours`, `tools`, `assistant:{offered,label}` (from the backends' `BENCHWRAP_PUBLIC_AGENT` / `AGENT_LABEL`) |
 | `* /m/<id>/api/<rest>` | streamed reverse proxy to that instance's backend (SSE unbuffered); 503 `{state}` when not running. The trusted `X-Forwarded-Email` becomes `X-User`, else the client's `X-User` (guest name) passes |
 
 A start copies the catalog's pristine `source` to `$BENCHWRAP_STATE/instances/<id>/` (git remotes removed; a source

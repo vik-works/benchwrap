@@ -498,7 +498,7 @@ export const api = {
     ),
   createDiagram: (id: string, kind: string, name?: string) =>
     post<{ uid: string; name: string; kind: string; ms: number; elements: number | null }>('/api/diagrams', { id, kind, name }),
-  presence: (body: { diagram: string | null; selection: string | null; selectionName: string | null }) =>
+  presence: (body: { diagram: string | null; selection: string | null; selectionName: string | null; visible?: boolean }) =>
     apiFetch('/api/presence', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   cursor: (body: { diagram: string; x: number | null; y: number | null }) =>
     apiFetch('/api/cursor', { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),

@@ -231,6 +231,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         assistant = any(e.get("BENCHWRAP_PUBLIC_AGENT", "").strip().lower() in ("1", "true", "yes", "on") for e in envs)
         label = next((e["AGENT_LABEL"] for e in reversed(envs) if e.get("AGENT_LABEL")), "")
         return {**cat.legal, "idle_minutes": round(s.idle / 60) if s.idle else None,
+                "retain_hours": round(s.retain / 3600, 1) if s.retain else None,
                 "tools": sorted({m.tool for m in cat.models.values()}),
                 "assistant": {"offered": assistant, "label": label if assistant else ""}}
 

@@ -22,6 +22,7 @@ export type LegalInfo = {
   log_retention?: string
   assistant_host?: string
   idle_minutes?: number | null
+  retain_hours?: number | null
   tools?: string[]
   assistant?: { offered: boolean; label: string }
 }
@@ -178,9 +179,17 @@ export function Legal() {
               </li>
               <li>
                 <b>Your edits are public and temporary.</b> Everyone in the same model sees your changes live. Each model is
-                a shared copy: it is deleted together with its change history when the instance stops
-                {info.idle_minutes ? <> ({info.idle_minutes} minutes after the last visitor left)</> : ' after a while without visitors'},
-                or when the sandbox is restarted or paused. The next visitor starts from the original model.
+                a shared copy. The instance stops
+                {info.idle_minutes ? <> {info.idle_minutes} minutes after it was last used</> : ' after a while without visitors'}
+                {info.retain_hours ? (
+                  <>
+                    ; the copy and its change history are kept {info.retain_hours} hours more, so that you can resume where you
+                    left off, and are deleted after that
+                  </>
+                ) : (
+                  <>, and the copy is deleted together with its change history</>
+                )}
+                . The next visitor after that starts from the original model.
               </li>
               <li>
                 <b>Server logs.</b> For each request the web server records the time, your IP address, the address

@@ -9,6 +9,7 @@ import { Avatar } from './Avatar'
 import { getUser, setUser } from './identity'
 import { LEGAL_HASH } from './Legal'
 import { ReportIssue } from './ReportIssue'
+import { keptTime, noteCopy } from './InstanceNotice'
 import { APP_VERSION } from './version'
 import splash from './assets/lobby-splash.webp'
 
@@ -23,6 +24,8 @@ export type LobbyModel = {
   users: number
   startedAt?: number | string | null
   error?: string | null
+  /** a stopped instance's work that the next join resumes (until then) */
+  kept?: { stoppedAt: string; until: string }
 }
 export type LobbyModels = { enabled: boolean; capacity: { running: number; max: number }; models: LobbyModel[] }
 
@@ -112,7 +115,7 @@ export function Lobby() {
 
   const identity = me ?? (name.trim() || null)
 
-  const join = async (m: LobbyModel) => {
+  const join = async (m: LobbyModel, fresh = false) => {
     if (!identity) {
       nameRef.current?.focus()
       setProblem({ kind: 'other', text: 'Pick a name first: the others in the model see it next to your cursor and your changes.' })
@@ -126,8 +129,9 @@ export function Lobby() {
       location.href = lobbyRoot + (typeof path === 'string' ? path : `m/${encodeURIComponent(m.id)}/`)
     }
     try {
-      const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(m.id)}/join`, { method: 'POST', headers: who(identity) })
+      const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(m.id)}/join${fresh ? '?fresh=1' : ''}`, { method: 'POST', headers: who(identity) })
       const d = await readJson(r)
+      noteCopy(d.copy, m.id) // the workbench says "resumed where you left off" or "fresh copy"
       if (r.status === 429) {
         const after = Number(r.headers.get('Retry-After') ?? '') || null
         setJoining(null)
@@ -273,6 +277,14 @@ export function Lobby() {
                 <h2>{m.title}</h2>
                 <p className="lobby-desc">{m.description}</p>
                 {m.state === 'error' && m.error && <p className="lobby-err small">{m.error}</p>}
+                {m.kept && !busy && (
+                  <p className="muted small">
+                    The work from its last session is kept until {keptTime(m.kept.until)}: opening it resumes there.{' '}
+                    <button disabled={!canStart || !!(joining && !joining.error)} onClick={() => void join(m, true)}>
+                      Start from a fresh copy
+                    </button>
+                  </p>
+                )}
                 <div className="lobby-card-foot">
                   <span className="muted small" title="people in this model now">
                     <Users size={13} /> {m.users} {m.users === 1 ? 'person' : 'people'} here
