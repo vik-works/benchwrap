@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import elk_layout  # noqa: E402  (the same builder the round-trip test scripts use)
 
 from .historian import Historian  # noqa: E402
-from . import adapters, agent, scenario_dsl, workflow  # noqa: E402
+from . import adapters, agent, persist, scenario_dsl, workflow  # noqa: E402
 from .adapters.base import NOT_HANDLED, Adapter, http_error, no_route  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
@@ -347,10 +347,50 @@ def scenario_check(body: dict):
     return out
 
 
-# Scenarios built in one go (/api/scenario/build): per user, the change-feed seq range of each, newest last. /api/undo
-# takes the whole range back when the user's latest change is in it (the puppet's /undoMine from/to), so one undo
-# removes the scenario, not its last message. In memory, like the leases: a restart forgets the grouping, not the undo.
-undo_groups: dict[str, list[tuple[int, int]]] = {}
+# Scenarios built in one go (/api/scenario/build): per user, the change-feed seq range of each, newest last, with the
+# time the puppet gave the range's last change. /api/undo takes the whole range back when the user's latest change is
+# in it (the puppet's /undoMine from/to), so one undo removes the scenario, not its last message. Kept across a
+# restart of the backend (persist.py, with the workflows); the puppet's seqs start again at 0 when it restarts, so a
+# range is used only while the puppet still has its last change with that time (else it is dropped, never undone).
+undo_groups: dict[str, list[list]] = {}  # owner -> [[from, to, time of change 'to' or None], ...]
+
+
+def save_state() -> None:
+    """The workflows and the undo groups to the state file (persist.py), after each change of either."""
+    persist.save({"version": 1, "workflows": workflow.dump(), "undo_groups": undo_groups}, MODEL_DIR)
+
+
+def load_state() -> None:
+    d = persist.load(MODEL_DIR)
+    n = workflow.restore(d.get("workflows"))
+    undo_groups.clear()
+    for owner, gs in (d.get("undo_groups") or {}).items():
+        ok = [[int(g[0]), int(g[1]), g[2] if len(g) > 2 else None] for g in gs or []
+              if isinstance(g, list) and len(g) >= 2 and all(isinstance(x, int) for x in g[:2])]
+        if ok:
+            undo_groups[str(owner)] = ok
+    if n or undo_groups:
+        print(f"state: {n} workflow(s), undo groups of {len(undo_groups)} user(s) from {persist.state_dir(MODEL_DIR)}")
+
+
+def _change_time(seq: int) -> tuple[int, int | None, bool]:
+    """(the feed's latest seq, the time of change seq, whether the puppet still has that change)."""
+    d = puppet("GET", "/changes", since=max(seq - 1, 0), timeoutMs=1)
+    e = next((e for e in d.get("entries") or [] if e.get("seq") == seq), None)
+    return int(d.get("seq") or 0), (e or {}).get("time"), e is not None
+
+
+def group_valid(g: list) -> bool:
+    """Is this undo group still the range it was (the puppet not restarted since, its seqs not reused)?"""
+    latest, t, there = _change_time(int(g[1]))
+    if latest < g[1]:
+        return False  # the feed is behind the range: the puppet restarted
+    if g[2] is None:  # recorded without a time (a feed without entry times): the seqs are all there is
+        return True
+    return there and t == g[2]
+
+
+load_state()
 
 
 def _owner(user: str | None) -> str:
@@ -402,8 +442,9 @@ def build_scenario(text: str, client: str | None, user: str | None) -> dict:
     finally:
         seq1 = _feed_seq()
         if seq1 > seq0 and user:
-            undo_groups.setdefault(_owner(user), []).append((seq0 + 1, seq1))
+            undo_groups.setdefault(_owner(user), []).append([seq0 + 1, seq1, _change_time(seq1)[1]])
             del undo_groups[_owner(user)][:-20]
+            save_state()
         out["group"] = {"from": seq0 + 1, "to": seq1, "changes": seq1 - seq0}
     out["ms"] = round((time.perf_counter() - t0) * 1000)
     out["steps"] = len(compiled["steps"])
@@ -931,6 +972,7 @@ def agent_plan(body: dict, x_user: str | None = Header(None)):
         workflow.asked(wf, r)
         r["request"] = message  # what the stage asked (the history's user turn, the verifier's request)
         r["workflow"] = workflow.view(wf)
+        save_state()
     if PUBLIC:  # the deployment's model stays its business
         r.pop("model", None)
     return r
@@ -944,6 +986,7 @@ def workflow_start(body: dict, x_user: str | None = Header(None)):
         wf = workflow.start(_owner(x_user), body.get("preset"), body.get("goal"))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+    save_state()
     return workflow.view(wf)
 
 
@@ -962,6 +1005,7 @@ def workflow_advance(id: str, body: dict, x_user: str | None = Header(None)):
         workflow.advance(wf, str(body.get("action") or "next"))
     except ValueError as e:
         raise HTTPException(409, str(e)) from None
+    save_state()
     return workflow.view(wf)
 
 
@@ -996,6 +1040,7 @@ def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str 
                 groups[:] = [g for g in groups if not (g[0] >= seq0 + 1 and g[1] <= seq1)]
         workflow.record(puppet, wf, steps, applied)
         applied["workflow"] = workflow.view(wf)
+        save_state()
     return applied
 
 
@@ -1055,11 +1100,18 @@ def undo(x_client_id: str | None = Header(None), x_user: str | None = Header(Non
             raise HTTPException(403, "public sandbox: undo needs a name (X-User)")
         return puppet("POST", "/undo", client_id=x_client_id)  # anonymous: the old global stack undo
     groups = undo_groups.get(_owner(x_user)) or []
+    stale = False
+    while groups and not group_valid(groups[-1]):  # the puppet restarted since: its seqs mean other changes now
+        groups.pop()
+        stale = True
+    if stale:
+        save_state()
     if groups:  # the latest scenario built in one go: undone in one go if the user's latest change is part of it
-        lo, hi = groups[-1]
+        lo, hi = groups[-1][:2]
         r = puppet("POST", "/undoMine", client_id=x_client_id, user=x_user, **{"from": lo, "to": hi})
         if r.get("how") == "group" and r.get("complete"):
             groups.pop()
+            save_state()
     else:
         r = puppet("POST", "/undoMine", client_id=x_client_id, user=x_user)
     if r.get("reason") and "%" in r["reason"]:
@@ -1105,6 +1157,9 @@ async def feed_loop() -> None:
                 feed.pop("missing", None)
                 d = r.json()
                 if d["seq"] < since:  # puppet restarted
+                    if undo_groups:  # its seqs start again: the scenario ranges mean nothing now
+                        undo_groups.clear()
+                        save_state()
                     broadcast({"type": "reset"})
                     historian.reset()
                     reselect()

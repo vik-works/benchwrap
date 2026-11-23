@@ -288,7 +288,10 @@ class Manager:
         # BENCHWRAP_PUBLIC_AGENT) is, and BENCHWRAP_PUBLIC is always on
         base = {k: v for k, v in os.environ.items() if not k.startswith("BENCHWRAP_") or k == "BENCHWRAP_TOOL"}
         env = {**base, **self.catalog.backend_env, **m.env, "PUPPET_URL": puppet, "PUPPET_MODEL": m.model,
-               "PUPPET_PROJECT": f"/models/{m.project}", "PUPPET_MODEL_DIR": str(copy), "BENCHWRAP_PUBLIC": "1"}
+               "PUPPET_PROJECT": f"/models/{m.project}", "PUPPET_MODEL_DIR": str(copy), "BENCHWRAP_PUBLIC": "1",
+               # the backend's workflows and undo groups (persist.py): in the instance's own work directory, which
+               # the next fresh copy wipes with the model
+               "BENCHWRAP_STATE_DIR": str(work / "backend-state")}
         env.pop("VIRTUAL_ENV", None)  # uv run in the backend's project, not the lobby's environment
         cmd = [a.format(port=inst.backend_port, id=m.id) for a in self.s.backend_cmd]
         # one start, one log: the previous instance's log goes with its copy (bounded, nothing kept across resets)

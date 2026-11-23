@@ -129,6 +129,21 @@ def start(owner: str, preset: str | None = None, goal: str | None = None) -> dic
     return wf
 
 
+def dump() -> dict:
+    """The workflows as data (persist.py keeps them across a restart of the backend)."""
+    return {"flows": list(_flows.values())}
+
+
+def restore(data: dict | None) -> int:
+    """Workflows from dump(); the ones that do not look like one are left out. Returns how many."""
+    _flows.clear()
+    for w in (data or {}).get("flows") or []:
+        if isinstance(w, dict) and isinstance(w.get("id"), str) and isinstance(w.get("dossier"), dict) \
+                and isinstance(w.get("stage"), int) and 0 <= w["stage"] < len(STAGES):
+            _flows[w["id"]] = w
+    return len(_flows)
+
+
 def get(id: str, owner: str) -> dict:
     wf = _flows.get(id)
     if not wf or wf["owner"] != owner:

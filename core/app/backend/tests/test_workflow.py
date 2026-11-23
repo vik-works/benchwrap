@@ -8,10 +8,18 @@ the assistant's own apply on a fake puppet), questions and answers as decisions,
     cd core/app/backend && python3 -m unittest discover -s tests -v
 """
 
+import atexit
 import json
+import os
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+
+# the backend's state file (persist.py) goes to a directory of the tests' own, never next to a live model
+os.environ["BENCHWRAP_STATE_DIR"] = tempfile.mkdtemp(prefix="benchwrap-test-state-")
+atexit.register(shutil.rmtree, os.environ["BENCHWRAP_STATE_DIR"], True)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -32,11 +40,13 @@ class Flow(Model):
         super().__init__()
         self.objs["act"]["actor"] = True
         self.objs["pkg"] = {"type": "CapabilityPkg", "name": "Capabilities"}
+        self.epoch = 1_700_000_000_000  # the puppet's clock: another one after a restart
 
     def __call__(self, method, route, content=None, **p):
-        if route == "/changes":  # the change feed's seq: one per change made so far
-            return {"seq": sum(1 for c in self.calls if c[1] in ("/create", "/link", "/connect")
-                               and not c[2].get("dryRun"))}
+        if route == "/changes":  # the change feed's seq: one per change made so far, each with its time
+            seq = sum(1 for c in self.calls if c[1] in ("/create", "/link", "/connect") and not c[2].get("dryRun"))
+            since = int(p.get("since") or 0)
+            return {"seq": seq, "entries": [{"seq": n, "time": self.epoch + n} for n in range(since + 1, seq + 1)]}
         if route == "/undoMine":
             self.calls.append((method, route, p))
             return {"how": "group", "complete": True}
@@ -173,6 +183,7 @@ class Routes(unittest.TestCase):
         from benchwrap import main
         self.main, self.m = main, Flow()
         workflow._flows.clear()
+        main.undo_groups.clear()
         self.saved = (main.puppet, main.tool, agent.plan, main.agent.available, main.compose_diagram)
         main.puppet = self.m
         main.tool = lambda: TypedAd()
@@ -222,6 +233,49 @@ class Routes(unittest.TestCase):
         self.assertEqual((len(undo), undo[0]["from"], undo[0]["user"]), (1, 1, "ann"))
         self.assertEqual(a["workflow"]["dossier"]["actors"], [])
         self.assertEqual(a["workflow"]["status"], "open")
+
+    def test_state_survives_a_restart(self):
+        m = self.main
+        v = m.workflow_start({"preset": "stream-cloud-video"}, x_user="ann")
+        r = m.agent_plan({"message": "", "workflow": v["id"]}, x_user="ann")
+        m.agent_apply({"steps": r["plan"]["steps"], "workflow": v["id"]}, x_client_id="c", x_user="ann")
+        m.undo_groups["ann"] = [[1, 1, self.m.epoch + 1]]
+        m.save_state()
+        state = Path(os.environ["BENCHWRAP_STATE_DIR"]) / "backend-state.json"
+        self.assertTrue(state.is_file())
+        self.assertFalse([p for p in state.parent.iterdir() if p.name.endswith(".tmp")])
+        workflow._flows.clear()  # the backend restarts: memory is gone
+        m.undo_groups.clear()
+        m.load_state()
+        got = m.workflow_get(v["id"], x_user="ann")
+        self.assertEqual((got["status"], got["dossier"]["capability"]["name"]),
+                         ("applied", "Stream Video from a Cloud Provider"))
+        self.assertEqual(m.undo_groups["ann"], [[1, 1, self.m.epoch + 1]])
+        with self.assertRaises(HTTPException):
+            m.workflow_get(v["id"], x_user="bob")
+        state.write_text("{not json")  # a broken file: start empty, do not fail
+        m.load_state()
+        self.assertEqual(workflow._flows, {})
+
+    def test_undo_group_is_used_only_while_the_puppet_has_it(self):
+        m = self.main
+        for k in range(3):
+            self.m("POST", "/create", parent="pkg", name=f"e{k}", type="System Function")
+        m.undo_groups["ann"] = [[1, 3, self.m.epoch + 3]]
+        self.assertTrue(m.group_valid(m.undo_groups["ann"][-1]))
+        m.undo(x_client_id="c", x_user="ann")
+        undo = [c[2] for c in self.m.calls if c[1] == "/undoMine"]
+        self.assertEqual((undo[-1].get("from"), undo[-1].get("to")), (1, 3))
+        self.assertEqual(m.undo_groups["ann"], [])
+        # the puppet restarted: the same seqs are other changes now (another time), or not there at all
+        m.undo_groups["ann"] = [[1, 3, self.m.epoch + 3]]
+        self.m.epoch += 10_000
+        self.assertFalse(m.group_valid(m.undo_groups["ann"][-1]))
+        m.undo(x_client_id="c", x_user="ann")
+        undo = [c[2] for c in self.m.calls if c[1] == "/undoMine"]
+        self.assertNotIn("from", undo[-1])  # the plain per-user undo, not the stale range
+        self.assertEqual(m.undo_groups["ann"], [])
+        self.assertFalse(m.group_valid([5, 9, self.m.epoch + 9]))  # beyond the feed: restarted
 
 
 if __name__ == "__main__":
