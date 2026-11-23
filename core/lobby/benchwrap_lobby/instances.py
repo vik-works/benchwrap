@@ -492,6 +492,8 @@ class Manager:
             if p in taken:
                 continue
             with socket.socket() as sock:
+                # as the servers bind (uvicorn sets SO_REUSEADDR): a port whose old connections linger in TIME_WAIT is free
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try:
                     sock.bind(("127.0.0.1", p))
                 except OSError:
