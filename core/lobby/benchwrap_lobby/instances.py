@@ -374,9 +374,8 @@ class Manager:
         kept = None if inst.fresh_next else self._resumable(work, m)
         inst.fresh_next = False
         if kept:
+            # as it was, .puppet/journal.jsonl included: the historian's exact record, committed with the history
             inst.copy, inst.created_at = RESUMED, kept["created"]
-            # the puppet's runtime journal of the last session is not part of the model (as for a fresh copy)
-            await asyncio.to_thread(shutil.rmtree, copy / ".puppet", True)
         else:
             if work.exists():
                 await self.archive(inst, "wipe")
