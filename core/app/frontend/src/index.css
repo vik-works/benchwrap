@@ -846,6 +846,14 @@ aside.left .tabs { container: sidetabs / inline-size; }
 .wf-dossier ul { margin: 0; padding-left: 16px; }
 .wf-check { border: 1px solid #d5e0f2; border-radius: 8px; padding: 6px 8px; background: #fbfcfe; }
 .wf-check .plan-actions { flex-wrap: wrap; }
+.wf-check.checkpoint { border: 2px solid var(--accent); background: var(--accent-soft); box-shadow: 0 2px 10px rgba(47,111,222,.15); }
+.wf-check button.primary:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.wf-progress { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 3px 0; }
+.wf-progress-text { flex: 1; min-width: 0; }
+.wf-progress button { padding: 2px 8px; }
+.msg.nudge { align-self: stretch; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; border: 1px dashed var(--accent); background: var(--accent-soft); }
+.msg.nudge button.primary:not(:disabled) { background: var(--accent); border-color: var(--accent); color: #fff; padding: 2px 10px; }
+.msg.warming { font-size: 12px; }
 .wf-brief { margin-bottom: 4px; line-height: 1.4; }
 .wf-divider { align-self: center; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 4px; width: 100%; text-align: center; }
 @media (max-width: 700px) {

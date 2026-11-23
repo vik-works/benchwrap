@@ -2,8 +2,8 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from 'react'
-import { ArrowRight, Check, ChevronDown, ChevronRight, CircleStop, Pencil, SkipForward } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowRight, Check, ChevronDown, ChevronRight, CircleStop, Loader, Pencil, RotateCcw, SkipForward } from 'lucide-react'
 import type { WorkflowEntity, WorkflowView } from './api'
 
 type Props = {
@@ -17,6 +17,8 @@ type Props = {
   onChange: () => void
   /** the stage has not been asked yet (nothing proposed since it began) */
   fresh: boolean
+  /** the stage's last request ended in an error: offer to run it again */
+  failed?: boolean
   onSelect: (id: string) => void
   onOpenDiagram?: (uid: string) => void
 }
@@ -24,9 +26,17 @@ type Props = {
 /**
  * The staged workflow above the conversation: where we are (stage chips), what was decided so far (the dossier,
  * folded to one line on small screens), and the checkpoint between stages: go on, change something, skip, stop.
+ * A stage runs by itself when the workflow starts and after "Go on" (the checkpoint is the human's decision); while
+ * it is in progress the panel keeps Skip and Stop at hand. The checkpoint is the prominent block and scrolls into
+ * view when it appears (demo users stalled on a Start button that looked like Skip and Stop).
  */
-export function WorkflowPanel({ flow, busy, onAction, onRun, onChange, fresh, onSelect, onOpenDiagram }: Props) {
+export function WorkflowPanel({ flow, busy, onAction, onRun, onChange, fresh, failed, onSelect, onOpenDiagram }: Props) {
   const [open, setOpen] = useState(false)
+  const check = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    // braces: scrollIntoView may return a Promise, which React would take for a clean-up
+    if (flow.status === 'applied') void check.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [flow.status, flow.stage])
   const d = flow.dossier
   const current = flow.stages[flow.stage]
   const name = (e: WorkflowEntity) => (
@@ -135,24 +145,43 @@ export function WorkflowPanel({ flow, busy, onAction, onRun, onChange, fresh, on
           )}
         </dl>
       )}
-      {flow.status === 'open' && fresh && current && (
-        <div className="wf-check">
+      {flow.status === 'open' && fresh && current && !busy && (
+        <div className="wf-check checkpoint">
           <div className="small wf-brief">{flow.brief}</div>
           <div className="plan-actions">
-            <button className="primary" disabled={busy} onClick={onRun}>
+            <button className="primary" onClick={onRun}>
               <ArrowRight size={14} /> Start “{current.title}”
             </button>
-            <button className="plain" disabled={busy} onClick={() => onAction('skip')} title="Go on without this step">
+            <button className="plain" onClick={() => onAction('skip')} title="Go on without this step">
               <SkipForward size={14} /> Skip
             </button>
-            <button className="plain" disabled={busy} onClick={() => onAction('stop')}>
+            <button className="plain" onClick={() => onAction('stop')}>
               <CircleStop size={14} /> Stop
             </button>
           </div>
         </div>
       )}
+      {flow.status === 'open' && (!fresh || busy) && current && (
+        <div className="wf-progress small">
+          {busy ? <Loader size={12} className="spin" /> : null}
+          <span className="wf-progress-text">
+            <b>Step {flow.stage + 1}</b> · {current.title} · {busy ? 'working on it below' : failed ? 'that did not work' : 'continue below'}
+          </span>
+          {failed && !busy && (
+            <button className="plain small" onClick={onRun} title="Run this step's request again">
+              <RotateCcw size={12} /> Run again
+            </button>
+          )}
+          <button className="plain small" disabled={busy} onClick={() => onAction('skip')} title={busy ? 'Wait for the assistant to answer first' : 'Go on without this step'}>
+            <SkipForward size={12} /> Skip
+          </button>
+          <button className="plain small" disabled={busy} onClick={() => onAction('stop')} title={busy ? 'Wait for the assistant to answer first' : 'Stop the workflow'}>
+            <CircleStop size={12} /> Stop
+          </button>
+        </div>
+      )}
       {flow.status === 'applied' && current && (
-        <div className="wf-check">
+        <div className="wf-check checkpoint" ref={check}>
           <div className="small">
             <b>Checkpoint</b> · “{current.title}” is in the model{current.adopted ? ' already (taken as it is, nothing created)' : ''}. Go on, or say what to change in this step.
           </div>

@@ -40,14 +40,16 @@ function stepLabel(s: AgentStep): string {
 type Entry =
   | { kind: 'user'; text: string; sent?: string }
   | { kind: 'stage'; title: string }
+  /** a workflow step was applied and checked: point at the checkpoint (not part of what the model sees) */
+  | { kind: 'nudge'; next: string | null }
   | { kind: 'answer'; text: string; res: AgentPlanResult }
-  | { kind: 'confirm'; res: Extract<AgentPlanResult, { kind: 'confirm' }>; state: 'open' | 'confirmed' | 'corrected' }
+  | { kind: 'confirm'; res: Extract<AgentPlanResult, { kind: 'confirm' }>; state: 'open' | 'confirmed' | 'corrected' | 'left' }
   | { kind: 'error'; text: string; res?: AgentPlanResult }
   | {
       kind: 'plan'
       request: string
       res: Extract<AgentPlanResult, { kind: 'plan' }>
-      state: 'proposed' | 'applying' | 'verifying' | 'done' | 'rejected'
+      state: 'proposed' | 'applying' | 'verifying' | 'done' | 'rejected' | 'left'
       comment?: string
       applied?: AgentApplied
       verified?: AgentVerified
@@ -100,6 +102,10 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   /** the staged workflow (workflow.py), if one runs; the conversation the model sees starts at the current stage */
   const [flow, setFlow] = useState<WorkflowView | null>(null)
   const [stageFrom, setStageFrom] = useState(0)
+  /** the workflow stage (`id:stage`) to run by itself once it shows: after "showcase" and after "Go on" / "Skip" */
+  const autoRun = useRef<string | null>(null)
+  /** when a request to the language model last came back: after a long pause it may have to load again */
+  const lastAnswer = useRef<number | null>(null)
 
   useEffect(() => {
     api
@@ -183,6 +189,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     } catch (e) {
       setEntries((es) => [...es, { kind: 'error', text: String(e).replace(/^Error: /, '') }])
     } finally {
+      lastAnswer.current = Date.now()
       setBusy(false)
     }
   }
@@ -225,6 +232,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
       if (firstNew) onSelect(firstNew)
       const verified = await api.agentVerify({ request: e.request, steps: e.res.plan.steps, applied })
       update(i, { verified, state: 'done' })
+      const wf = applied.workflow
+      if (wf?.status === 'applied') setEntries((es) => [...es, { kind: 'nudge', next: wf.stage + 1 < wf.stages.length ? wf.stages[wf.stage + 1].title : null }])
     } catch (err) {
       update(i, { state: 'done', verified: { checks: [], ok: false, verdict: String(err).replace(/^Error: /, '') } })
     }
@@ -238,6 +247,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   const startShowcase = async () => {
     try {
       const f = await api.workflowStart({ preset: 'stream-cloud-video' })
+      if (f.status === 'open') autoRun.current = `${f.id}:${f.stage}`
       setFlow(f)
       setEntries([{ kind: 'stage', title: `${f.title} · step 1: ${f.stages[0].title}` }])
       setStageFrom(1)
@@ -249,7 +259,12 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     if (!flow) return
     try {
       const f = await api.workflowAdvance(flow.id, action)
+      if (f.status === 'open' && action !== 'stop') autoRun.current = `${f.id}:${f.stage}`
       setFlow(f)
+      // what the step left open (a question, a plan) is behind us now: no "answer below", no Approve into the next step
+      setEntries((es) =>
+        es.map((e) => (e.kind === 'confirm' && e.state === 'open' ? { ...e, state: 'left' } : e.kind === 'plan' && e.state === 'proposed' ? { ...e, state: 'left' } : e)),
+      )
       if (f.status === 'open') {
         setStageFrom(entries.length + 1)
         setEntries((es) => [...es, { kind: 'stage', title: `step ${f.stage + 1}: ${f.stages[f.stage].title}` }])
@@ -262,6 +277,20 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   }
   /** nothing asked yet in the current stage */
   const fresh = !!flow && !entries.slice(stageFrom).some((e) => e.kind === 'user')
+  /** the current stage's last request failed: the panel offers to run it again */
+  const stageLast = entries.length > stageFrom ? entries[entries.length - 1] : null
+  const failed = !!flow && flow.status === 'open' && stageLast?.kind === 'error'
+  // a stage starts by itself where the human has just decided (showcase, Go on, Skip): no extra Start press to miss
+  useEffect(() => {
+    if (!flow || flow.status !== 'open' || !fresh || busy) return
+    if (autoRun.current !== `${flow.id}:${flow.stage}`) return
+    autoRun.current = null
+    runStage(flow)
+    // runStage is this render's (it reads the entries and the stage start just set)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [flow, fresh, busy, stageFrom])
+  /** a cold language model takes up to a minute for its first answer: say so instead of a silent spinner */
+  const warming = !!busy && elapsed >= 5 && (lastAnswer.current === null || busy.since - lastAnswer.current > 10 * 60_000)
 
   return (
     <div className="assistant">
@@ -283,7 +312,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
         )}
       </div>
       {flow && (
-        <WorkflowPanel flow={flow} busy={!!busy} fresh={fresh} onAction={(a) => void checkpoint(a)} onRun={() => runStage()}
+        <WorkflowPanel flow={flow} busy={!!busy} fresh={fresh} failed={failed} onAction={(a) => void checkpoint(a)} onRun={() => runStage()}
           onChange={() => input.current?.focus()} onSelect={onSelect} onOpenDiagram={onOpenDiagram} />
       )}
       <div className="assistant-log">
@@ -298,6 +327,21 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
             <div key={i} className="msg user">{e.text}</div>
           ) : e.kind === 'stage' ? (
             <div key={i} className="wf-divider small">{e.title}</div>
+          ) : e.kind === 'nudge' ? (
+            <div key={i} className="msg bot nudge small">
+              <Check size={13} /> Step done.{' '}
+              {flow?.status === 'applied' && i === entries.length - 1 ? (
+                <>
+                  Next:
+                  <button className="primary small" disabled={!!busy} onClick={() => void checkpoint('next')}>
+                    {e.next ? `Go on: ${e.next}` : 'Finish'}
+                  </button>
+                  <span className="muted">(or the checkpoint above, or say what to change)</span>
+                </>
+              ) : (
+                <span className="muted">{e.next ? `Next: ${e.next}` : 'That was the last step.'}</span>
+              )}
+            </div>
           ) : e.kind === 'answer' ? (
             <div key={i} className="msg bot">
               {e.text}
@@ -320,6 +364,11 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
             {busy.phase === 'plan' ? 'planning' : 'reading the model'}
             {thinks(busy.phase) ? ', thinking…' : '…'}
             {elapsed >= 2 && <span className="small"> {elapsed}s</span>}
+          </div>
+        )}
+        {warming && (
+          <div className="msg bot muted warming">
+            Warming up: the language model may be loading (up to a minute the first time) · {elapsed}s
           </div>
         )}
         <div ref={end} />
@@ -384,7 +433,7 @@ function ConfirmCard({ e, onConfirm }: { e: Extract<Entry, { kind: 'confirm' }>;
           <span className="muted small">{n.questions.length ? 'answer below' : 'or correct it below'}</span>
         </div>
       )}
-      {e.state !== 'open' && <div className="muted small">{e.state === 'confirmed' ? 'confirmed' : 'corrected'}</div>}
+      {e.state !== 'open' && <div className="muted small">{e.state === 'confirmed' ? 'confirmed' : e.state === 'left' ? 'left open: the workflow went on' : 'corrected'}</div>}
       <Trace res={e.res} />
     </div>
   )
@@ -481,6 +530,7 @@ function PlanCard({ e, onApprove, onReject, onSelect, onOpenDiagram }: { e: Extr
           {elapsed >= 2 && ` ${elapsed}s`}
         </div>
       )}
+      {e.state === 'left' && <div className="muted small">not applied: the workflow went on</div>}
       {e.state === 'rejected' && <div className="muted small">rejected{e.comment ? `: “${e.comment}”` : ''}; nothing changed</div>}
       {e.applied?.rolledBack && (
         <div className="muted small">Applying stopped at a failed step; what the plan had done was taken back. Say what to change below.</div>
