@@ -339,6 +339,11 @@ svg.lucide { flex: none; }
 .twisty svg.lucide, .caret svg.lucide { vertical-align: -2px; color: #8a93a3; }
 .id-link svg.lucide { vertical-align: -2px; }
 .inline-note { resize: none; line-height: 1.35; font-size: 13px; background: #fffef3; }
+.inline-edit-actions { position: absolute; z-index: 6; display: flex; align-items: center; gap: 6px; padding: 3px; border-radius: 6px; background: var(--panel); box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+.inline-edit-actions button { padding: 4px 12px; min-height: 30px; }
+.inline-edit-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.inline-edit-actions .muted { padding-right: 4px; }
+@media (pointer: coarse) { .inline-edit-actions .muted { display: none; } }
 /* scenario step outline (sequence diagrams) */
 .panel-toggles { position: absolute; top: 10px; right: 12px; z-index: 4; display: flex; gap: 4px; }
 .panel-toggles button { display: inline-flex; align-items: center; gap: 5px; }

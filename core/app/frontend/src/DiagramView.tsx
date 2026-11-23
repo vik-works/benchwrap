@@ -976,45 +976,18 @@ export function DiagramView(props: Props) {
           </svg>
         </div>
       )}
-      {editing && map && editing.el.kind === 'note' && (
-        <textarea
-          className="inline-rename inline-note"
-          autoFocus
-          value={editing.text}
-          style={noteBox(editing.el, view)}
-          onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            e.stopPropagation()
-            if (e.key === 'Escape') setEditing(null)
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              if (editing.text !== (editing.el.text ?? '')) props.onRename?.(editing.el, editing.text)
-              setEditing(null)
-            }
+      {editing && map && (
+        <InlineEdit
+          key={editing.el.uid}
+          note={editing.el.kind === 'note'}
+          initial={(editing.el.kind === 'note' ? editing.el.text : editing.el.name) ?? ''}
+          selectAll={editing.el.kind === 'note' && (editing.el.text ?? '') === 'Note'}
+          style={editing.el.kind === 'note' ? noteBox(editing.el, view) : inlineBox(editing.el, view)}
+          onDone={(text) => {
+            const el = editing.el
+            setEditing(null)
+            if (text !== null && text !== ((el.kind === 'note' ? el.text : el.name) ?? '')) props.onRename?.(el, text)
           }}
-          onBlur={() => setEditing(null)}
-          placeholder="Note text · Ctrl+Enter to save, Esc to cancel"
-        />
-      )}
-      {editing && map && editing.el.kind !== 'note' && (
-        <input
-          className="inline-rename"
-          autoFocus
-          value={editing.text}
-          style={inlineBox(editing.el, view)}
-          onChange={(e) => setEditing({ ...editing, text: e.target.value })}
-          onMouseDown={(e) => e.stopPropagation()}
-          onMouseUp={(e) => e.stopPropagation()}
-          onKeyDown={(e) => {
-            e.stopPropagation()
-            if (e.key === 'Escape') setEditing(null)
-            if (e.key === 'Enter') {
-              if (editing.text !== (editing.el.name ?? '')) props.onRename?.(editing.el, editing.text)
-              setEditing(null)
-            }
-          }}
-          onBlur={() => setEditing(null)}
         />
       )}
       {tool ? (
@@ -1138,6 +1111,66 @@ function center(e: MapElement): [number, number] {
   if (e.box) return [e.box[0] + e.box[2] / 2, e.box[1] + e.box[3] / 2]
   const p = e.points ?? [[0, 0]]
   return p[Math.floor(p.length / 2)] as [number, number]
+}
+
+/**
+ * The in-place editor of a note's text or an element's name. Leaving it (blur, a tap elsewhere) saves a changed text,
+ * as do Enter (a name) or Ctrl/Cmd+Enter (a note) and the Save button; Esc or Cancel drops it. Either way it ends
+ * once: the blur that follows Esc (the editor unmounting) saves nothing.
+ */
+function InlineEdit({ note, initial, selectAll, style, onDone }: { note: boolean; initial: string; selectAll: boolean; style: React.CSSProperties; onDone: (text: string | null) => void }) {
+  const [text, setText] = useState(initial)
+  const ended = useRef(false)
+  const ref = useRef<HTMLTextAreaElement & HTMLInputElement>(null)
+  const end = (t: string | null) => {
+    if (ended.current) return
+    ended.current = true
+    onDone(t)
+  }
+  useEffect(() => {
+    // the default text of a new note is replaced by typing; a name is selected as a whole too
+    if (selectAll || !note) ref.current?.select()
+  }, [selectAll, note])
+  const common = {
+    autoFocus: true,
+    value: text,
+    onChange: (e: React.ChangeEvent<HTMLTextAreaElement & HTMLInputElement>) => setText(e.target.value),
+    onMouseDown: (e: React.MouseEvent) => e.stopPropagation(),
+    onMouseUp: (e: React.MouseEvent) => e.stopPropagation(),
+    onKeyDown: (e: React.KeyboardEvent) => {
+      e.stopPropagation()
+      if (e.key === 'Escape') end(null)
+      else if (e.key === 'Enter' && (!note || e.ctrlKey || e.metaKey)) {
+        e.preventDefault()
+        end(text)
+      }
+    },
+    onBlur: (e: React.FocusEvent) => {
+      // a click on Cancel blurs first: that one is not a save
+      if ((e.relatedTarget as HTMLElement | null)?.dataset?.inlineCancel) return
+      end(text)
+    },
+  }
+  const top = (Number(style.top) || 0) + (note ? Number(style.height) || 0 : 30) + 4
+  return (
+    <>
+      {note ? (
+        <textarea ref={ref} className="inline-rename inline-note" style={style} placeholder="Note text" {...common} />
+      ) : (
+        <input ref={ref} className="inline-rename" style={style} {...common} />
+      )}
+      <div className="inline-edit-actions" style={{ left: style.left, top }}>
+        {/* mousedown kept from taking the focus: the editor's blur would end it before the click */}
+        <button className="primary" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation() }} onClick={() => end(text)} title={note ? 'Save (Ctrl+Enter, or click outside)' : 'Save (Enter, or click outside)'}>
+          Save
+        </button>
+        <button data-inline-cancel="1" onMouseDown={(e) => { e.preventDefault(); e.stopPropagation() }} onClick={() => end(null)} title="Cancel (Esc)">
+          Cancel
+        </button>
+        <span className="muted small">{note ? 'Ctrl+Enter' : 'Enter'} · Esc</span>
+      </div>
+    </>
+  )
 }
 
 function noteBox(e: MapElement, v: View): React.CSSProperties {
