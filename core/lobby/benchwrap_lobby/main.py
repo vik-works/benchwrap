@@ -244,6 +244,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # ------------------------------------------------------------ proxy to an instance's backend
 
+    async def until_disconnect(request: Request, aw):
+        """aw's result, or None when the client disconnects first (aw is cancelled: httpx closes its connection)."""
+        task = asyncio.ensure_future(aw)
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=0.3)
+                if done:
+                    return task.result()
+                if await request.is_disconnected():
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):  # noqa: BLE001 - gone either way
+                        pass
+                    return None
+        finally:
+            if not task.done():
+                task.cancel()
+
     @app.api_route("/m/{mid}/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
     async def to_backend(mid: str, rest: str, request: Request):
         if not mgr.enabled():
@@ -288,12 +307,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if sse:
             if sse_open.get(ip, 0) >= s.sse_per_ip:
                 return deny(429, {"error": "too many open event streams"}, 10)
+        # the assistant's plan request runs for up to minutes: when the browser gives up on it (Stop), the backend
+        # must see the disconnect to stop its agent loop, so the upstream request is dropped then (read the body first:
+        # watching for the disconnect reads from the same channel)
+        cancellable = request.method == "POST" and route == "/api/agent/plan"
+        if cancellable:
+            body = await request.body()
         if body is None:
             body = request.stream() if request.method not in ("GET", "HEAD") else None
         extra = {"timeout": httpx.Timeout(10, read=None)} if sse else {}  # an event stream is quiet for 15 s at most
         req = proxy.build_request(request.method, url, headers=headers, content=body, **extra)
         try:
-            r = await proxy.send(req, stream=True)
+            if cancellable:
+                r = await until_disconnect(request, proxy.send(req, stream=True))
+                if r is None:
+                    return deny(499, {"error": "client closed the request"})
+            else:
+                r = await proxy.send(req, stream=True)
         except httpx.HTTPError as e:
             return deny(502, {"error": "backend unreachable", "detail": str(e)[:200]})
         out_headers = {k: v for k, v in r.headers.items() if k.lower() not in HOP}

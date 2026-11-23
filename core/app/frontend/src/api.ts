@@ -319,6 +319,8 @@ export type AgentPlanResult =
     }
   | { kind: 'answer'; text: string; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'error'; error: string; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
+  /** the request was stopped (the client went away): nothing proposed */
+  | { kind: 'cancelled'; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
 export type AgentApplied = {
   results: { step: number; ok: boolean; id?: string; error?: string; diagram?: string; notShown?: { id: string; name?: string; reason?: string }[]; changes?: number; verified?: boolean }[]
   refs: Record<string, string>
@@ -366,8 +368,8 @@ async function json<T>(r: Response): Promise<T> {
   return r.json() as Promise<T>
 }
 
-async function post<T>(url: string, body: unknown): Promise<T> {
-  const r = await apiFetch(url, { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+async function post<T>(url: string, body: unknown, signal?: AbortSignal): Promise<T> {
+  const r = await apiFetch(url, { method: 'POST', headers: { ...who(), 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal })
   if (r.status === 423) {
     const d = await r.json()
     throw new Error(`${d.holder?.user ?? 'someone'} is editing this element right now`)
@@ -472,8 +474,9 @@ export const api = {
     selection: string | null
     phase: 'understand' | 'plan'
     workflow?: string
-  }) =>
-    post<AgentPlanResult & { request?: string; workflow?: WorkflowView }>('/api/agent/plan', body),
+  }, signal?: AbortSignal) =>
+    // signal: the assistant's Stop aborts the request; the backend sees the disconnect and stops its agent loop
+    post<AgentPlanResult & { request?: string; workflow?: WorkflowView }>('/api/agent/plan', body, signal),
   agentApply: (steps: AgentStep[], workflow?: string) => post<AgentApplied & { workflow?: WorkflowView }>('/api/agent/apply', { steps, ...(workflow ? { workflow } : {}) }),
   workflowStart: (body: { preset?: string; goal?: string }) => post<WorkflowView>('/api/agent/workflow', body),
   workflowAdvance: (id: string, action: 'next' | 'skip' | 'stop') => post<WorkflowView>(`/api/agent/workflow/${encodeURIComponent(id)}/advance`, { action }),

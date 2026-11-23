@@ -2,10 +2,12 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""A stand-in for the backend in the lobby's tests: answers {"ok": true} to everything, prints each request."""
+"""A stand-in for the backend in the lobby's tests: answers {"ok": true} to everything, prints each request. The
+assistant's plan request takes 2 s (a language model at work), so that a client giving up on it can be tested."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import sys
+import time
 
 
 class H(BaseHTTPRequestHandler):
@@ -13,6 +15,8 @@ class H(BaseHTTPRequestHandler):
         n = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(n) if n else b""
         print(self.command, self.path, body.decode(errors="replace"), flush=True)
+        if self.path.startswith("/api/agent/plan"):
+            time.sleep(2)
         out = b'{"ok": true}'
         self.send_response(200)
         self.send_header("content-type", "application/json")

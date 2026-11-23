@@ -22,11 +22,18 @@ result does what was asked (AGENT_VERIFY_LLM).
 Latency (a public demo on a shared GPU): a clear request goes straight to a plan (AGENT_DIRECT_PLAN), thinking can be
 limited to phases (AGENT_THINKING=plan), the selected element comes with the request, and look-ups are not repeated
 within a request; the elements found are handed to the next phase with the confirmation.
+
+Stop: plan() takes a threading.Event that the route sets when the client goes away (the browser's Stop aborts the
+request). The loop looks at it before each turn of the language model and each tool call, and a call to the model
+that is under way is left (its answer, when it comes, is dropped): the request ends with kind "cancelled" and proposes
+nothing. Nothing is applied in plan() anyway; apply() is never cancelled (a workflow stage's failed apply is rolled
+back by the route instead).
 """
 
 import json
 import os
 import re
+import threading
 import time
 import urllib.parse
 from collections.abc import Callable
@@ -311,8 +318,37 @@ def _system(ad: Tool, direct: bool) -> str:
     return ad.system_prompt + "\n" + wf + "\n" + GUARD
 
 
+class Cancelled(Exception):
+    """The request was stopped (the client went away) while the language model was being asked."""
+
+
+def _post(url: str, body: dict, headers: dict, cancel: threading.Event | None) -> httpx.Response:
+    """POST to the language model; with cancel, the call runs in a thread of its own and is left when cancel is set
+    (raises Cancelled at once; the abandoned call ends by itself and its answer is dropped)."""
+    if cancel is None:
+        return httpx.post(url, json=body, headers=headers, timeout=TIMEOUT_S)
+    box: dict[str, Any] = {}
+    done = threading.Event()
+
+    def run() -> None:
+        try:
+            box["r"] = httpx.post(url, json=body, headers=headers, timeout=TIMEOUT_S)
+        except BaseException as e:  # noqa: BLE001 - handed to the caller
+            box["e"] = e
+        finally:
+            done.set()
+
+    threading.Thread(target=run, name="llm-call", daemon=True).start()
+    while not done.wait(0.25):
+        if cancel.is_set():
+            raise Cancelled()
+    if "e" in box:
+        raise box["e"]
+    return box["r"]
+
+
 def _llm(messages: list[dict], tools: list[dict] | None, model: str, thinking: bool = False,
-         max_tokens: int | None = None) -> tuple[dict, dict, float]:
+         max_tokens: int | None = None, cancel: threading.Event | None = None) -> tuple[dict, dict, float]:
     out = max_tokens or MAX_TOKENS
     body: dict[str, Any] = {"model": model, "messages": messages, "max_tokens": out + THINK_BUDGET * 2 if thinking else out,
                             "temperature": 0.6 if thinking else 0.2,
@@ -325,13 +361,16 @@ def _llm(messages: list[dict], tools: list[dict] | None, model: str, thinking: b
     t0 = time.time()
     while True:  # a shared GPU box answers 5xx while it loads the model (minutes): wait for it, up to RETRY_S
         try:
-            r = httpx.post(f"{BASE_URL}/chat/completions", json=body, headers=headers, timeout=TIMEOUT_S)
+            r = _post(f"{BASE_URL}/chat/completions", body, headers, cancel)
             if r.status_code < 500 or time.time() - t0 > RETRY_S:
                 break
         except httpx.TransportError:
             if time.time() - t0 > RETRY_S:
                 raise
-        time.sleep(3)
+        if cancel is not None and cancel.wait(3):
+            raise Cancelled()
+        if cancel is None:
+            time.sleep(3)
     r.raise_for_status()
     j = r.json()
     return j["choices"][0]["message"], j.get("usage") or {}, time.time() - t0
@@ -884,8 +923,10 @@ def _seen(acc: dict[str, dict], name: str, args: dict, result: Any) -> None:
 
 
 def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: str | None, selection: str | None,
-         model: str | None = None, phase: str = "understand", thinking: Any = None) -> dict:
-    """One phase of the conversation. Returns {"kind": "confirm"|"plan"|"answer"|"error", ...}, trace and usage."""
+         model: str | None = None, phase: str = "understand", thinking: Any = None,
+         cancel: threading.Event | None = None) -> dict:
+    """One phase of the conversation. Returns {"kind": "confirm"|"plan"|"answer"|"error"|"cancelled", ...}, trace and
+    usage. cancel: set when the client has gone away; the loop ends at the next turn or tool call ("cancelled")."""
     model, phases = _choose(model, thinking)
     think = phase in phases
     direct = DIRECT_PLAN
@@ -933,14 +974,24 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
         return {"kind": kind, **kw, "trace": trace, "usage": usage, "seconds": round(time.time() - t_start, 1),
                 "model": model, "thinking": think}
 
+    def stopped() -> bool:
+        return cancel is not None and cancel.is_set()
+
+    def cancelled() -> dict:
+        return {"kind": "cancelled", "trace": trace, "usage": usage, "seconds": round(time.time() - t_start, 1)}
+
     for turn in range(MAX_TURNS):
+        if stopped():
+            return cancelled()
         if turn == MAX_TURNS - 2 and messages[-1].get("role") == "tool":
             # still looking things up two turns before the end: ask for the result with what was found
             trace[-1]["nudged"] = "late"
             messages.append({"role": "user", "content": "You have looked up enough: answer now, or propose with what "
                                                         "you found (the checks will tell you what is wrong)."})
         try:
-            msg, u, dt = _llm(messages, tools, model, think)
+            msg, u, dt = _llm(messages, tools, model, think, cancel=cancel)
+        except Cancelled:
+            return cancelled()
         except httpx.HTTPError as e:
             return {"kind": "error", "error": "the language model did not answer; try again in a moment" if PUBLIC
                     else f"language model: {e}", "trace": trace, "usage": usage}
@@ -965,6 +1016,8 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
             return done("answer", text=text)
         messages.append({"role": "assistant", "content": msg.get("content") or "", "tool_calls": calls})
         for c in calls:
+            if stopped():  # between tool calls too: a look-up is quick, but a scenario check is not
+                return cancelled()
             name = c["function"]["name"]
             try:
                 args = json.loads(c["function"]["arguments"] or "{}")

@@ -945,10 +945,34 @@ def _workflow(body: dict, x_user: str | None) -> dict | None:
 
 
 @app.post("/api/agent/plan")
-def agent_plan(body: dict, x_user: str | None = Header(None)):
+async def agent_plan_route(request: Request, body: dict, x_user: str | None = Header(None)):
+    """agent_plan in a worker thread, stopped when the client goes away (the assistant's Stop aborts the request):
+    the agent loop looks at the flag between turns and tool calls (agent.plan), and the result is "cancelled"."""
+    cancel = threading.Event()
+
+    async def watch() -> None:
+        while not cancel.is_set():
+            if await request.is_disconnected():
+                cancel.set()
+                return
+            await asyncio.sleep(0.3)
+
+    watcher = asyncio.create_task(watch())
+    t0 = time.monotonic()
+    try:
+        return await asyncio.to_thread(agent_plan, body, x_user, cancel)
+    finally:
+        watcher.cancel()
+        if cancel.is_set():
+            print(f"assistant: a plan request stopped after {time.monotonic() - t0:.1f}s (the client went away)",
+                  flush=True)
+
+
+def agent_plan(body: dict, x_user: str | None = None, cancel: threading.Event | None = None) -> dict:
     """Understand, discover (read-only tools), propose a checked plan; or answer / ask back in text. With workflow:
     the message is the human's word in the workflow's current stage (empty: the stage's brief), sent with the
-    dossier (workflow.py)."""
+    dossier (workflow.py). cancel set (the client went away): {"kind": "cancelled"}, and the workflow is left as it
+    is (the human may have skipped or stopped the stage meanwhile)."""
     _assistant_ready()
     history = body.get("history") or []
     if PUBLIC:  # a bounded conversation, the deployment's model and thinking setting
@@ -964,13 +988,15 @@ def agent_plan(body: dict, x_user: str | None = Header(None)):
             save_state()
             return {"kind": "answer", "text": _adopted_text(wf), "workflow": workflow.view(wf), "trace": []}
         revising = wf["status"] == "applied"  # "change X" after the stage's plan was applied: still this stage
-        if revising:
-            wf["status"] = "open"
         if (body.get("phase") or "understand") == "understand":
             message = workflow.request(wf, message, revising)
     r = agent.plan(puppet, tool(), message, history, body.get("diagram"), body.get("selection"),
                    None if PUBLIC else body.get("model"), body.get("phase") or "understand",
-                   None if PUBLIC else body.get("thinking"))
+                   None if PUBLIC else body.get("thinking"), cancel=cancel)
+    if r.get("kind") == "cancelled" or (cancel is not None and cancel.is_set()):
+        return {"kind": "cancelled", "trace": r.get("trace", []), "usage": r.get("usage")}
+    if wf is not None and revising and wf["status"] == "applied":
+        wf["status"] = "open"  # revising: the stage is open again (only now: a cancelled request leaves it applied)
     if wf is not None and r.get("kind") == "plan" and workflow.STAGE_IDS[wf["stage"]] == "capability" \
             and not wf["dossier"]["capability"]:
         # the stage would create a capability the model has already (a free goal's name, known only now): adopt it

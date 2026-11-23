@@ -257,6 +257,45 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         await self.client.post("/m/alpha/api/object/x", json={"name": "n"}, headers={"x-client-id": "c1"})
         self.assertLess(time.monotonic() - inst.last_activity, 5)
 
+    async def plan_request(self, gone_after: float | None) -> tuple[int, float]:
+        """POST /m/alpha/api/agent/plan through the proxy as raw ASGI; the client goes away after gone_after s."""
+        body = b'{"message": "add a function"}'
+        gone = asyncio.Event()
+        first = [{"type": "http.request", "body": body, "more_body": False}]
+        sent = []
+
+        async def receive():
+            if first:
+                return first.pop()
+            await gone.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(m):
+            sent.append(m)
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST", "scheme": "http",
+                 "path": "/m/alpha/api/agent/plan", "raw_path": b"/m/alpha/api/agent/plan", "query_string": b"",
+                 "root_path": "", "client": ("127.0.0.1", 1), "server": ("lobby", 80),
+                 "headers": [(b"host", b"lobby"), (b"content-type", b"application/json"),
+                             (b"content-length", str(len(body)).encode()), (b"x-client-id", b"c1")]}
+        t0 = time.monotonic()
+        task = asyncio.create_task(self.app(scope, receive, send))
+        if gone_after is not None:
+            await asyncio.sleep(gone_after)
+            gone.set()
+        await asyncio.wait_for(task, 5)
+        return next(m["status"] for m in sent if m["type"] == "http.response.start"), time.monotonic() - t0
+
+    async def test_plan_request_dropped_when_the_client_goes(self):
+        """The assistant's Stop: the browser aborts, the proxy drops the upstream request (the backend sees the
+        disconnect and stops its agent loop) instead of waiting for the answer."""
+        await self.start()
+        status, took = await self.plan_request(gone_after=0.3)
+        self.assertEqual(status, 499)
+        self.assertLess(took, 1.5)  # the stand-in backend takes 2 s
+        status, took = await self.plan_request(gone_after=None)  # a client that waits gets the answer
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(took, 1.9)
+
     async def test_idle_warning_keepalive_and_stop(self):
         await self.start()
         inst = self.mgr.instances["alpha"]

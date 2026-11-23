@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, CircleAlert, ListChecks, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, ListChecks, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
 import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified, type ScenarioItem, type WorkflowView } from './api'
 import { WorkflowPanel } from './Workflow'
 
@@ -38,7 +38,10 @@ function stepLabel(s: AgentStep): string {
 }
 
 type Entry =
-  | { kind: 'user'; text: string; sent?: string }
+  /** stopped: the request was stopped before an answer (the model does not see it again) */
+  | { kind: 'user'; text: string; sent?: string; stopped?: boolean }
+  /** a line about the conversation, not part of what the model sees (e.g. "Stopped") */
+  | { kind: 'note'; text: string }
   | { kind: 'stage'; title: string }
   /** a workflow step was applied and checked: point at the checkpoint (not part of what the model sees) */
   | { kind: 'nudge'; next: string | null }
@@ -106,6 +109,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   const autoRun = useRef<string | null>(null)
   /** when a request to the language model last came back: after a long pause it may have to load again */
   const lastAnswer = useRef<number | null>(null)
+  /** the running request's controller: Stop (and Skip / Stop in the workflow) abort it */
+  const ctrl = useRef<AbortController | null>(null)
 
   useEffect(() => {
     api
@@ -127,7 +132,9 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   const history = (es: Entry[]) =>
     es.flatMap((e) =>
       e.kind === 'user'
-        ? [{ role: 'user', content: e.sent ?? e.text }]
+        ? e.stopped
+          ? []
+          : [{ role: 'user', content: e.sent ?? e.text }]
         : e.kind === 'answer'
           ? [{ role: 'assistant', content: e.text }]
           : e.kind === 'confirm'
@@ -150,7 +157,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     const said: string[] = []
     for (let k = es.length - 1; k >= 0; k--) {
       const e = es[k]
-      if (e.kind !== 'user' || e.text === 'Confirmed.') continue
+      if (e.kind !== 'user' || e.text === 'Confirmed.' || e.stopped) continue
       said.unshift(e.sent ?? e.text)
       const prev = es[k - 1]
       // a new request, not an answer to an open confirmation or a comment on a plan
@@ -165,6 +172,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     const k = before.length
     setEntries((es) => [...es, { kind: 'user', text: shown ?? msg }])
     setBusy(phase)
+    const c = new AbortController()
+    ctrl.current = c
     try {
       const res = await api.agentPlan({
         message: msg,
@@ -173,7 +182,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
         selection: selectedId,
         phase,
         ...(flow ? { workflow: flow.id } : {}),
-      })
+      }, c.signal)
+      if (res.kind === 'cancelled') throw new DOMException('stopped', 'AbortError')
       if (res.workflow) setFlow(res.workflow)
       const sent: Entry = { kind: 'user', text: shown ?? msg, ...(res.request ? { sent: res.request } : {}) }
       setEntries((es) => [
@@ -187,12 +197,22 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
               : { kind: 'error', text: res.error, res },
       ])
     } catch (e) {
-      setEntries((es) => [...es, { kind: 'error', text: String(e).replace(/^Error: /, '') }])
+      if (c.signal.aborted || (e instanceof DOMException && e.name === 'AbortError')) {
+        // stopped: nothing was proposed, so nothing can be applied; the model does not see the request again. A
+        // workflow's Skip / Stop says what happens next itself (its divider), so no extra line then
+        const marked = (es: Entry[]) => es.map((x, j) => (j === k && x.kind === 'user' ? { ...x, stopped: true } : x))
+        setEntries((es) => (c.signal.reason === 'checkpoint' ? marked(es) : [...marked(es), { kind: 'note', text: 'Stopped: nothing was proposed or changed.' }]))
+      } else {
+        setEntries((es) => [...es, { kind: 'error', text: String(e).replace(/^Error: /, '') }])
+      }
     } finally {
-      lastAnswer.current = Date.now()
+      if (ctrl.current === c) ctrl.current = null
+      if (!c.signal.aborted) lastAnswer.current = Date.now()
       setBusy(false)
     }
   }
+  /** stop the running request (the backend stops its agent loop when the request goes away) */
+  const stop = (reason = 'stop') => ctrl.current?.abort(reason)
 
   /** the input box answers whatever is open: corrects an understanding, comments a plan, or starts a new request */
   const send = () => {
@@ -257,6 +277,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   }
   const checkpoint = async (action: 'next' | 'skip' | 'stop') => {
     if (!flow) return
+    // a request still running for this step is stopped first: what it would have proposed is never applied
+    stop('checkpoint')
     try {
       const f = await api.workflowAdvance(flow.id, action)
       if (f.status === 'open' && action !== 'stop') autoRun.current = `${f.id}:${f.stage}`
@@ -279,7 +301,9 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   const fresh = !!flow && !entries.slice(stageFrom).some((e) => e.kind === 'user')
   /** the current stage's last request failed: the panel offers to run it again */
   const stageLast = entries.length > stageFrom ? entries[entries.length - 1] : null
-  const failed = !!flow && flow.status === 'open' && stageLast?.kind === 'error'
+  const failed = !!flow && flow.status === 'open' && (stageLast?.kind === 'error' || stageLast?.kind === 'note')
+  /** an approved plan is being applied or checked: that is not cut short (Skip / Stop wait for it) */
+  const applying = entries.some((e) => e.kind === 'plan' && (e.state === 'applying' || e.state === 'verifying'))
   // a stage starts by itself where the human has just decided (showcase, Go on, Skip): no extra Start press to miss
   useEffect(() => {
     if (!flow || flow.status !== 'open' || !fresh || busy) return
@@ -312,7 +336,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
         )}
       </div>
       {flow && (
-        <WorkflowPanel flow={flow} busy={!!busy} fresh={fresh} failed={failed} onAction={(a) => void checkpoint(a)} onRun={() => runStage()}
+        <WorkflowPanel flow={flow} busy={!!busy} applying={applying} fresh={fresh} failed={failed} onAction={(a) => void checkpoint(a)} onRun={() => runStage()}
           onChange={() => input.current?.focus()} onSelect={onSelect} onOpenDiagram={onOpenDiagram} />
       )}
       <div className="assistant-log">
@@ -324,7 +348,9 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
         )}
         {entries.map((e, i) =>
           e.kind === 'user' ? (
-            <div key={i} className="msg user">{e.text}</div>
+            <div key={i} className={'msg user' + (e.stopped ? ' stopped' : '')}>{e.text}</div>
+          ) : e.kind === 'note' ? (
+            <div key={i} className="msg bot muted small">{e.text}</div>
           ) : e.kind === 'stage' ? (
             <div key={i} className="wf-divider small">{e.title}</div>
           ) : e.kind === 'nudge' ? (
@@ -364,6 +390,9 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
             {busy.phase === 'plan' ? 'planning' : 'reading the model'}
             {thinks(busy.phase) ? ', thinking…' : '…'}
             {elapsed >= 2 && <span className="small"> {elapsed}s</span>}
+            <button className="plain small busy-stop" onClick={() => stop()} title="Stop this request: nothing is proposed or changed">
+              <CircleStop size={12} /> Stop
+            </button>
           </div>
         )}
         {warming && (

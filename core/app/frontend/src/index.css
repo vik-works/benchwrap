@@ -511,6 +511,8 @@ svg.lucide { flex: none; }
 .assistant-hint { line-height: 1.5; }
 .msg { padding: 7px 10px; border-radius: 8px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; }
 .msg.user { align-self: flex-end; background: var(--accent-soft); max-width: 90%; }
+.msg.user.stopped { opacity: 0.55; }
+.busy-stop { margin-left: 8px; display: inline-flex; align-items: center; gap: 3px; vertical-align: middle; }
 .msg.bot { background: #f4f6f9; }
 .msg.error { color: #a32; background: #fdf1ef; }
 .plan-card { border: 1px solid #d5e0f2; border-radius: 8px; padding: 8px 10px; background: #fbfcfe; font-size: 13px; }

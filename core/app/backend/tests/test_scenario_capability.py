@@ -100,7 +100,7 @@ class Turn(unittest.TestCase):
         replies = iter(dsls)
         self.seen_tool = []
 
-        def fake_llm(messages, tools, model, think=False):
+        def fake_llm(messages, tools, model, think=False, **_):
             if messages[-1]["role"] == "tool":
                 self.seen_tool.append(json.loads(messages[-1]["content"].split("\n", 1)[-1])
                                       if messages[-1]["content"].lstrip().startswith("{") else messages[-1]["content"])
