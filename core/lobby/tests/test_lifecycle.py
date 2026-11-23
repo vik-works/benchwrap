@@ -296,6 +296,18 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status, 200)
         self.assertGreaterEqual(took, 1.9)
 
+    async def test_backends_share_the_prewarm_stamp(self):
+        """One stamp for all instances: the language model is pre-warmed at most once per interval, lobby-wide."""
+        await self.start("alpha")
+        await self.start("beta")
+        stamp = f"prewarm stamp: {self.mgr.s.state / 'llm-prewarm'}"
+        for mid in ("alpha", "beta"):
+            for _ in range(50):
+                if stamp in self.mgr.backend_log(mid).read_text():
+                    break
+                await asyncio.sleep(0.05)
+            self.assertIn(stamp, self.mgr.backend_log(mid).read_text())
+
     async def test_idle_warning_keepalive_and_stop(self):
         await self.start()
         inst = self.mgr.instances["alpha"]

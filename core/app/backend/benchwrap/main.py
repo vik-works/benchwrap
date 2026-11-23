@@ -926,7 +926,10 @@ def agent_info():
         info = {"label": agent.LABEL, **agent.settings(), "override": False}
     else:
         info = {**agent.models(), **({"label": agent.LABEL} if agent.LABEL else {})}
-    return {**info, "enabled": ASSISTANT, "available": ASSISTANT and agent.available()}
+    available = ASSISTANT and agent.available()
+    # warm: whether the language model is loaded (a cold one takes up to a minute for its first answer); null when
+    # the endpoint does not say. Asked by the panel while a request takes long: "warming up" only when it is cold
+    return {**info, "enabled": ASSISTANT, "available": available, "warm": agent.warm() if available else None}
 
 
 def _assistant_ready() -> None:
@@ -1489,6 +1492,13 @@ async def start_feed() -> None:
     asyncio.create_task(feed_loop())
     asyncio.create_task(historian.run())
     asyncio.create_task(presence_reaper())
+    if ASSISTANT:  # load the language model before the first question (not when it is warm or was asked recently)
+        asyncio.create_task(prewarm())
+
+
+async def prewarm() -> None:
+    what = await asyncio.to_thread(agent.prewarm, os.environ.get("BENCHWRAP_PREWARM_STAMP"))
+    print(f"assistant pre-warm: {what}", flush=True)
 
 
 PUBLIC_MAX_SUBSCRIBERS = 200

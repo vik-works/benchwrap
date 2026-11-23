@@ -6,6 +6,7 @@
 assistant's plan request takes 2 s (a language model at work), so that a client giving up on it can be tested."""
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 import sys
 import time
 
@@ -30,4 +31,5 @@ class H(BaseHTTPRequestHandler):
         pass
 
 
+print("prewarm stamp:", os.environ.get("BENCHWRAP_PREWARM_STAMP"), flush=True)
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

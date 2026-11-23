@@ -4,8 +4,9 @@
 
 # The benchwrap demo's assistant -> the language model (giq) on rig1, allowlisted. The service account benchwrap may
 # send on loopback only (nftables benchwrap_egress), so its backends reach the model through this, which runs as
-# Caddy: chat completions and the model list, nothing else of giq's API (pause, downloads, apps, ...). Imported at
-# the top level of /etc/caddy/Caddyfile. When rig1 or giq is down, the backends see that and grey the assistant out.
+# Caddy: chat completions, the model list, and the list of what is loaded (GET /instances: whether the assistant's
+# model is warm, for the panel's "warming up" line); nothing else of giq's API (pause, downloads, apps, ...). Imported
+# at the top level of /etc/caddy/Caddyfile. When rig1 or giq is down, the backends see that and grey the assistant out.
 # Every request carries giq's app key of "benchwrap-assistant" (giq ADR-006: usage per app), set here and not in the
 # backends: /etc/caddy/llm-gateway.key.caddy (root:caddy 640, so the benchwrap account cannot read it) holds the line
 #   header_up Authorization "Bearer giq-..."
@@ -20,16 +21,16 @@ http://:8085 {
 		method POST
 		path /v1/chat/completions
 	}
-	@models {
+	@reads {
 		method GET
-		path /v1/models
+		path /v1/models /instances
 	}
 	handle @chat {
 		reverse_proxy 192.168.1.177:8084 {
 			import /etc/caddy/llm-gateway.key.caddy
 		}
 	}
-	handle @models {
+	handle @reads {
 		reverse_proxy 192.168.1.177:8084 {
 			import /etc/caddy/llm-gateway.key.caddy
 			transport http {

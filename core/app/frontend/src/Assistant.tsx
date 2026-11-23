@@ -109,6 +109,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   const autoRun = useRef<string | null>(null)
   /** when a request to the language model last came back: after a long pause it may have to load again */
   const lastAnswer = useRef<number | null>(null)
+  /** whether the language model is loaded, asked while a request runs (null: the backend cannot tell) */
+  const [warm, setWarm] = useState<boolean | null | undefined>(undefined)
   /** the running request's controller: Stop (and Skip / Stop in the workflow) abort it */
   const ctrl = useRef<AbortController | null>(null)
 
@@ -118,6 +120,22 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
       .then((i) => setInfo(i))
       .catch((e) => setInfoErr(String(e).replace(/^Error: /, '')))
   }, [])
+  useEffect(() => {
+    if (!busy) return
+    let alive = true
+    const ask = () =>
+      api
+        .agentInfo()
+        .then((i) => alive && setWarm(i.warm ?? null))
+        .catch(() => {})
+    const first = window.setTimeout(ask, 4000) // in time for the line at 5 s
+    const t = window.setInterval(ask, 5000)
+    return () => {
+      alive = false
+      window.clearTimeout(first)
+      window.clearInterval(t)
+    }
+  }, [busy])
   useEffect(() => {
     // braces: newer browsers return a Promise from scrollIntoView, which React would take for a clean-up
     void end.current?.scrollIntoView({ block: 'end' })
@@ -313,8 +331,12 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     // runStage is this render's (it reads the entries and the stage start just set)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [flow, fresh, busy, stageFrom])
-  /** a cold language model takes up to a minute for its first answer: say so instead of a silent spinner */
-  const warming = !!busy && elapsed >= 5 && (lastAnswer.current === null || busy.since - lastAnswer.current > 10 * 60_000)
+  /** a cold language model takes up to a minute for its first answer: say so instead of a silent spinner. The
+   * backend tells whether the model is loaded (GET /api/agent: warm); only where it cannot (null), the guess: no
+   * answer from this page yet, or none for 10 minutes */
+  const slow = !!busy && elapsed >= 5
+  const coldGuess = !!busy && (lastAnswer.current === null || busy.since - lastAnswer.current > 10 * 60_000)
+  const warming = slow && (warm === false || (warm == null && coldGuess))
 
   return (
     <div className="assistant">
@@ -395,10 +417,13 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
             </button>
           </div>
         )}
-        {warming && (
+        {warming ? (
           <div className="msg bot muted warming">
-            Warming up: the language model may be loading (up to a minute the first time) · {elapsed}s
+            Warming up: the language model {warm === false ? 'is loading' : 'may be loading'} (up to a minute the first time) · {elapsed}s
           </div>
+        ) : (
+          slow &&
+          elapsed >= 20 && <div className="msg bot muted warming">Still working: a bigger request takes a minute or two · {elapsed}s</div>
         )}
         <div ref={end} />
       </div>

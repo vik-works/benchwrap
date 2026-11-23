@@ -427,7 +427,10 @@ class Manager:
                # the next fresh copy wipes with the model
                "BENCHWRAP_STATE_DIR": str(work / "backend-state"),
                # the compact request log (mutations, the assistant): one file per day, deleted after log_retain
-               "BENCHWRAP_REQUEST_LOG_DIR": str(self.log_dir / m.id)}
+               "BENCHWRAP_REQUEST_LOG_DIR": str(self.log_dir / m.id),
+               # a backend with the assistant pre-warms the language model as it starts (agent.prewarm): at most once
+               # per 10 min across all instances, through this shared stamp
+               "BENCHWRAP_PREWARM_STAMP": str(self.s.state / "llm-prewarm")}
         env.pop("VIRTUAL_ENV", None)  # uv run in the backend's project, not the lobby's environment
         cmd = [a.format(port=inst.backend_port, id=m.id) for a in self.s.backend_cmd]
         # the backend's output, appended (a restart never truncates it) and rotated by size: _pump

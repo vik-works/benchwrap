@@ -394,6 +394,86 @@ def available() -> bool:
     return ok
 
 
+_warm: dict[str, Any] = {"v": None, "at": -1e9}
+
+
+def warm() -> bool | None:
+    """Whether the language model is loaded right now: giq's GET /instances (next to /v1) lists what runs on its cards,
+    and the model is warm when an instance of it is "ready" ("starting" while it loads). None when the endpoint does
+    not say (another kind of server, or unreachable). Checked at most every 5 s."""
+    now = time.monotonic()
+    if now - _warm["at"] < 5:
+        return _warm["v"]
+    root = BASE_URL[:-3] if BASE_URL.endswith("/v1") else BASE_URL
+    headers = {"Authorization": f"Bearer {API_KEY}"} if API_KEY else {}
+    v: bool | None = None
+    try:
+        r = httpx.get(f"{root}/instances", headers=headers, timeout=3)
+        listed = r.json().get("instances") if r.status_code == 200 else None
+        if isinstance(listed, list):
+            v = any(isinstance(i, dict) and i.get("state") == "ready"
+                    and (i.get("recipe") == MODEL or str(i.get("id", "")).split("@")[0] == MODEL) for i in listed)
+    except (httpx.HTTPError, ValueError, AttributeError):
+        v = None
+    _warm.update(v=v, at=time.monotonic())
+    return v
+
+
+PREWARM_EVERY_S = float(os.environ.get("AGENT_PREWARM_EVERY_S", "600"))  # 0: never
+_prewarmed = {"at": -1e9}
+
+
+def _claim(stamp: str | None) -> bool:
+    """Whether this process may pre-warm now: at most once per PREWARM_EVERY_S, across all the processes that share
+    the stamp file (the lobby gives its instances one), else per process."""
+    now = time.time()
+    if not stamp:
+        if now - _prewarmed["at"] < PREWARM_EVERY_S:
+            return False
+        _prewarmed["at"] = now
+        return True
+    import fcntl
+
+    try:
+        fd = os.open(stamp, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            last = float(os.read(fd, 64).decode() or 0)
+        except ValueError:
+            last = 0.0
+        if now - last < PREWARM_EVERY_S:
+            return False
+        os.lseek(fd, 0, os.SEEK_SET)
+        os.ftruncate(fd, 0)
+        os.write(fd, f"{now:.0f}".encode())
+        return True
+    finally:
+        os.close(fd)
+
+
+def prewarm(stamp: str | None = None) -> str:
+    """One tiny request (max_tokens 1) through the same path as the assistant's, so that the model is loaded before
+    the first question: not when the endpoint is unreachable, not when the model is warm already, and at most once per
+    PREWARM_EVERY_S (stamp: shared between processes). Returns what happened (for the log)."""
+    if PREWARM_EVERY_S <= 0:
+        return "off"
+    if not available():
+        return "unavailable"
+    if warm() is True:
+        return "warm already"
+    if not _claim(stamp):
+        return "pre-warmed recently"
+    try:
+        _llm([{"role": "user", "content": "Hi"}], None, MODEL, False, max_tokens=1)
+    except (httpx.HTTPError, ValueError, KeyError, IndexError) as e:
+        return f"failed: {str(e)[:120]}"
+    _warm["at"] = -1e9  # look again on the next ask
+    return "sent"
+
+
 def settings() -> dict:
     """The deployment's assistant settings that the panel may show (no model name, no address)."""
     return {"thinking": bool(THINKING), "thinkingPhases": sorted(THINKING), "directPlan": DIRECT_PLAN}

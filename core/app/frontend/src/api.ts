@@ -466,7 +466,7 @@ export const api = {
   kinds: (id: string) => apiFetch(`/api/kinds/${encodeURIComponent(id)}`).then(json<{ id: string; kinds: DiagramKind[] }>),
   home: () => apiFetch('/api/home').then(json<HomeData>),
   table: (uid: string) => apiFetch(`/api/table/${encodeURIComponent(uid)}`).then(json<TableData>),
-  agentInfo: () => apiFetch('/api/agent').then(json<{ baseUrl?: string; model?: string; label?: string; thinking: boolean; override: boolean; models?: string[]; enabled?: boolean; available?: boolean }>),
+  agentInfo: () => apiFetch('/api/agent').then(json<{ baseUrl?: string; model?: string; label?: string; thinking: boolean; override: boolean; models?: string[]; enabled?: boolean; available?: boolean; warm?: boolean | null }>),
   agentPlan: (body: {
     message: string
     history: { role: string; content: string }[]
