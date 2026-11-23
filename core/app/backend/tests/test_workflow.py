@@ -47,6 +47,11 @@ class Flow(Model):
             seq = sum(1 for c in self.calls if c[1] in ("/create", "/link", "/connect") and not c[2].get("dryRun"))
             since = int(p.get("since") or 0)
             return {"seq": seq, "entries": [{"seq": n, "time": self.epoch + n} for n in range(since + 1, seq + 1)]}
+        if route == "/search":
+            q = str(p.get("q") or "").lower()
+            return {"results": [{"id": k, "name": o["name"], "type": o["type"], "layer": "SystemAnalysis"}
+                                for k, o in self.objs.items() if q in str(o.get("name") or "").lower()
+                                and (not p.get("type") or o["type"] == p["type"])]}
         if route == "/undoMine":
             self.calls.append((method, route, p))
             return {"how": "group", "complete": True}
@@ -233,6 +238,37 @@ class Routes(unittest.TestCase):
         self.assertEqual((len(undo), undo[0]["from"], undo[0]["user"]), (1, 1, "ann"))
         self.assertEqual(a["workflow"]["dossier"]["actors"], [])
         self.assertEqual(a["workflow"]["status"], "open")
+
+    def test_adopts_an_existing_capability(self):
+        m = self.main
+        self.m.objs["cap"]["name"] = "Stream video from a cloud provider "  # case and spaces aside
+        v = m.workflow_start({"preset": "stream-cloud-video"}, x_user="ann")
+        self.assertEqual(v["status"], "applied")
+        self.assertEqual(v["dossier"]["capability"]["id"], "cap")
+        self.assertTrue(v["stages"][0].get("adopted"))
+        self.assertEqual(v["log"][-1]["action"], "adopted")
+        # "Change...": a request within the stage, with the adopted capability's id in the dossier
+        m.agent_plan({"message": "give it a description", "workflow": v["id"]}, x_user="ann")
+        self.assertIn("applied already", self.seen[-1])
+        self.assertIn("Capability id cap", self.seen[-1])
+        self.assertEqual(m.workflow_advance(v["id"], {"action": "next"}, x_user="ann")["current"], "actors")
+
+    def test_adopts_when_the_plan_would_create_it_again(self):
+        m = self.main
+        v = m.workflow_start({"goal": "stream films over a satellite link"}, x_user="ann")  # no name known yet
+        self.assertEqual(v["status"], "open")
+        self.m.objs["cap"]["name"] = "Stream Video from a Cloud Provider"  # what fake_plan proposes to create
+        r = m.agent_plan({"message": "", "workflow": v["id"]}, x_user="ann")
+        self.assertEqual(r["kind"], "answer")
+        self.assertIn("in the model already", r["text"])
+        self.assertEqual(r["workflow"]["dossier"]["capability"]["id"], "cap")
+        self.assertEqual(r["workflow"]["status"], "applied")
+        self.assertFalse([c for c in self.m.calls if c[1] == "/create"])
+
+    def test_new_capability_is_not_adopted(self):
+        v = self.main.workflow_start({"preset": "stream-cloud-video"}, x_user="ann")
+        self.assertEqual((v["status"], v["dossier"]["capability"]), ("open", None))
+        self.assertNotIn("adopted", v["stages"][0])
 
     def test_state_survives_a_restart(self):
         m = self.main

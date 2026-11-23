@@ -67,8 +67,8 @@ export function WorkflowPanel({ flow, busy, onAction, onRun, onChange, fresh, on
       </div>
       <ol className="wf-stages">
         {flow.stages.map((s, k) => (
-          <li key={s.id} className={'wf-stage ' + s.state} title={s.state}>
-            {s.state === 'done' ? <Check size={11} /> : s.state === 'skipped' ? <SkipForward size={11} /> : <span className="wf-n">{k + 1}</span>}
+          <li key={s.id} className={'wf-stage ' + s.state + (s.adopted ? ' done' : '')} title={s.adopted ? 'in the model already' : s.state}>
+            {s.state === 'done' || s.adopted ? <Check size={11} /> : s.state === 'skipped' ? <SkipForward size={11} /> : <span className="wf-n">{k + 1}</span>}
             {s.title}
           </li>
         ))}
@@ -154,7 +154,7 @@ export function WorkflowPanel({ flow, busy, onAction, onRun, onChange, fresh, on
       {flow.status === 'applied' && current && (
         <div className="wf-check">
           <div className="small">
-            <b>Checkpoint</b> · “{current.title}” is in the model. Go on, or say what to change in this step.
+            <b>Checkpoint</b> · “{current.title}” is in the model{current.adopted ? ' already (taken as it is, nothing created)' : ''}. Go on, or say what to change in this step.
           </div>
           <div className="plan-actions">
             <button className="primary" disabled={busy} onClick={() => onAction('next')}>

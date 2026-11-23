@@ -336,7 +336,7 @@ export type WorkflowView = {
   stage: number
   current: string | null
   brief: string | null
-  stages: { id: string; title: string; state: 'done' | 'current' | 'next' | 'skipped' | 'stopped' }[]
+  stages: { id: string; title: string; state: 'done' | 'current' | 'next' | 'skipped' | 'stopped'; adopted?: boolean }[]
   dossier: {
     capability: WorkflowEntity | null
     system: WorkflowEntity | null

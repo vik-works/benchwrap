@@ -160,7 +160,9 @@ def view(wf: dict) -> dict:
             st = "stopped" if i == wf["stage"] else "next"
         if st == "done" and any(x["stage"] == sid and x["action"] == "skip" for x in wf["log"]):
             st = "skipped"
-        stages.append({"id": sid, "title": title, "state": st})
+        adopted = any(x["stage"] == sid and x["action"] == "adopted" for x in wf["log"]) and not any(
+            x["stage"] == sid and x["action"] == "applied" and x.get("ok") for x in wf["log"])
+        stages.append({"id": sid, "title": title, "state": st, **({"adopted": True} if adopted else {})})
     return {k: wf[k] for k in ("id", "title", "goal", "status", "stage", "dossier", "log", "preset")} | {
         "stages": stages, "current": STAGE_IDS[wf["stage"]] if wf["stage"] < len(STAGES) else None,
         "brief": brief(wf) if wf["status"] in ("open", "applied") else None}
@@ -357,6 +359,57 @@ def refresh(puppet: Puppet, wf: dict) -> None:
             if o:
                 keep.append({**x, "name": o["name"]})
         d[k] = keep
+
+
+# ------------------------------------------------------------------------------- what is in the model already
+
+CAPABILITY_LAYER = "SystemAnalysis"
+
+
+def existing_capability(puppet: Puppet, name: str | None) -> dict | None:
+    """The System Analysis capability of this name (case and spaces aside), if the model has one."""
+    want = " ".join(str(name or "").split()).lower()
+    if not want:
+        return None
+    try:
+        hits = puppet("GET", "/search", q=str(name).strip(), type="Capability", limit=25).get("results") or []
+    except Exception:  # noqa: BLE001 - not found then: the stage proposes it as before
+        return None
+    for h in hits:
+        if " ".join(str(h.get("name") or "").split()).lower() == want and "apabilit" in str(h.get("type")) \
+                and h.get("layer") in (None, CAPABILITY_LAYER):
+            return {"id": h["id"], "name": str(h.get("name"))[:MAX_NAME], "type": h.get("type") or "Capability"}
+    return None
+
+
+def adopt(wf: dict, cap: dict) -> bool:
+    """The capability stage when its capability exists already: taken into the dossier as it is (nothing created),
+    and the stage at its checkpoint (go on, or change something in it). False when it is not that stage any more."""
+    if STAGE_IDS[wf["stage"]] != "capability" or wf["status"] not in ("open", "applied"):
+        return False
+    if wf["dossier"]["capability"] and wf["dossier"]["capability"]["id"] != cap["id"]:
+        return False
+    wf["dossier"]["capability"] = {k: cap[k] for k in ("id", "name", "type")}
+    wf["status"] = "applied"
+    wf["pending"] = None
+    wf["log"].append({"stage": "capability", "action": "adopted", "at": _now(), "id": cap["id"]})
+    return True
+
+
+def adopt_preset(puppet: Puppet, wf: dict) -> bool:
+    """A preset's capability stage, not begun yet: if the model has the capability (an earlier run, the golden
+    showcase), adopt it instead of asking the assistant to create it a second time."""
+    if not wf.get("preset") or STAGE_IDS[wf["stage"]] != "capability" or wf["status"] != "open" \
+            or wf["dossier"]["capability"] or any(x["stage"] == "capability" for x in wf["log"]):
+        return False
+    cap = existing_capability(puppet, wf["title"])
+    return adopt(wf, cap) if cap else False
+
+
+def proposed_capability(steps: list[dict]) -> str | None:
+    """The name of the one capability a plan creates (the capability stage's plan), else None."""
+    caps = [s for s in steps if s.get("op") == "create" and "apabilit" in str(s.get("type")) and s.get("name")]
+    return str(caps[0]["name"]) if len(caps) == 1 else None
 
 
 def advance(wf: dict, action: str) -> dict:

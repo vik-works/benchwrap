@@ -960,6 +960,9 @@ def agent_plan(body: dict, x_user: str | None = Header(None)):
             raise HTTPException(409, f"the workflow is {wf['status']}")
         workflow.answered(wf, message)
         workflow.refresh(puppet, wf)
+        if workflow.adopt_preset(puppet, wf):  # made meanwhile (or before a restart): nothing to propose
+            save_state()
+            return {"kind": "answer", "text": _adopted_text(wf), "workflow": workflow.view(wf), "trace": []}
         revising = wf["status"] == "applied"  # "change X" after the stage's plan was applied: still this stage
         if revising:
             wf["status"] = "open"
@@ -968,6 +971,12 @@ def agent_plan(body: dict, x_user: str | None = Header(None)):
     r = agent.plan(puppet, tool(), message, history, body.get("diagram"), body.get("selection"),
                    None if PUBLIC else body.get("model"), body.get("phase") or "understand",
                    None if PUBLIC else body.get("thinking"))
+    if wf is not None and r.get("kind") == "plan" and workflow.STAGE_IDS[wf["stage"]] == "capability" \
+            and not wf["dossier"]["capability"]:
+        # the stage would create a capability the model has already (a free goal's name, known only now): adopt it
+        cap = workflow.existing_capability(puppet, workflow.proposed_capability(r["plan"].get("steps") or []))
+        if cap and workflow.adopt(wf, cap):
+            r = {"kind": "answer", "text": _adopted_text(wf), "trace": r.get("trace", []), "usage": r.get("usage")}
     if wf is not None:
         workflow.asked(wf, r)
         r["request"] = message  # what the stage asked (the history's user turn, the verifier's request)
@@ -978,6 +987,12 @@ def agent_plan(body: dict, x_user: str | None = Header(None)):
     return r
 
 
+def _adopted_text(wf: dict) -> str:
+    c = wf["dossier"]["capability"]
+    return (f"The capability “{c['name']}” is in the model already, so I take it as it is (nothing created) and keep "
+            "it in the dossier. Go on, or say what to change in it.")
+
+
 @app.post("/api/agent/workflow")
 def workflow_start(body: dict, x_user: str | None = Header(None)):
     """A staged assistant workflow ({preset} or {goal}): capability, actors, functions, exchanges, modes, scenarios,
@@ -986,6 +1001,7 @@ def workflow_start(body: dict, x_user: str | None = Header(None)):
         wf = workflow.start(_owner(x_user), body.get("preset"), body.get("goal"))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
+    workflow.adopt_preset(puppet, wf)  # its capability is in the model already: taken as it is, not made twice
     save_state()
     return workflow.view(wf)
 
