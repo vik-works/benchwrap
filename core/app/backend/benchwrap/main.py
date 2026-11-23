@@ -351,8 +351,6 @@ def scenario_check(body: dict):
 # takes the whole range back when the user's latest change is in it (the puppet's /undoMine from/to), so one undo
 # removes the scenario, not its last message. In memory, like the leases: a restart forgets the grouping, not the undo.
 undo_groups: dict[str, list[tuple[int, int]]] = {}
-SCENARIO_MAX_EVENTS = int(os.environ.get("BENCHWRAP_SCENARIO_MAX_EVENTS", "60" if PUBLIC else "120"))
-SCENARIO_MAX_CREATES = int(os.environ.get("BENCHWRAP_SCENARIO_MAX_CREATES", "20" if PUBLIC else "40"))
 
 
 def _owner(user: str | None) -> str:
@@ -374,7 +372,7 @@ def build_scenario(text: str, client: str | None, user: str | None) -> dict:
     if not rep.ok:
         raise HTTPException(422, {"error": "the scenario text does not validate", "table": rep.table(),
                                   "errors": [i.as_dict() for i in rep.errors]})
-    compiled = scenario_dsl.compile(sc, rep, SCENARIO_MAX_EVENTS, SCENARIO_MAX_CREATES)
+    compiled = scenario_dsl.compile(sc, rep, agent.SCENARIO_MAX_EVENTS, agent.SCENARIO_MAX_CREATES)
     if not compiled["ok"]:
         raise HTTPException(422, {"error": "the scenario cannot be built", "errors": compiled["errors"]})
     ids = [x for x in [rep.capability] + [v.get("element") for v in rep.lifelines.values()]
@@ -925,7 +923,7 @@ def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str 
     refused = _locked_by_other(ids, x_client_id)
     if refused:
         return refused
-    return agent.apply(puppet, tool(), steps, x_client_id, x_user, compose=compose_diagram)
+    return agent.apply(puppet, tool(), steps, x_client_id, x_user, compose=compose_diagram, scenario=build_scenario)
 
 
 @app.post("/api/agent/verify")

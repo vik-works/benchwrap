@@ -188,5 +188,48 @@ class Relations(unittest.TestCase):
         self.assertFalse(v["ok"])
 
 
+class ScenarioStep(unittest.TestCase):
+    """A scenario plan is one step: apply hands its text to the backend's build, verify does the round trip."""
+
+    def test_apply_and_verify(self):
+        built = []
+
+        def build(text, client, user):
+            built.append((text, user))
+            return {"ok": True, "scenario": "sc1", "uid": "d1", "group": {"changes": 24}, "verified": {"ok": True}}
+
+        steps = [{"op": "scenario", "dsl": 'scenario "x" ES\n', "label": "Build"}]
+        m = Model()
+        r = agent.apply(m, Ad(), steps, "c", "Ada", scenario=build)
+        self.assertTrue(r["done"], r)
+        self.assertEqual(r["results"][0]["diagram"], "d1")
+        self.assertEqual(built[0][1], "Ada%20%28assistant%29")  # in the user's name, marked as the assistant's
+
+        def failing(text, client, user):
+            return {"ok": False, "error": "step 9 (message, line 12): no", "uid": "d2", "scenario": "sc2"}
+
+        r = agent.apply(m, Ad(), steps, "c", "Ada", scenario=failing)
+        self.assertFalse(r["done"])
+        self.assertIn("line 12", r["results"][0]["error"])
+        self.assertEqual(r["results"][0]["diagram"], "d2")
+
+    def test_role_slip_repaired(self):
+        from types import SimpleNamespace
+        from benchwrap import scenario_dsl as d
+        text = 'scenario "s" ES\nlifeline Sat : system "Satellite"\nlifeline IFE : actor "IFE"\n'
+        rep = SimpleNamespace(errors=[
+            d.Item(2, "lifeline", "Satellite", "error", detail="“Satellite” is an actor: write ': actor'"),
+            d.Item(3, "lifeline", "IFE", "error", detail="“IFE” is not an actor: write ': system'")])
+        self.assertEqual(agent._repair_scenario(text, rep),
+                         'scenario "s" ES\nlifeline Sat : actor "Satellite"\nlifeline IFE : system "IFE"\n')
+        self.assertIsNone(agent._repair_scenario(text, SimpleNamespace(errors=[
+            d.Item(5, "exchange", "x", "error", detail="no exchange")])))
+
+    def test_unknown_without_hook(self):
+        r = agent.apply(Model(), Ad(), [{"op": "scenario", "dsl": ""}], "c", "Ada")
+        self.assertFalse(r["done"])
+        self.assertIn("scenario build", r["results"][0]["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

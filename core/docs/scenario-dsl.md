@@ -189,19 +189,30 @@ user and `/api/undo` passes it to the puppet's grouped `/undoMine` (puppet-api.m
 scenario back (with the elements and relations created for it), the next undo whatever was before. If someone else
 has changed one of its elements since, the undo stops there and says who.
 
-## 5. Assistant integration (AGENT_SCENARIO_DSL=1, default off)
+## 5. Assistant integration (AGENT_SCENARIO_DSL, default on)
 
-- Read tool `get_scenario_dsl(uid)`: the scenario's text, through `_as_data` like every tool result (model text is
-  data). The system prompt gains a short summary of the language (`scenario_dsl.PROMPT`).
+- Read tool `get_scenario_dsl(uid)`: a scenario as text (its diagram's uid or the Scenario's id), with the names a
+  scenario of its capability can use: per lifeline its role and functions (those the capability involves, else up to
+  25 allocated ones), the functional exchanges between those functions with their ends, the modes/states of each
+  lifeline's state machines. Given a capability's id: only the names (for a first scenario). Through `_as_data` like
+  every tool result (model text is data). The system prompt gains a short summary of the language
+  (`scenario_dsl.PROMPT`).
 - Final tool `propose_scenario(summary, dsl, assumptions)` next to `propose_plan`: the text is parsed, resolved and
-  compiled (never run); errors go back to the model with their line numbers, like `_check_plan`'s; the same rejected
-  text twice ends the request. A passing proposal becomes a plan `{kind: "scenario", dsl, table, items,
-  scenario_steps, missing, applicable, steps:[{op:"scenario", label}]}`: the plan card shows the summary, the text,
-  the resolution table (what resolves to which element, what will be created where) and the step labels for
-  approval.
-- `apply` refuses any plan with an op other than create/rename/set/delete before changing anything, so a scenario
-  plan can be reviewed now and applied once the operations above exist (then: run "create" steps through the
-  existing path, the rest through `/scenarioBuild`, verify by re-exporting and comparing the text).
+  compiled (never run); errors go back to the model with their line numbers (a lifeline written with the wrong role,
+  an actor as system, is corrected without a round trip: the element is named, so the role is unambiguous); the same
+  rejected text twice ends the request. Two turns before the turn limit the model is asked to propose with what it
+  found. A passing proposal becomes a plan `{kind: "scenario", dsl, table, items, counts, steps: [{op: "scenario",
+  dsl, name, label}]}`: one step.
+- Plan card: the text (monospace, scrollable), the resolution table (to create and notes listed, the resolved names
+  folded), the step; approved, `apply` runs the backend's build (`/api/scenario/build`, in the user's name marked as
+  the assistant's) and the step links to the new diagram; `verify` is the round trip (§4), the language model is asked
+  only when it fails. One undo takes the scenario back.
+- Guards: the text is data until approved (parsed, every name resolved in the model, nothing invented: new elements
+  are listed); the public sandbox re-checks the text on apply and caps events and creations.
+- Eval (`tools/capella/scripts/agent_eval.py`, task `scenario-rainy`, on the showcase's capability): "Write the
+  rainy-day scenario where the satellite link is lost and passengers fall back to onboard content" with
+  qwen3.8-27b-nvfp4 (thinking: plan): a valid scenario in about 15 s (5 turns), built in 6–10 s, verified, undone in
+  one go; in repeated runs most pass, the rest ask which capability (allowed) or end without a usable proposal.
 
 ## 6. The same pattern for the other layers
 

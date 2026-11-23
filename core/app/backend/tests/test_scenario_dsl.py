@@ -403,6 +403,8 @@ class Validation(unittest.TestCase):
         b, _ = d.parse(GOOD.replace("Pax", "Passenger").replace('lifeline Passenger : actor "Passenger"',
                                                                  "lifeline Passenger : actor"))
         self.assertEqual(d.canonical(a), d.canonical(b, [ll.alias for ll in a.lifelines]))
+        sa, _ = d.parse(GOOD.replace("lifeline IFE : system", 'lifeline IFE : component "IFE"'))
+        self.assertIn("lifeline IFE : system", d.canonical(sa))  # at SA the one non-actor component is the system
         c, _ = d.parse(GOOD.replace('else "link lost"', 'else "link down"'))
         self.assertNotEqual(d.canonical(a), d.canonical(c))
 

@@ -92,8 +92,9 @@ quotes exactly as in the model, # starts a comment:
   alt "<guard>" / else "<guard>" / end      (also opt, loop, par ... and ..., critical)
   ref "<other scenario>" over A, B
 A name the model lacks becomes an element to create (the user sees and approves it). For a new exchange in an ES,
-say which functions it connects: "A does ..." before the message and "B does ..." right after it. Use
-get_scenario_dsl to read an existing scenario first; it shows the style."""
+say which functions it connects: "A does ..." before the message and "B does ..." right after it. To write a
+scenario: get_scenario_dsl on a scenario of the capability (or on the capability's id) shows the style and lists the
+names to use (functions per lifeline, exchanges between them, modes); then call propose_scenario."""
 
 MAX_TEXT = 40_000  # characters of scenario text accepted (it may come from a language model)
 MAX_LINES = 600
@@ -657,7 +658,8 @@ def events(sc: Scenario) -> tuple[list[dict], list[Diagnostic]]:
                     st = stacks.get(src, []) if src is not None else []
                     if not st:
                         diags.append(Diagnostic(it.line, f"reply from '{it.src}', which has no open execution to "
-                                                         "return from (a reply answers a call: A => B, then B --> A)"))
+                                                         "return from (a reply answers a call: A => B, then B --> A; "
+                                                         f"an ordinary message is written {it.src} -> {it.dst or '?'})"))
                     else:
                         ex = st.pop()
                         if ex["path"] != path:
@@ -2245,11 +2247,16 @@ def _tidy(call: Callable[..., Any], uid: str) -> None:
         pass
 
 
-def canonical(sc: Scenario, aliases: list[str] | None = None) -> str:
+def canonical(sc: Scenario, aliases: list[str] | None = None, layer: str | None = None) -> str:
     """A scenario's text without what does not change its meaning: pins, comments, layout, the lifelines' short
-    names (aliases: the other text's, by lane), and an 'over' that says what the text implies anyway."""
+    names (aliases: the other text's, by lane), an 'over' that says what the text implies anyway, and at SA
+    'component' for the system (System Analysis has one non-actor component: the system)."""
     import copy
     c = copy.deepcopy(sc)
+    if (layer or c.layer) == "SA":
+        for ll in c.lifelines:
+            if ll.role == "component":
+                ll.role = "system"
     rename = {}
     if aliases and len(aliases) == len(c.lifelines):
         rename = {ll.alias: a for ll, a in zip(c.lifelines, aliases)}
@@ -2292,8 +2299,8 @@ def verify(model: Model, uid: str, text: str) -> dict:
     src, sd = parse(text)
     got, gd = parse(ex["text"])
     rep = validate(src, model, sd)  # resolves names (e.g. the unnamed system) as the build did
-    want = canonical(src)
-    have = canonical(got, [ll.alias for ll in src.lifelines])
+    want = canonical(src, layer=rep.layer)
+    have = canonical(got, [ll.alias for ll in src.lifelines], rep.layer)
     lines_w, lines_h = want.splitlines(), have.splitlines()
     diffs = [f"line {i + 1}: text {a!r} / model {b!r}" for i, (a, b) in enumerate(zip(lines_w, lines_h)) if a != b]
     if len(lines_w) != len(lines_h):

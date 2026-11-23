@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, CircleAlert, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
-import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified } from './api'
+import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified, type ScenarioItem } from './api'
 
 type Props = {
   diagram: string | null
@@ -121,7 +121,15 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
           : e.kind === 'confirm'
             ? [{ role: 'assistant', content: understood(e.res.needs) }]
             : e.kind === 'plan'
-              ? [{ role: 'assistant', content: `(I proposed a plan with propose_plan: ${e.res.plan.summary} It had these steps: ${JSON.stringify(e.res.plan.steps.map(({ label: _l, ...s }) => s))})` }]
+              ? [
+                  {
+                    role: 'assistant',
+                    content:
+                      e.res.plan.kind === 'scenario'
+                        ? `(I proposed a scenario with propose_scenario: ${e.res.plan.summary} The text was:\n${e.res.plan.dsl ?? ''})`
+                        : `(I proposed a plan with propose_plan: ${e.res.plan.summary} It had these steps: ${JSON.stringify(e.res.plan.steps.map(({ label: _l, ...s }) => s))})`,
+                  },
+                ]
               : [],
     )
   /** what a plan answers: the last new request, with the user's answers and corrections since (the verifier judges
@@ -330,8 +338,9 @@ function PlanCard({ e, onApprove, onReject, onSelect, onOpenDiagram }: { e: Extr
   return (
     <div className={'plan-card ' + e.state}>
       <div className="plan-head">
-        <b>Plan</b> <span className="muted small">{e.res.plan.summary}</span>
+        <b>{e.res.plan.kind === 'scenario' ? 'Scenario' : 'Plan'}</b> <span className="muted small">{e.res.plan.summary}</span>
       </div>
+      {e.res.plan.kind === 'scenario' && <ScenarioProposal dsl={e.res.plan.dsl ?? ''} items={e.res.plan.items ?? []} />}
       <ol>
         {steps.map((s, i) => {
           const r = e.applied?.results.find((x) => x.step === i + 1)
@@ -351,6 +360,14 @@ function PlanCard({ e, onApprove, onReject, onSelect, onOpenDiagram }: { e: Extr
                 <span>{stepLabel(s)}</span>
               )}
               {r && !r.ok && <div className="bad small">{r.error}</div>}
+              {r?.ok && s.op === 'scenario' && r.diagram && onOpenDiagram && (
+                <div className="small">
+                  <button className="link" onClick={() => onOpenDiagram(r.diagram!)}>
+                    Open the scenario diagram
+                  </button>
+                  {r.changes ? <span className="muted"> · {r.changes} changes</span> : null}
+                </div>
+              )}
               {r?.ok && r.notShown && r.notShown.length > 0 && (
                 <div className="muted small">not shown: {r.notShown.map((x) => `${x.name ?? x.id} (${x.reason ?? ''})`).join('; ')}</div>
               )}
@@ -405,10 +422,61 @@ function PlanCard({ e, onApprove, onReject, onSelect, onOpenDiagram }: { e: Extr
         <div className={'plan-verdict ' + (e.verified.ok ? 'ok' : 'bad')}>
           {e.verified.ok ? <Check size={13} /> : <CircleAlert size={13} />} {e.verified.ok ? 'Verified' : 'Not verified'}
           {e.verified.verdict ? ` · ${e.verified.verdict}` : ''}
-          {e.applied?.done ? <span className="muted small"> · Undo takes the steps back one by one</span> : null}
+          {e.applied?.done ? (
+            <span className="muted small">
+              {' · '}
+              {steps.some((s) => s.op === 'scenario') ? 'One undo takes the whole scenario back' : 'Undo takes the steps back one by one'}
+            </span>
+          ) : null}
         </div>
       )}
       <Trace res={e.res} />
+    </div>
+  )
+}
+
+const ITEM_MARK: Record<ScenarioItem['status'], string> = { resolved: 'found', create: 'new', warning: 'note', error: 'error' }
+
+/**
+ * A proposed scenario: its text (data until approved: nothing runs before that) and the resolution table, i.e. what
+ * each name in it is in the model, what will be created where, and the warnings. Resolved names fold away.
+ */
+function ScenarioProposal({ dsl, items }: { dsl: string; items: ScenarioItem[] }) {
+  const [showResolved, setShowResolved] = useState(false)
+  const shown = items.filter((i) => i.what !== 'scenario')
+  const resolved = shown.filter((i) => i.status === 'resolved')
+  const create = shown.filter((i) => i.status === 'create')
+  const notes = shown.filter((i) => i.status === 'warning' || i.status === 'error')
+  const row = (i: ScenarioItem, k: number) => (
+    <tr key={k} className={'scn-' + i.status}>
+      <td className="muted">{i.line || ''}</td>
+      <td>{ITEM_MARK[i.status]}</td>
+      <td>{i.what}</td>
+      <td>
+        {i.text}
+        {i.detail ? <span className="muted"> — {i.detail}</span> : null}
+      </td>
+    </tr>
+  )
+  return (
+    <div className="scn">
+      <pre className="scn-text">{dsl}</pre>
+      <table className="scn-table">
+        <tbody>
+          {create.map(row)}
+          {notes.map(row)}
+          <tr>
+            <td colSpan={4}>
+              <button className="plain small" onClick={() => setShowResolved(!showResolved)}>
+                {showResolved ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {resolved.length} name{resolved.length === 1 ? '' : 's'} found in the model
+                {create.length ? `, ${create.length} to create` : ', nothing to create'}
+                {notes.length ? `, ${notes.length} note${notes.length === 1 ? '' : 's'}` : ''}
+              </button>
+            </td>
+          </tr>
+          {showResolved && resolved.map(row)}
+        </tbody>
+      </table>
     </div>
   )
 }

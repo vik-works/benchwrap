@@ -72,12 +72,16 @@ MAX_TOKENS = int(os.environ.get("AGENT_MAX_TOKENS", "1500"))  # per turn, withou
 # Which model runs (and whether it thinks) is the deployment's decision; a test deployment may let requests choose
 # (a tool's scripts/agent_eval.py compares models that way).
 ALLOW_OVERRIDE = os.environ.get("AGENT_ALLOW_OVERRIDE", "0") == "1"
+PUBLIC_ENV = os.environ.get("BENCHWRAP_PUBLIC", "").strip().lower() in ("1", "true", "yes", "on")
 # Scenarios as text (scenario_dsl.py): a read tool get_scenario_dsl and a final tool propose_scenario, whose text is
-# parsed, resolved against the model and compiled before the user sees it. Off by default: the puppet lacks the
-# scenario operations the compiled steps need, so such a plan can be reviewed but not applied yet.
-SCENARIO_DSL = os.environ.get("AGENT_SCENARIO_DSL", "0") == "1"
-#: what apply runs; any other op (a scenario plan's steps) refuses the whole plan before anything changes
-APPLY_OPS = ("create", "rename", "set", "delete", "link", "unlink", "connect", "diagram")
+# parsed, resolved against the model and compiled before the user sees it; approved, it is built as one plan step
+# (the backend's /api/scenario/build: Capella's own scenario tools) and verified by exporting it again.
+SCENARIO_DSL = os.environ.get("AGENT_SCENARIO_DSL", "1") == "1"
+#: what one scenario may build (events: messages, states, fragments; creates: elements and relations it needs)
+SCENARIO_MAX_EVENTS = int(os.environ.get("BENCHWRAP_SCENARIO_MAX_EVENTS", "60" if PUBLIC_ENV else "120"))
+SCENARIO_MAX_CREATES = int(os.environ.get("BENCHWRAP_SCENARIO_MAX_CREATES", "20" if PUBLIC_ENV else "40"))
+#: what apply runs; any other op refuses the whole plan before anything changes
+APPLY_OPS = ("create", "rename", "set", "delete", "link", "unlink", "connect", "diagram", "scenario")
 #: model relations (link/unlink) and connections, as the puppet's /link and /connect name them
 RELATIONS = ("involves", "allocates", "available_in")
 CONNECTIONS = ("functional_exchange", "component_exchange", "transition")
@@ -208,7 +212,9 @@ def _tool_defs(ad: Tool) -> list[dict]:
 SCENARIO_TOOLS = [
     {"type": "function", "function": {
         "name": "get_scenario_dsl",
-        "description": "An existing scenario diagram (uid from current_diagram or the diagram list) as scenario text.",
+        "description": "An existing scenario as scenario text (its diagram's uid, or the Scenario's id), with the "
+                       "names a scenario of its capability can use: the lifelines' functions, the exchanges between "
+                       "them, the modes. Given a capability's id: only those names.",
         "parameters": {"type": "object", "properties": {"uid": {"type": "string"}}, "required": ["uid"]}}},
     {"type": "function", "function": {
         "name": "propose_scenario",
@@ -429,30 +435,132 @@ def _run_tool(puppet: Puppet, ad: Tool, name: str, args: dict, diagram: str | No
         return _diagram(puppet, ad, diagram)
     if name == "get_scenario_dsl" and SCENARIO_DSL:
         from benchwrap import scenario_dsl
-        ex = scenario_dsl.export(scenario_dsl.PuppetModel(puppet), args["uid"], "auto")
-        return {"uid": args["uid"], "dsl": ex["text"], "notes": ex["diagnostics"][:10]}
+        uid = str(args.get("uid") or args.get("id") or "")
+        diagrams = puppet("GET", "/diagrams")
+        if not any(d.get("uid") == uid for d in diagrams):  # a Scenario's id: its diagram
+            uid = next((d["uid"] for d in diagrams if d.get("targetId") == uid and "cenario" in (d.get("kind") or "")),
+                       uid)
+        model = scenario_dsl.PuppetModel(puppet)
+        if not any(d.get("uid") == uid for d in diagrams):  # a capability: what a new scenario of it can use
+            cap = model.obj(uid)
+            if not cap or "apabilit" not in str(cap.get("type")):
+                raise ValueError("give a scenario diagram's uid, a Scenario's id or a capability's id")
+            lls = [{"name": t.get("name"), "element": t["id"]} for r in cap.get("references", [])
+                   if r.get("name") in ("involvedSystemComponents", "involvedComponents", "involvedEntities")
+                   for t in r.get("targets") or []]
+            return {"capability": cap.get("name"), "dsl": None,
+                    "names": _scenario_names(model, uid, lls)}
+        ex = scenario_dsl.export(model, uid, "auto")
+        sc = ex["ast"]
+        lls = [{"name": (ll.get("type") or ll.get("instance") or {}).get("name"),
+                "element": (ll.get("type") or ll.get("instance") or {}).get("id")}
+               for ll in ex["outline"].get("lifelines", [])]
+        return {"uid": uid, "dsl": ex["text"], "notes": ex["diagnostics"][:10],
+                "names": _scenario_names(model, sc.orig_capability, lls)}
     raise ValueError(f"unknown tool {name}")
 
 
-def _scenario_plan(puppet: Puppet, args: dict) -> tuple[dict | None, list[str]]:
-    """propose_scenario: the text parsed, resolved against the model and compiled; (plan, problems). The text is
-    data: it is parsed, never run, and every name in it is looked up in the model."""
+def _scenario_names(model: Any, cap_id: str | None, lifelines: list[dict]) -> dict:
+    """The names a scenario of this capability can use, so the model need not search for each: per lifeline its
+    functions (those the capability involves, else up to 25 allocated ones), the functional exchanges between those
+    functions (with their ends), and the modes/states of each lifeline's state machines."""
+    from benchwrap import scenario_dsl as d
+    cap = model.obj(cap_id) if cap_id else None
+    capfns = {t["id"] for t in d._refs(cap, "involvedAbstractFunctions")}
+    out: dict[str, Any] = {"lifelines": [], "exchanges": [], "modes": {}}
+    owner: dict[str, str] = {}
+    for ll in lifelines:
+        if not ll.get("element"):
+            continue
+        el = model.obj(ll["element"])
+        layer = d.LAYERS.get(d._layer_of_path((el or {}).get("path")) or "")
+        fns = d._refs(el, "allocatedFunctions")
+        pick = [f for f in fns if f["id"] in capfns] or fns[:25]
+        for f in pick:
+            owner[f["id"]] = ll.get("name") or "?"
+        role = "actor" if d._attr(el, "actor") == "true" else ("system" if layer == d.LAYERS["SA"] else "component")
+        out["lifelines"].append({"name": ll.get("name"), "role": role, "functions": [f.get("name") for f in pick],
+                                 **({"other_functions": len(fns) - len(pick)} if len(fns) > len(pick) else {})})
+        for h in model.search("", "State", 300):  # modes too (a Mode is a State)
+            path = h.get("path") or ""
+            if h.get("type") in ("Mode", "State") and (not layer or h.get("layer") == layer) \
+                    and f"› {ll.get('name')} ›" in path + " ›":
+                machine = path.split(" › ")[-2] if " › " in path else path
+                names = out["modes"].setdefault(ll.get("name"), {}).setdefault(f"{machine} ({h['type']}s)", [])
+                if h["name"] not in names:
+                    names.append(h["name"])
+
+    def fn_of_port(port: dict | None) -> str | None:
+        o = model.obj(port["id"]) if port else None
+        path = (o or {}).get("path") or []
+        return path[-2]["id"] if len(path) >= 2 else None
+
+    for fid in list(owner):
+        f = model.obj(fid)
+        for ex in d._refs(f, "outgoing"):
+            eo = model.obj(ex["id"]) or {}
+            tgt = fn_of_port((d._refs(eo, "target") or [None])[0])
+            if tgt in owner:
+                out["exchanges"].append(f"“{eo.get('name')}”: {f.get('name')} ({owner[fid]}) -> "
+                                        f"{(model.obj(tgt) or {}).get('name')} ({owner[tgt]})")
+            if len(out["exchanges"]) >= 60:
+                break
+    return out
+
+
+def _scenario_check(puppet: Puppet, text: str) -> tuple[Any, Any, dict | None, list[str]]:
+    """Scenario text parsed, resolved against the model and compiled (never run): (ast, report, compiled, problems
+    with line numbers)."""
     from benchwrap import scenario_dsl
-    text = str(args.get("dsl") or "")
     try:
         sc, rep = scenario_dsl.check(text, scenario_dsl.PuppetModel(puppet))
     except scenario_dsl.ModelUnavailable as e:
-        return None, [str(e)[:300]]
+        return None, None, None, [str(e)[:300]]
     if not rep.ok:
-        return None, [str(scenario_dsl.Diagnostic(i.line, f"{i.what} {i.text}: {i.detail}".strip()))
-                      for i in rep.errors][:20]
-    compiled = scenario_dsl.compile(sc, rep)
-    lines = scenario_dsl.steps_text(compiled).splitlines()
+        return sc, rep, None, [str(scenario_dsl.Diagnostic(i.line, f"{i.what} {i.text}: {i.detail}".strip()))
+                               for i in rep.errors][:20]
+    compiled = scenario_dsl.compile(sc, rep, SCENARIO_MAX_EVENTS, SCENARIO_MAX_CREATES)
+    return sc, rep, compiled, [] if compiled["ok"] else compiled["errors"][:20]
+
+
+_ROLE_SLIP = re.compile(r"is (an actor|not an actor): write ': (\w+)'")
+
+
+def _repair_scenario(text: str, rep: Any) -> str | None:
+    """A lifeline written with the wrong role (an actor as system, the system as actor): the element is named and
+    exists, so the role is unambiguous; the corrected text (the user sees it), or None if there is nothing to fix."""
+    if rep is None:
+        return None
+    lines = text.splitlines()
+    fixed = False
+    for i in rep.errors:
+        m = _ROLE_SLIP.search(i.detail or "")
+        if i.what == "lifeline" and m and 0 < i.line <= len(lines):
+            new = re.sub(r":\s*(actor|system|component|entity|role)\b", f": {m.group(2)}", lines[i.line - 1], count=1)
+            fixed |= new != lines[i.line - 1]
+            lines[i.line - 1] = new
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "") if fixed else None
+
+
+def _scenario_plan(puppet: Puppet, args: dict) -> tuple[dict | None, list[str]]:
+    """propose_scenario: a plan with one step that builds the scenario, or the problems (with line numbers) for the
+    model to fix. The text is data: it is parsed, never run, and every name in it is looked up in the model; the
+    resolution table (what each name is, what will be created where) goes on the plan card for the user."""
+    text = str(args.get("dsl") or "")
+    sc, rep, compiled, problems = _scenario_check(puppet, text)
+    repaired = _repair_scenario(text, rep) if problems else None
+    if repaired is not None:
+        text = repaired
+        sc, rep, compiled, problems = _scenario_check(puppet, text)
+    if problems:
+        return None, problems
+    c = compiled["counts"]
+    new = sum(1 for i in rep.items if i.status == "create" and i.what != "scenario")
+    label = (f"Build {sc.kind} “{sc.name}” in “{sc.capability}”: {len(sc.lifelines)} lifelines, {c['events']} events"
+             + (f", {new} new element{'s' if new != 1 else ''} and relation{'s' if new != 1 else ''}" if new else ""))
     return {"summary": args.get("summary", ""), "kind": "scenario", "dsl": text, "table": rep.table(),
-            "items": [i.as_dict() for i in rep.items], "scenario_steps": compiled["steps"],
-            "missing": compiled.get("missing", []), "applicable": compiled.get("applicable", False),
-            # the plan card lists steps by label; apply refuses op "scenario" (APPLY_OPS) until the puppet can
-            "steps": [{"op": "scenario", "label": x} for x in lines]}, []
+            "items": [i.as_dict() for i in rep.items], "counts": rep.counts(),
+            "steps": [{"op": "scenario", "dsl": text, "name": sc.name, "label": label}]}, []
 
 
 # --------------------------------------------------------------------------------------------------- planning
@@ -628,6 +736,8 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
                 problems.append(f"step {i}: at most {MAX_DIAGRAM_ELEMENTS} elements per diagram in the public sandbox")
             for x in els:
                 known(x, "element")
+        elif op == "scenario" and SCENARIO_DSL:
+            problems += [f"step {i}: {p}" for p in _scenario_check(puppet, str(s.get("dsl") or ""))[3]]
         else:
             problems.append(f"step {i}: unknown op '{op}'" + (f" (this tool offers {', '.join(ops)})" if op in APPLY_OPS
                                                               else ""))
@@ -762,6 +872,11 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
                 "model": model, "thinking": think}
 
     for turn in range(MAX_TURNS):
+        if turn == MAX_TURNS - 2 and messages[-1].get("role") == "tool":
+            # still looking things up two turns before the end: ask for the result with what was found
+            trace[-1]["nudged"] = "late"
+            messages.append({"role": "user", "content": "You have looked up enough: answer now, or propose with what "
+                                                        "you found (the checks will tell you what is wrong)."})
         try:
             msg, u, dt = _llm(messages, tools, model, think)
         except httpx.HTTPError as e:
@@ -863,9 +978,11 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
 
 
 def apply(puppet: Puppet, ad: Tool, steps: list[dict], client: str | None, user: str | None,
-          compose: Callable[[dict, str | None, str | None], dict] | None = None) -> dict:
+          compose: Callable[[dict, str | None, str | None], dict] | None = None,
+          scenario: Callable[[str, str | None, str | None], dict] | None = None) -> dict:
     """Run an approved plan, step by step, as ordinary attributed operations. Stops at the first failure. A diagram
-    step needs compose (the backend's /api/diagrams/compose: create, show the elements, ELK)."""
+    step needs compose (the backend's /api/diagrams/compose: create, show the elements, ELK), a scenario step
+    scenario (the backend's /api/scenario/build: build the text, export it again, compare)."""
     who = urllib.parse.quote(f"{urllib.parse.unquote(user or 'someone')} (assistant)")
     refs: dict[str, str] = {}
     results = []
@@ -916,6 +1033,17 @@ def apply(puppet: Puppet, ad: Tool, steps: list[dict], client: str | None, user:
                 if s.get("ref"):
                     refs[s["ref"]] = r["id"]
                 results.append({"step": i, "ok": True, "id": r["id"]})
+            elif op == "scenario":
+                if scenario is None:
+                    raise RuntimeError("scenario steps need the backend's scenario build")
+                r = scenario(str(s.get("dsl") or ""), client, who)
+                if not r.get("ok"):
+                    results.append({"step": i, "ok": False, "error": str(r.get("error"))[:300], "diagram": r.get("uid"),
+                                    "id": r.get("scenario")})
+                    break
+                results.append({"step": i, "ok": True, "id": r["scenario"], "diagram": r["uid"],
+                                "changes": (r.get("group") or {}).get("changes"),
+                                "verified": (r.get("verified") or {}).get("ok")})
             elif op == "diagram":
                 if compose is None:
                     raise RuntimeError("diagram steps need the backend's compose")
@@ -997,6 +1125,15 @@ def verify(puppet: Puppet, ad: Tool, request: str, steps: list[dict], applied: d
             continue
         if s.get("op") in ("link", "unlink", "connect", "diagram"):
             checks.append({"step": r["step"], **_verify_relation(puppet, s, r, refs)})
+            continue
+        if s.get("op") == "scenario":  # the round trip: the scenario exported again reads as the approved text
+            from benchwrap import scenario_dsl
+            try:
+                v = scenario_dsl.verify(scenario_dsl.PuppetModel(puppet), r["diagram"], str(s.get("dsl") or ""))
+                checks.append({"step": r["step"], "ok": v["ok"], "detail": "the scenario in the model reads as the "
+                               "approved text" if v["ok"] else "differs: " + "; ".join(v["diffs"] + v["event_diffs"])[:300]})
+            except Exception as e:  # noqa: BLE001
+                checks.append({"step": r["step"], "ok": False, "detail": str(e)[:200]})
             continue
         try:
             o = puppet("GET", "/object", id=r["id"]) if s.get("op") != "delete" else None
