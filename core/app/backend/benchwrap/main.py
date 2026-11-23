@@ -400,7 +400,7 @@ def build_scenario(text: str, client: str | None, user: str | None) -> dict:
     try:
         out.update(scenario_dsl.build(compiled, call, create), ok=True)
     except scenario_dsl.BuildError as e:
-        out.update(error=str(e), results=e.results)
+        out.update(error=str(e), results=e.results, uid=e.uid, scenario=e.scenario)
     finally:
         seq1 = _feed_seq()
         if seq1 > seq0 and user:

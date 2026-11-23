@@ -2034,9 +2034,10 @@ def steps_text(compiled: dict) -> str:
 class BuildError(RuntimeError):
     """A step failed; .results says how far the build got."""
 
-    def __init__(self, message: str, results: list[dict]):
+    def __init__(self, message: str, results: list[dict], uid: str | None = None, scenario: str | None = None):
         super().__init__(message)
         self.results = results
+        self.uid, self.scenario = uid, scenario  # what was built before the failure (undo removes it)
 
 
 def build(compiled: dict, call: Callable[..., Any], create: Callable[[str, str, str], str]) -> dict:
@@ -2211,7 +2212,7 @@ def build(compiled: dict, call: Callable[..., Any], create: Callable[[str, str, 
             out.update(ok=False, error=(getattr(e, "detail", None) or str(e))[:400])
             results.append(out)
             raise BuildError(f"step {s['n']} ({op}{', line ' + str(s['line']) if s.get('line') else ''}): "
-                             f"{out['error']}", results) from e
+                             f"{out['error']}", results, st["uid"], st["scenario"]) from e
         results.append(out)
     if st["uid"]:
         _tidy(call, st["uid"])
