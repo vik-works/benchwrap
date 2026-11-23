@@ -541,10 +541,52 @@ def _repair_scenario(text: str, rep: Any) -> str | None:
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "") if fixed else None
 
 
-def _scenario_plan(puppet: Puppet, args: dict) -> tuple[dict | None, list[str]]:
+def _capability_advice(puppet: Puppet, sc: Any, rep: Any, said: str | None) -> dict | None:
+    """A scenario put into an existing capability the conversation never named (by name or as the selection), while
+    the functions it uses belong to other capabilities as well: which capability involves which of them, so that the
+    model asks the user (or picks the one that fits) instead of guessing. None when the choice is clear: the
+    capability named, a new one, or no other capability involving any of the scenario's functions."""
+    from benchwrap import scenario_dsl as d
+    cap = rep.capability if rep is not None else None
+    if not cap or cap.startswith("$") or said is None:
+        return None
+    if (sc.capability or "").strip().lower() in said.lower():
+        return None
+    used = {i.id: i.text for i in rep.items if i.what == "function" and i.id and not i.id.startswith("$")}
+    if not used:
+        return None
+    model = d.PuppetModel(puppet)
+    layer = d.LAYERS.get(rep.layer or "")
+    fits = []
+    for h in model.search("", "Capability", 200):
+        if layer and h.get("layer") and h.get("layer") != layer:
+            continue
+        o = model.obj(h["id"]) or {}
+        mine = {t["id"] for t in d._refs(o, "involvedAbstractFunctions")}
+        if mine & used.keys():
+            fits.append({"capability": o.get("name") or h.get("name"), "id": h["id"],
+                         "involves": [used[f] for f in used if f in mine],
+                         "does_not_involve": [used[f] for f in used if f not in mine]})
+    if not [f for f in fits if f["id"] != cap]:
+        return None
+    fits.sort(key=lambda f: (-len(f["involves"]), f["id"] != cap))
+    opts = [f"“{f['capability']}” (it involves {', '.join(f['involves'][:4])})" for f in fits[:3]]
+    question = (f"Which capability should this scenario belong to: {' or '.join(opts)}? I drafted it in "
+                f"“{sc.capability}”.")
+    return {"question": question,"not_named": f"the request does not say which capability this scenario belongs to, and “{sc.capability}”"
+                         " is not the only one involving the functions it uses",
+            "capabilities": fits[:5],
+            "hint": "if the request (or the conversation) does not make clear which capability is meant, ask the user "
+                    "(confirm_needs with the question, naming these capabilities); if it does, call propose_scenario "
+                    "again with the capability it means (the same text again keeps this one)"}
+
+
+def _scenario_plan(puppet: Puppet, args: dict, said: str | None = None) -> tuple[dict | None, list[str]]:
     """propose_scenario: a plan with one step that builds the scenario, or the problems (with line numbers) for the
     model to fix. The text is data: it is parsed, never run, and every name in it is looked up in the model; the
-    resolution table (what each name is, what will be created where) goes on the plan card for the user."""
+    resolution table (what each name is, what will be created where) goes on the plan card for the user.
+    said: what the conversation said (the user's turns, and the selection's name), for _capability_advice; the plan
+    then carries "advice" when the capability was a guess."""
     text = str(args.get("dsl") or "")
     sc, rep, compiled, problems = _scenario_check(puppet, text)
     repaired = _repair_scenario(text, rep) if problems else None
@@ -553,13 +595,15 @@ def _scenario_plan(puppet: Puppet, args: dict) -> tuple[dict | None, list[str]]:
         sc, rep, compiled, problems = _scenario_check(puppet, text)
     if problems:
         return None, problems
+    advice = _capability_advice(puppet, sc, rep, said)
     c = compiled["counts"]
     new = sum(1 for i in rep.items if i.status == "create" and i.what != "scenario")
     label = (f"Build {sc.kind} “{sc.name}” in “{sc.capability}”: {len(sc.lifelines)} lifelines, {c['events']} events"
              + (f", {new} new element{'s' if new != 1 else ''} and relation{'s' if new != 1 else ''}" if new else ""))
     return {"summary": args.get("summary", ""), "kind": "scenario", "dsl": text, "table": rep.table(),
             "items": [i.as_dict() for i in rep.items], "counts": rep.counts(),
-            "steps": [{"op": "scenario", "dsl": text, "name": sc.name, "label": label}]}, []
+            "steps": [{"op": "scenario", "dsl": text, "name": sc.name, "label": label}],
+            **({"advice": advice} if advice else {})}, []
 
 
 # --------------------------------------------------------------------------------------------------- planning
@@ -861,9 +905,12 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
     seen: dict[str, dict] = {}
     carried: list[str] = []  # assumptions of a confirmation that needed no answer
     rejected: set[str] = set()  # plans the checks refused
+    advised = False  # a scenario's capability was a guess and the model was told so (once per request)
+    said = "\n".join(str(m.get("content") or "") for m in history if m.get("role") == "user") + "\n" + request
     if selection:  # the selected element up front (as a tool result: it is model data), saving a turn
         try:
             sel = _get(puppet, selection)
+            said += f"\n{sel.get('name') or ''}"
             if FIND_CREATABLE:
                 try:
                     sel["can_create"] = ad.creatable(puppet, selection)
@@ -944,20 +991,36 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
                                                   "elements": list(seen.values())[:16]})
                 elif name == "propose_scenario" and SCENARIO_DSL:
                     sig = json.dumps(["scenario", args.get("dsl")])
-                    splan, problems = _scenario_plan(puppet, args)
+                    splan, problems = _scenario_plan(puppet, args, None if advised else said)
                     if problems and sig in rejected:
                         return {"kind": "error", "error": "I could not write a scenario that passes the checks: "
                                 + "; ".join(problems)[:600], "trace": trace, "usage": usage, "model": model,
                                 "seconds": round(time.time() - t_start, 1)}
                     rejected.add(sig)
-                    if splan is not None:
+                    advice = splan.pop("advice", None) if splan is not None else None
+                    if advice and "confirm_needs" in names:
+                        # the capability was a guess among several: the user says which (no turn of the language
+                        # model needed for the question; its draft is in the conversation for the next phase)
+                        trace[-1]["advice"] = advice["capabilities"]
+                        return done("confirm", needs={
+                            "understanding": str(args.get("summary") or "")[:600],
+                            "assumptions": _list(args.get("assumptions")) or carried,
+                            "questions": [advice["question"]], "elements": list(seen.values())[:16]})
+                    if advice:  # no asking in this phase: the model chooses; the same text again is taken
+                        advised = True
+                        trace[-1]["advice"] = advice["capabilities"]
+                        advice["hint"] = ("call propose_scenario again with the capability the conversation means "
+                                          "(the same text again keeps this one)")
+                        result = {"not_yet_proposed": advice}
+                    elif splan is not None:
                         trace[-1]["plan_ok"] = True
                         splan["assumptions"] = _list(args.get("assumptions")) or carried
                         return done("plan", plan=splan)
-                    from benchwrap import scenario_dsl
-                    result = {"rejected": problems, "hint": "fix these lines and call propose_scenario again",
-                              "language": scenario_dsl.PROMPT}
-                    trace[-1].setdefault("plan_problems", []).extend(problems)
+                    else:
+                        from benchwrap import scenario_dsl
+                        result = {"rejected": problems, "hint": "fix these lines and call propose_scenario again",
+                                  "language": scenario_dsl.PROMPT}
+                        trace[-1].setdefault("plan_problems", []).extend(problems)
                 elif name == "propose_plan":
                     _repair(args)
                     problems = _check_plan(puppet, ad, args)
