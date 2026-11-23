@@ -78,6 +78,9 @@ export function Lobby() {
   const [problem, setProblem] = useState<Problem | null>(null)
   const [, tick] = useState(0)
   const nameRef = useRef<HTMLInputElement>(null)
+  /** a join that waits for a name: asked in a dialog in the middle of a shaded page (the header field is easy to miss on
+   *  a very wide screen) */
+  const [askName, setAskName] = useState<{ m: LobbyModel; fresh: boolean } | null>(null)
 
   useEffect(() => {
     document.title = 'BenchWrap · Sandbox'
@@ -115,13 +118,13 @@ export function Lobby() {
 
   const identity = me ?? (name.trim() || null)
 
-  const join = async (m: LobbyModel, fresh = false) => {
-    if (!identity) {
-      nameRef.current?.focus()
-      setProblem({ kind: 'other', text: 'Pick a name first: the others in the model see it next to your cursor and your changes.' })
+  const join = async (m: LobbyModel, fresh = false, asName?: string) => {
+    if (!identity && !asName) {
+      setAskName({ m, fresh })
       return
     }
-    if (!me) setUser(name.trim())
+    const as = me ?? asName ?? name.trim()
+    if (!me) setUser(as)
     setProblem(null)
     const started = Date.now()
     setJoining({ id: m.id, since: started })
@@ -129,7 +132,7 @@ export function Lobby() {
       location.href = lobbyRoot + (typeof path === 'string' ? path : `m/${encodeURIComponent(m.id)}/`)
     }
     try {
-      const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(m.id)}/join${fresh ? '?fresh=1' : ''}`, { method: 'POST', headers: who(identity) })
+      const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(m.id)}/join${fresh ? '?fresh=1' : ''}`, { method: 'POST', headers: who(as) })
       const d = await readJson(r)
       noteCopy(d.copy, m.id) // the workbench says "resumed where you left off" or "fresh copy"
       if (r.status === 429) {
@@ -224,8 +227,8 @@ export function Lobby() {
               <b>Public sandbox.</b> Whoever opens a model works on the same copy as everyone else in it right now.
             </li>
             <li>
-              <b>Resets after idle.</b> An instance stops when nobody has used it for a while; the next visitor starts from
-              the original model.
+              <b>Stops when idle, resumes later.</b> An instance stops when nobody has used it for a while; its work is
+              kept for a few hours and the next visitor continues from there, or starts from a fresh copy of the original.
             </li>
             <li>
               <b>Nothing confidential.</b> Everything you type is visible to the other visitors. Do not enter personal or
@@ -329,6 +332,52 @@ export function Lobby() {
           <a href={LEGAL_HASH}>Legal</a>
         </div>
       </div>
+      {askName && (
+        <NameAsk
+          model={askName.m.title}
+          initial={name}
+          onCancel={() => setAskName(null)}
+          onDone={(n) => {
+            const { m, fresh } = askName
+            setAskName(null)
+            setName(n)
+            void join(m, fresh, n)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** The name, asked in the middle of the screen over a shaded page before a first join. */
+function NameAsk({ model, initial, onDone, onCancel }: { model: string; initial: string; onDone: (name: string) => void; onCancel: () => void }) {
+  const [n, setN] = useState(initial)
+  useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && onCancel()
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [onCancel])
+  return (
+    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <form
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="name-ask-title"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (n.trim()) onDone(n.trim().slice(0, NAME_MAX))
+        }}
+      >
+        <h3 id="name-ask-title">Who are you?</h3>
+        <p className="muted small">
+          Before you open “{model}”: the others in the model see this name next to your cursor and your changes.
+        </p>
+        <input autoFocus className="filter" placeholder="Your name" maxLength={NAME_MAX} value={n} onChange={(e) => setN(e.target.value)} />
+        <button type="submit" disabled={!n.trim()}>
+          <LogIn size={14} /> Join
+        </button>
+      </form>
     </div>
   )
 }
