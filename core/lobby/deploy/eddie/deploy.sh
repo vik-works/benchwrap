@@ -13,6 +13,8 @@
 #                                                benchwrap-reporter; the operator creates its token and room id once
 #                                                (core/reporter/SETUP.md)
 #   core/lobby/deploy/eddie/deploy.sh --setup    first time: the service account, /srv dirs, egress firewall, slice limits
+#   core/lobby/deploy/eddie/deploy.sh --force    deploy even while people are connected (it lists them and refuses
+#                                                otherwise: the lobby restart stops their instances)
 #
 # Layout on eddie:
 #   benchwrap            service account: nologin, no sudo, linger, own rootless podman (images, containers);
@@ -24,15 +26,36 @@
 #   user-<uid>.slice     CPUWeight=30, MemoryMax=12G (rek and the rest of eddie win under load)
 # Switches: `sudo sandbox-demo benchwrap on|off` (Caddy, the public path) and the lobby's own (off also stops instances):
 #   sudo -u benchwrap BENCHWRAP_STATE=/home/benchwrap/state BENCHWRAP_LOBBY_PORT=8791 /srv/benchwrap/core/lobby/benchwrap-demo on|off|status
-# Restarting the lobby stops running instances (users get the "stopped" banner and can start it again).
+# Restarting the lobby stops running instances (users get the "stopped" banner; a new start resumes their kept work).
 set -euo pipefail
 HOST=${EDDIE:-eddie}
 ROOT=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 HERE=$ROOT/core/lobby/deploy/eddie
 cd "$ROOT"
-images=0 models=0 caddy=0 setup=0 reporter=0
+images=0 models=0 caddy=0 setup=0 reporter=0 force=0
 for a in "$@"; do case $a in --images) images=1;; --models) models=1;; --caddy) caddy=1;; --setup) setup=1;; --reporter) reporter=1;;
-  *) echo "unknown option $a" >&2; exit 2;; esac; done
+  --force) force=1;; *) echo "unknown option $a" >&2; exit 2;; esac; done
+
+# who is connected: the lobby's state/sessions.json (private, refreshed every 2 s; older than a minute = lobby down)
+sessions=$(ssh "$HOST" 'sudo cat /home/benchwrap/state/sessions.json 2>/dev/null' || true)
+busy=$(python3 -c '
+import json, sys, time
+from datetime import datetime
+try:
+    d = json.loads(sys.argv[1])
+except ValueError:
+    sys.exit(0)
+if time.time() - datetime.fromisoformat(d["at"]).timestamp() > 60:
+    sys.exit(0)
+for i in d["instances"]:
+    if i["users"]:
+        print(f"  {i["id"]}: {i["users"]} connected ({", ".join(i["names"])}), last activity {i["idleSeconds"]} s ago")
+' "$sessions")
+if [ -n "$busy" ]; then
+  echo "connected now (the lobby restart stops their instances; their work is kept for a resume):"; echo "$busy"
+  if [ $force = 0 ]; then echo "refusing: deploy later, or with --force (make deploy FORCE=1)" >&2; exit 1; fi
+  echo "--force: deploying anyway"
+fi
 [ -z "$(git status --porcelain --untracked-files=no)" ] || echo "note: uncommitted changes are NOT deployed (HEAD is)"
 AS_BW='sudo -u benchwrap env XDG_RUNTIME_DIR=/run/user/$(id -u benchwrap)'
 

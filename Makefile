@@ -8,7 +8,7 @@
 #   make check                   what a release requires: versions agree, REUSE, typecheck, backend and lobby tests
 #   make images                  rebuild the Capella and Papyrus puppet images (local :latest)
 #   make push                    check, then push master (refuses a dirty tree or another branch)
-#   make deploy                  deploy HEAD to eddie's demo (restarts the lobby: running instances stop)
+#   make deploy                  deploy HEAD to eddie (lobby restart: instances stop, work kept); lists who is connected and refuses then, unless FORCE=1
 #   make deploy-all              the same with images, reporter relay and Caddy parts
 #   make release                 tag vVERSION, push the tag, watch the release workflow, deploy it to eddie,
 #                                then open the next cycle: make release NEXT=0.3.0 (default: next minor)
@@ -50,13 +50,16 @@ push: check
 	$(clean_master)
 	git push origin master
 
+FORCE ?=
+FORCE_ARG := $(if $(FORCE),--force,)
+
 deploy:
 	$(clean_master)
-	$(DEPLOY)
+	$(DEPLOY) $(FORCE_ARG)
 
 deploy-all: images
 	$(clean_master)
-	$(DEPLOY) --images --reporter --caddy
+	$(DEPLOY) --images --reporter --caddy $(FORCE_ARG)
 
 release: push
 	git fetch -q origin --tags
