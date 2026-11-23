@@ -49,12 +49,18 @@ COPY --from=capella /opt/capella /opt/capella
 # Register the bundles directly in the simpleconfigurator (deterministic; avoids dropins reconciliation at startup).
 # (symbolic name and version from each jar's name: benchwrap.<name>_<Bundle-Version>.jar)
 COPY --from=capella /src/build/benchwrap.*.jar /opt/capella/plugins/
+# Capella's capella.ini names its logback.xml by a path relative to the working directory, so it is never found and
+# logback falls back to DEBUG-everything on the console (JGit floods the journal); use ours, by absolute path.
+COPY tools/capella/docker/logback.xml /opt/capella/configuration/benchwrap-logback.xml
 ARG XMX=3000m
 ARG XMS=256m
 RUN for j in /opt/capella/plugins/benchwrap.*.jar; do n=$(basename "$j" .jar); \
       printf '%s,%s,plugins/%s.jar,4,false\n' "${n%_*}" "${n##*_}" "$n"; done \
       >> /opt/capella/configuration/org.eclipse.equinox.simpleconfigurator/bundles.info \
- && sed -i -e "s/^-Xmx.*/-Xmx${XMX}/" -e "s/^-Xms.*/-Xms${XMS}/" /opt/capella/capella.ini \
+ && sed -i -e "s/^-Xmx.*/-Xmx${XMX}/" -e "s/^-Xms.*/-Xms${XMS}/" \
+      -e 's|^-Dlogback.configurationFile=.*|-Dlogback.configurationFile=/opt/capella/configuration/benchwrap-logback.xml|' \
+      /opt/capella/capella.ini \
+ && grep -qx -- '-Dlogback.configurationFile=/opt/capella/configuration/benchwrap-logback.xml' /opt/capella/capella.ini \
  && printf -- '-XX:G1PeriodicGCInterval=15000\n-XX:MaxHeapFreeRatio=30\n-XX:MinHeapFreeRatio=10\n' >> /opt/capella/capella.ini
 
 # What this image is and contains: our licence and notice, every licence text we refer to, and the list of the
