@@ -7,7 +7,8 @@
  * - the idle warning: "stopping in N s unless someone is active" with "I'm still here" (POST .../keepalive);
  * - after a start: "resumed where you left off" or "started from a fresh copy" (the lobby keeps a stopped instance's
  *   work for a while and resumes it on the next join);
- * - for the stopped banner: whether a new start resumes the kept work.
+ * - for the stopped banner: whether a new start resumes the kept work;
+ * - for the History panel and Undo: when a resume began (resumedAt), before which undo cannot reach.
  */
 import { useEffect, useRef, useState } from "react";
 import { CircleAlert, Info, X } from "lucide-react";
@@ -23,15 +24,60 @@ type Described = {
 };
 
 const POLL_MS = 15000;
+const time = (iso: string) =>
+  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const NOTICE_KEY = "benchwrap.copyNotice"; // set by the lobby's join: the copy the start it caused begins from
+
+/** the latest description (any caller's), for resumedAt: the History panel and the Undo button read it */
+let last: { d: Described; at: number } | null = null;
+const listeners = new Set<() => void>();
 
 const describe = (): Promise<Described | null> =>
   fetch(`${lobbyApi}/models/${encodeURIComponent(modelId!)}`)
     .then((r) => (r.ok ? (r.json() as Promise<Described>) : null))
+    .then((d) => {
+      if (d) {
+        last = { d, at: Date.now() };
+        listeners.forEach((f) => f());
+      }
+      return d;
+    })
     .catch(() => null);
 
-const time = (iso: string) =>
-  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const resumedOf = (d: Described | null | undefined) =>
+  d?.state === "running" && d.copy === "resumed" && d.startedAt
+    ? d.startedAt
+    : null;
+
+/**
+ * When this instance was resumed from kept work (ISO time), or null (a fresh copy, no lobby). The resumed instance
+ * is a new puppet process, so its per-user undo starts empty: what was done before this time can't be undone here
+ * (the model's history still shows it).
+ */
+export async function resumedAt(): Promise<string | null> {
+  if (!modelId) return null;
+  if (last && Date.now() - last.at < POLL_MS) return resumedOf(last.d);
+  return resumedOf(await describe());
+}
+
+/** resumedAt() as state: kept current by the notice's polling. */
+export function useResumedAt(): string | null {
+  const [v, setV] = useState<string | null>(() => resumedOf(last?.d));
+  useEffect(() => {
+    if (!modelId) return;
+    const f = () => setV(resumedOf(last?.d));
+    listeners.add(f);
+    void resumedAt().then(setV);
+    return () => {
+      listeners.delete(f);
+    };
+  }, []);
+  return v;
+}
+
+/** The hint where undo stops: "History before 14:05 (the instance was resumed) can't be undone here". */
+export const resumedHint = (iso: string) =>
+  `History before ${time(iso)} (the instance was resumed) can't be undone here.`;
 
 /** Remember (for the page that opens next) how a start that a join caused begins: resumed or fresh. */
 export function noteCopy(copy: unknown, id: string | null = modelId) {

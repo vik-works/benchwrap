@@ -8,6 +8,7 @@ import { ArrowRight, Check, GitBranch, LocateFixed, Workflow } from 'lucide-reac
 import { api, type HistoryInfo } from './api'
 import { Avatar } from './Avatar'
 import { Incoming } from './Incoming'
+import { resumedHint, useResumedAt } from './InstanceNotice'
 
 type Props = {
   version: number
@@ -30,6 +31,10 @@ export function History({ version, diagramIds, onSelect, onOpenDiagram }: Props)
   const [data, setData] = useState<HistoryInfo | null>(null)
   const [open, setOpen] = useState<string | null>(null)
   const [, tick] = useState(0)
+  /** a resumed instance: the commits before it started can't be undone here (a divider above the first of them) */
+  const resumed = useResumedAt()
+  const resumedT = resumed ? Date.parse(resumed) / 1000 : null
+  const firstBefore = resumedT === null ? -1 : (data?.commits.findIndex((c) => c.time < resumedT) ?? -1)
   useEffect(() => {
     api.history().then(setData).catch(() => {})
   }, [version])
@@ -62,8 +67,14 @@ export function History({ version, diagramIds, onSelect, onOpenDiagram }: Props)
           )}
         </div>
       )}
-      {data.commits.map((c) => (
-        <div key={c.hash} className={`commit${open === c.hash ? ' open' : ''}`}>
+      {data.commits.map((c, i) => (
+        <div key={c.hash} className="commit-wrap">
+        {i === firstBefore && resumed && (
+          <div className="history-resumed small dim" role="note">
+            {resumedHint(resumed)} Undo covers the changes since.
+          </div>
+        )}
+        <div className={`commit${open === c.hash ? ' open' : ''}`}>
           <div className="commit-head" onClick={() => setOpen(open === c.hash ? null : c.hash)}>
             <Avatar name={c.author} size={20} />
             <div className="commit-main">
@@ -83,6 +94,7 @@ export function History({ version, diagramIds, onSelect, onOpenDiagram }: Props)
               ))}
             </div>
           )}
+        </div>
         </div>
       ))}
     </div>

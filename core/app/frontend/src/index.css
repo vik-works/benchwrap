@@ -237,6 +237,7 @@ select.enum { font: inherit; font-size: 12px; padding: 1px 2px; border: 1px soli
 .rte-body a.hlink { color: var(--accent); border-bottom: 1px dotted currentColor; }
 .history { padding: 4px 0; }
 .commit { border-bottom: 1px solid var(--line); }
+.history-resumed { padding: 6px 10px; border-bottom: 1px solid var(--line); border-top: 1px dashed var(--line); background: var(--accent-soft); }
 .commit-head { display: flex; gap: 8px; padding: 7px 10px; cursor: pointer; align-items: flex-start; }
 .commit-head:hover { background: #f6f7f9; }
 .commit.open .commit-head { background: var(--accent-soft); }

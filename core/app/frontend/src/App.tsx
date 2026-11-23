@@ -27,7 +27,7 @@ import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, setInstanceState
 import { Lobby } from './Lobby'
 import { Legal, legalHref, useLegalHash } from './Legal'
 import { ReportIssue } from './ReportIssue'
-import { InstanceNotice, keptTime, useKept } from './InstanceNotice'
+import { InstanceNotice, keptTime, resumedAt, resumedHint, useKept, useResumedAt } from './InstanceNotice'
 import { APP_VERSION } from './version'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
@@ -143,6 +143,8 @@ function Workbench() {
     error: null,
   })
   const [busy, setBusy] = useState<string | null>(null)
+  /** when a resume of kept work began (lobby): Undo cannot reach what was done before */
+  const resumed = useResumedAt()
   const [log, setLog] = useState<string>('')
   const revealToken = useRef(0)
   const [filterDefs, setFilterDefs] = useState<TreeFilter[]>([])
@@ -848,12 +850,13 @@ function Workbench() {
             onClick={() =>
               run('Undo', async () => {
                 const r = await api.undo()
-                return r.undone
-                  ? `undid your change${r.seq != null ? ` #${r.seq}` : ''} (${r.how === 'stack' ? 'it was the latest' : 'exact inverse'})`
-                  : `can't undo: ${r.reason}`
+                if (r.undone) return `undid your change${r.seq != null ? ` #${r.seq}` : ''} (${r.how === 'stack' ? 'it was the latest' : 'exact inverse'})`
+                // a resumed instance is a new puppet: what was done before it started is not in its undo
+                const since = await resumedAt()
+                return `can't undo: ${r.reason}${since ? ` · ${resumedHint(since)}` : ''}`
               })
             }
-            title="Undo your own latest change (refused if someone has changed the same elements since)"
+            title={`Undo your own latest change (refused if someone has changed the same elements since)${resumed ? `. ${resumedHint(resumed)}` : ''}`}
             className="icon-btn"
           >
             <Undo2 size={15} /> <span className="lbl">Undo</span>
