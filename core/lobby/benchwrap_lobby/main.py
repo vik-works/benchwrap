@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
-import json
 import logging
 import mimetypes
 from pathlib import Path
