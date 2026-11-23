@@ -323,6 +323,33 @@ export type AgentApplied = {
   results: { step: number; ok: boolean; id?: string; error?: string; diagram?: string; notShown?: { id: string; name?: string; reason?: string }[]; changes?: number; verified?: boolean }[]
   refs: Record<string, string>
   done: boolean
+  /** a workflow stage's plan that failed half-way: what it did was undone again */
+  rolledBack?: { from: number; to: number; complete: boolean }
+}
+/** The staged assistant workflow (backend workflow.py): stages with their state, the dossier of what was decided. */
+export type WorkflowEntity = { id: string; name: string; type?: string; allocated_to?: string; involved?: boolean; available?: boolean; source?: string; target?: string; diagram?: string; uid?: string }
+export type WorkflowView = {
+  id: string
+  title: string
+  goal: string
+  status: 'open' | 'applied' | 'stopped' | 'done'
+  stage: number
+  current: string | null
+  brief: string | null
+  stages: { id: string; title: string; state: 'done' | 'current' | 'next' | 'skipped' | 'stopped' }[]
+  dossier: {
+    capability: WorkflowEntity | null
+    system: WorkflowEntity | null
+    actors: WorkflowEntity[]
+    functions: WorkflowEntity[]
+    exchanges: WorkflowEntity[]
+    state_machine: WorkflowEntity | null
+    modes: WorkflowEntity[]
+    transitions: WorkflowEntity[]
+    scenarios: WorkflowEntity[]
+    diagrams: WorkflowEntity[]
+    decisions: { stage: string; questions: string[]; answer: string }[]
+  }
 }
 export type AgentVerified = { checks: { step: number; ok: boolean; detail: string }[]; ok: boolean; verdict: string | null }
 
@@ -444,9 +471,12 @@ export const api = {
     diagram: string | null
     selection: string | null
     phase: 'understand' | 'plan'
+    workflow?: string
   }) =>
-    post<AgentPlanResult>('/api/agent/plan', body),
-  agentApply: (steps: AgentStep[]) => post<AgentApplied>('/api/agent/apply', { steps }),
+    post<AgentPlanResult & { request?: string; workflow?: WorkflowView }>('/api/agent/plan', body),
+  agentApply: (steps: AgentStep[], workflow?: string) => post<AgentApplied & { workflow?: WorkflowView }>('/api/agent/apply', { steps, ...(workflow ? { workflow } : {}) }),
+  workflowStart: (body: { preset?: string; goal?: string }) => post<WorkflowView>('/api/agent/workflow', body),
+  workflowAdvance: (id: string, action: 'next' | 'skip' | 'stop') => post<WorkflowView>(`/api/agent/workflow/${encodeURIComponent(id)}/advance`, { action }),
   agentVerify: (body: { request: string; steps: AgentStep[]; applied: AgentApplied }) => post<AgentVerified>('/api/agent/verify', body),
   menu: (t: MenuTarget) => {
     const q = new URLSearchParams({ where: t.where })

@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, CircleAlert, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
-import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified, type ScenarioItem } from './api'
+import { Check, ChevronDown, ChevronRight, CircleAlert, ListChecks, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
+import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified, type ScenarioItem, type WorkflowView } from './api'
+import { WorkflowPanel } from './Workflow'
 
 type Props = {
   diagram: string | null
@@ -37,7 +38,8 @@ function stepLabel(s: AgentStep): string {
 }
 
 type Entry =
-  | { kind: 'user'; text: string }
+  | { kind: 'user'; text: string; sent?: string }
+  | { kind: 'stage'; title: string }
   | { kind: 'answer'; text: string; res: AgentPlanResult }
   | { kind: 'confirm'; res: Extract<AgentPlanResult, { kind: 'confirm' }>; state: 'open' | 'confirmed' | 'corrected' }
   | { kind: 'error'; text: string; res?: AgentPlanResult }
@@ -94,6 +96,10 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   const [info, setInfo] = useState<{ model?: string; label?: string; thinking: boolean; thinkingPhases?: string[]; baseUrl?: string } | null>(null)
   const [infoErr, setInfoErr] = useState<string | null>(null)
   const end = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  /** the staged workflow (workflow.py), if one runs; the conversation the model sees starts at the current stage */
+  const [flow, setFlow] = useState<WorkflowView | null>(null)
+  const [stageFrom, setStageFrom] = useState(0)
 
   useEffect(() => {
     api
@@ -115,7 +121,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
   const history = (es: Entry[]) =>
     es.flatMap((e) =>
       e.kind === 'user'
-        ? [{ role: 'user', content: e.text }]
+        ? [{ role: 'user', content: e.sent ?? e.text }]
         : e.kind === 'answer'
           ? [{ role: 'assistant', content: e.text }]
           : e.kind === 'confirm'
@@ -139,7 +145,7 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     for (let k = es.length - 1; k >= 0; k--) {
       const e = es[k]
       if (e.kind !== 'user' || e.text === 'Confirmed.') continue
-      said.unshift(e.text)
+      said.unshift(e.sent ?? e.text)
       const prev = es[k - 1]
       // a new request, not an answer to an open confirmation or a comment on a plan
       if (!e.text.startsWith('Rejected:') && !(prev && (prev.kind === 'confirm' || prev.kind === 'plan'))) break
@@ -147,17 +153,27 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     return said.join('\nThen: ')
   }
 
-  const say = async (msg: string, phase: 'understand' | 'plan') => {
-    if (!msg || busy) return
+  const say = async (msg: string, phase: 'understand' | 'plan', shown?: string) => {
+    if ((!msg && !flow) || busy) return
     const before = entries
-    setEntries((es) => [...es, { kind: 'user', text: msg }])
+    const k = before.length
+    setEntries((es) => [...es, { kind: 'user', text: shown ?? msg }])
     setBusy(phase)
     try {
-      const res = await api.agentPlan({ message: msg, history: history(before), diagram, selection: selectedId, phase })
+      const res = await api.agentPlan({
+        message: msg,
+        history: history(flow ? before.slice(stageFrom) : before),
+        diagram,
+        selection: selectedId,
+        phase,
+        ...(flow ? { workflow: flow.id } : {}),
+      })
+      if (res.workflow) setFlow(res.workflow)
+      const sent: Entry = { kind: 'user', text: shown ?? msg, ...(res.request ? { sent: res.request } : {}) }
       setEntries((es) => [
-        ...es,
+        ...es.map((e, j) => (j === k ? sent : e)),
         res.kind === 'plan'
-          ? { kind: 'plan', request: lastRequest([...before, { kind: 'user', text: msg }]), res, state: 'proposed' }
+          ? { kind: 'plan', request: lastRequest([...(flow ? before.slice(stageFrom) : before), sent]), res, state: 'proposed' }
           : res.kind === 'confirm'
             ? { kind: 'confirm', res, state: 'open' }
             : res.kind === 'answer'
@@ -201,7 +217,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     if (e.kind !== 'plan') return
     update(i, { state: 'applying' })
     try {
-      const applied = await api.agentApply(e.res.plan.steps)
+      const applied = await api.agentApply(e.res.plan.steps, flow?.id)
+      if (applied.workflow) setFlow(applied.workflow)
       update(i, { applied, state: 'verifying' })
       onChanged(`assistant: applied ${applied.results.filter((r) => r.ok).length}/${e.res.plan.steps.length} steps`)
       const firstNew = applied.results.find((r) => r.ok && r.id)?.id
@@ -213,6 +230,39 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
     }
   }
 
+  /** run the current stage: its brief with the dossier (the backend composes the request) */
+  const runStage = (f: WorkflowView | null = flow) => {
+    if (!f?.brief) return
+    void say('', 'understand', `${f.stages[f.stage].title}: ${f.brief}`)
+  }
+  const startShowcase = async () => {
+    try {
+      const f = await api.workflowStart({ preset: 'stream-cloud-video' })
+      setFlow(f)
+      setEntries([{ kind: 'stage', title: `${f.title} · step 1: ${f.stages[0].title}` }])
+      setStageFrom(1)
+    } catch (err) {
+      setEntries((es) => [...es, { kind: 'error', text: String(err).replace(/^Error: /, '') }])
+    }
+  }
+  const checkpoint = async (action: 'next' | 'skip' | 'stop') => {
+    if (!flow) return
+    try {
+      const f = await api.workflowAdvance(flow.id, action)
+      setFlow(f)
+      if (f.status === 'open') {
+        setStageFrom(entries.length + 1)
+        setEntries((es) => [...es, { kind: 'stage', title: `step ${f.stage + 1}: ${f.stages[f.stage].title}` }])
+      } else {
+        setEntries((es) => [...es, { kind: 'stage', title: f.status === 'done' ? 'workflow finished' : 'workflow stopped' }])
+      }
+    } catch (err) {
+      setEntries((es) => [...es, { kind: 'error', text: String(err).replace(/^Error: /, '') }])
+    }
+  }
+  /** nothing asked yet in the current stage */
+  const fresh = !!flow && !entries.slice(stageFrom).some((e) => e.kind === 'user')
+
   return (
     <div className="assistant">
       <div className="assistant-bar">
@@ -221,12 +271,21 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
           {info ? (info.label ? info.label : `${info.model ?? 'language model'}${info.thinking ? ' · thinking' : ''}`) : infoErr ? 'assistant unavailable' : '…'}
         </span>
         <span className="spacer" />
-        {entries.length > 0 && (
-          <button className="plain small" onClick={() => setEntries([])} title="Start over">
+        {!flow && (
+          <button className="plain small" disabled={!!busy} onClick={() => void startShowcase()} title="A guided, step-by-step workflow: capability, actors, functions, exchanges, modes, scenarios, diagram">
+            <ListChecks size={12} /> showcase
+          </button>
+        )}
+        {(entries.length > 0 || flow) && (
+          <button className="plain small" onClick={() => { setEntries([]); setFlow(null); setStageFrom(0) }} title="Start over">
             clear
           </button>
         )}
       </div>
+      {flow && (
+        <WorkflowPanel flow={flow} busy={!!busy} fresh={fresh} onAction={(a) => void checkpoint(a)} onRun={() => runStage()}
+          onChange={() => input.current?.focus()} onSelect={onSelect} onOpenDiagram={onOpenDiagram} />
+      )}
       <div className="assistant-log">
         {entries.length === 0 && (
           <div className="muted small assistant-hint">
@@ -237,6 +296,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
         {entries.map((e, i) =>
           e.kind === 'user' ? (
             <div key={i} className="msg user">{e.text}</div>
+          ) : e.kind === 'stage' ? (
+            <div key={i} className="wf-divider small">{e.title}</div>
           ) : e.kind === 'answer' ? (
             <div key={i} className="msg bot">
               {e.text}
@@ -265,13 +326,16 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
       </div>
       <div className="assistant-input">
         <textarea
+          ref={input}
           value={text}
           placeholder={
             entries.length && entries[entries.length - 1].kind === 'confirm' && (entries[entries.length - 1] as { state: string }).state === 'open'
               ? 'Answer or correct…'
               : entries.length && entries[entries.length - 1].kind === 'plan' && (entries[entries.length - 1] as { state: string }).state === 'proposed'
                 ? 'What should the plan do differently?'
-                : 'What should change?'
+                : flow?.status === 'applied'
+                  ? 'What should change in this step?'
+                  : 'What should change?'
           }
           rows={2}
           onChange={(e) => setText(e.target.value)}
@@ -418,6 +482,9 @@ function PlanCard({ e, onApprove, onReject, onSelect, onOpenDiagram }: { e: Extr
         </div>
       )}
       {e.state === 'rejected' && <div className="muted small">rejected{e.comment ? `: “${e.comment}”` : ''}; nothing changed</div>}
+      {e.applied?.rolledBack && (
+        <div className="muted small">Applying stopped at a failed step; what the plan had done was taken back. Say what to change below.</div>
+      )}
       {e.state === 'done' && e.verified && (
         <div className={'plan-verdict ' + (e.verified.ok ? 'ok' : 'bad')}>
           {e.verified.ok ? <Check size={13} /> : <CircleAlert size={13} />} {e.verified.ok ? 'Verified' : 'Not verified'}
