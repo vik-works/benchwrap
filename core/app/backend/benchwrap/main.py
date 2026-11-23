@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import elk_layout  # noqa: E402  (the same builder the round-trip test scripts use)
 
 from .historian import Historian  # noqa: E402
-from . import adapters, agent, persist, scenario_dsl, workflow  # noqa: E402
+from . import adapters, agent, persist, requestlog, scenario_dsl, workflow  # noqa: E402
 from .adapters.base import NOT_HANDLED, Adapter, http_error, no_route  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
@@ -1592,3 +1592,5 @@ class PublicGuard:
 
 
 app.add_middleware(PublicGuard)
+# outermost (added last): it sees the public guard's refusals too
+app.add_middleware(requestlog.RequestLog)

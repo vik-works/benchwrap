@@ -65,10 +65,13 @@ storage so that you need not enter it again, and it is sent with your requests t
 same model see it next to your mouse pointer, your selection and your changes. Each change is recorded in the model
 copy's change history (a git repository) with your display name as author, the time and the elements changed.
 
-`text2` — Each model in the demo is a temporary copy. The copy, its change history and everything entered into it are
-deleted when the instance stops: 15 minutes after the last visitor has left, or earlier if we restart or switch off
-the demo. As long as visitors keep using an instance, it keeps running. The next visitor starts from the original
-sample model. We do not keep backups of the copies.
+`text2` — Each model in the demo is a temporary copy. **[changed 2026-11-23: kept for a resume, change log archived]**
+An instance stops 30 minutes after it was last used; the copy, its change history and everything entered into it are
+then kept for 6 hours, so that a visitor who comes back within that time continues where they left off, and are
+deleted after that (or earlier, when a visitor starts from a fresh copy), and in any case 24 hours after the copy was
+made. A summary of the change history (who changed which files when, with the display names) is kept in the demo's
+logs for 14 days. The next visitor after that starts from the original sample model. We do not keep backups of the
+copies.
 
 `text3` — To count the visitors of a model and to show your live pointer, your browser tab also sends a random
 identifier, which is generated per tab and kept in the tab's session storage only.
@@ -85,7 +88,8 @@ parts of the model the assistant reads to answer are sent from the demo server t
 another computer operated by us on our own premises in Germany **[verify: location of the GPU machine]**. No external
 AI provider is involved, and the data is not used to train models. That computer records only that a request was
 processed (time, duration), not its content **[verify]**. The conversation is kept only in your browser tab; it is not
-stored on the server and ends when you close or reload the tab. Changes the assistant proposes are made only after
+stored on the server (except for the short excerpt in the request log, see "Server logs" **[changed 2026-11-23]**) and
+ends when you close or reload the tab. Changes the assistant proposes are made only after
 you approve them; they then become part of the model copy like your own changes ("Your name and your edits").
 
 `text2` — The assistant's answers are generated automatically and can be wrong. Please do not enter personal data in
@@ -107,7 +111,10 @@ longer than rek's 14; shorten, or justify, e.g. by abuse investigations of a pub
 you signed in, your email address. This log is deleted after 14 days **[verify: eddie's journald retention
 (MaxRetentionSec=14day) applies to the benchwrap user's journal too]**. The programs that serve the individual models
 log requests without your IP address **[verify: they see the tunnel address only; and bound their log files, see the
-gap list]**.
+gap list]**. **[changed 2026-11-23: request log of the model servers]** For changes and for the modelling assistant
+they record the time, the address requested, the result, a random identifier of your browser tab and your display
+name; for the assistant also the first 300 characters of what you asked it and the kinds of change it proposed. These
+logs are deleted after 14 days.
 
 `text3` — To protect the demo against overload, it limits the number of requests per IP address. For this, IP
 addresses are kept in the server's working memory only, for a few minutes at most, and are not written anywhere.
@@ -185,11 +192,13 @@ Speicher Ihres Browsers abgelegt, damit Sie ihn nicht erneut eingeben müssen, u
 Änderungen. Jede Änderung wird in der Änderungshistorie der Modellkopie (einem Git-Repository) mit Ihrem Anzeigenamen
 als Urheber, dem Zeitpunkt und den geänderten Elementen festgehalten.
 
-`text2` — Jedes Modell der Demo ist eine vorübergehende Kopie. Die Kopie, ihre Änderungshistorie und alles, was darin
-eingegeben wurde, werden gelöscht, sobald die Instanz endet: 15 Minuten, nachdem der letzte Besucher sie verlassen
-hat, oder früher, wenn wir die Demo neu starten oder abschalten. Solange Besucher eine Instanz nutzen, läuft sie
-weiter. Der nächste Besucher beginnt wieder mit dem ursprünglichen Beispielmodell. Sicherungskopien der Kopien legen
-wir nicht an.
+`text2` — Jedes Modell der Demo ist eine vorübergehende Kopie. **[geändert 2026-11-23]** Eine Instanz endet 30 Minuten
+nach ihrer letzten Nutzung; die Kopie, ihre Änderungshistorie und alles, was darin eingegeben wurde, werden dann noch
+6 Stunden aufbewahrt, damit ein Besucher, der in dieser Zeit zurückkommt, dort weitermachen kann, wo er aufgehört hat,
+und danach gelöscht (oder früher, wenn ein Besucher mit einer frischen Kopie beginnt), in jedem Fall 24 Stunden,
+nachdem die Kopie angelegt wurde. Eine Zusammenfassung der Änderungshistorie (wer wann welche Dateien geändert hat,
+mit den Anzeigenamen) bleibt 14 Tage in den Protokollen der Demo. Der nächste Besucher danach beginnt wieder mit dem
+ursprünglichen Beispielmodell. Sicherungskopien der Kopien legen wir nicht an.
 
 `text3` — Um die Besucher eines Modells zu zählen und Ihren Mauszeiger live anzuzeigen, sendet Ihr Browser-Tab
 außerdem eine zufällige Kennung, die je Tab erzeugt und nur im Sitzungsspeicher des Tabs abgelegt wird.
@@ -207,7 +216,8 @@ Demo-Server an ein Sprachmodell übermittelt, das auf einem weiteren von uns bet
 Räumlichkeiten in Deutschland läuft **[verify]**. Externe KI-Anbieter sind nicht beteiligt, und die Daten werden nicht
 zum Training von Modellen verwendet. Dieser Rechner protokolliert nur, dass eine Anfrage verarbeitet wurde (Zeitpunkt,
 Dauer), nicht deren Inhalt **[verify]**. Das Gespräch wird nur in Ihrem Browser-Tab gehalten; es wird nicht auf dem
-Server gespeichert und endet, wenn Sie den Tab schließen oder neu laden. Vom Assistenten vorgeschlagene Änderungen
+Server gespeichert (bis auf den kurzen Auszug im Anfrageprotokoll, siehe „Server-Logfiles“ **[geändert 2026-11-23]**)
+und endet, wenn Sie den Tab schließen oder neu laden. Vom Assistenten vorgeschlagene Änderungen
 werden erst ausgeführt, wenn Sie sie bestätigen; sie werden dann wie Ihre eigenen Änderungen Teil der Modellkopie.
 
 `text2` — Die Antworten des Assistenten werden automatisch erzeugt und können fehlerhaft sein. Bitte geben Sie in
@@ -226,6 +236,10 @@ Fehlerbehebung. Sie werden nach 90 Tagen gelöscht. **[decide]**
 `text2` — Zusätzlich hält das Dienstprotokoll der Demo fest, wann ein Modell geöffnet wird, mit Ihrer IP-Adresse und,
 falls Sie angemeldet sind, Ihrer E-Mail-Adresse. Dieses Protokoll wird nach 14 Tagen gelöscht **[verify]**. Die
 Programme, die die einzelnen Modelle bereitstellen, protokollieren Anfragen ohne Ihre IP-Adresse **[verify]**.
+**[geändert 2026-11-23]** Für Änderungen und für den Modellierungsassistenten halten sie die Zeit, die angefragte
+Adresse, das Ergebnis, eine zufällige Kennung Ihres Browser-Tabs und Ihren Anzeigenamen fest; beim Assistenten auch die
+ersten 300 Zeichen Ihrer Anfrage und die Arten der vorgeschlagenen Änderungen. Diese Protokolle werden nach 14 Tagen
+gelöscht.
 
 `text3` — Zum Schutz vor Überlastung begrenzt die Demo die Zahl der Anfragen je IP-Adresse. Dafür werden
 IP-Adressen nur im Arbeitsspeicher des Servers gehalten, höchstens einige Minuten lang, und nirgends gespeichert.
