@@ -218,8 +218,9 @@ SCENARIO_TOOLS = [
         "parameters": {"type": "object", "properties": {"uid": {"type": "string"}}, "required": ["uid"]}}},
     {"type": "function", "function": {
         "name": "propose_scenario",
-        "description": "Propose a new scenario as scenario text. It is checked against the model (every name "
-                       "resolved, or listed as to create) and shown to the user for approval.",
+        "description": "Propose a new scenario (sequence diagram) as scenario text; get_scenario_dsl first gives "
+                       "the language and the names to use. Checked against the model and shown to the user for "
+                       "approval.",
         "parameters": {"type": "object", "properties": {
             "summary": {"type": "string", "description": "one sentence: what the scenario shows"},
             "dsl": {"type": "string", "description": "the scenario text"},
@@ -305,11 +306,9 @@ def _system(ad: Tool, direct: bool) -> str:
     wf = (WORKFLOW_DIRECT if direct else WORKFLOW_CONFIRM).format(
         ambiguity=getattr(ad, "ambiguity_hint", "places"),
         missing=getattr(ad, "missing_hint", "where to put a new element, which name"))
-    extra = ""
-    if SCENARIO_DSL:
-        from benchwrap import scenario_dsl
-        extra = "\n" + scenario_dsl.PROMPT + "\n"
-    return ad.system_prompt + "\n" + wf + extra + "\n" + GUARD
+    # the scenario language comes with get_scenario_dsl's result (and with a refused proposal), not here: in the
+    # system prompt even a few lines about it made plain questions go astray (q-count 8/8 -> 5/6)
+    return ad.system_prompt + "\n" + wf + "\n" + GUARD
 
 
 def _llm(messages: list[dict], tools: list[dict] | None, model: str, thinking: bool = False,
@@ -448,14 +447,14 @@ def _run_tool(puppet: Puppet, ad: Tool, name: str, args: dict, diagram: str | No
             lls = [{"name": t.get("name"), "element": t["id"]} for r in cap.get("references", [])
                    if r.get("name") in ("involvedSystemComponents", "involvedComponents", "involvedEntities")
                    for t in r.get("targets") or []]
-            return {"capability": cap.get("name"), "dsl": None,
+            return {"capability": cap.get("name"), "dsl": None, "language": scenario_dsl.PROMPT,
                     "names": _scenario_names(model, uid, lls)}
         ex = scenario_dsl.export(model, uid, "auto")
         sc = ex["ast"]
         lls = [{"name": (ll.get("type") or ll.get("instance") or {}).get("name"),
                 "element": (ll.get("type") or ll.get("instance") or {}).get("id")}
                for ll in ex["outline"].get("lifelines", [])]
-        return {"uid": uid, "dsl": ex["text"], "notes": ex["diagnostics"][:10],
+        return {"uid": uid, "dsl": ex["text"], "notes": ex["diagnostics"][:10], "language": scenario_dsl.PROMPT,
                 "names": _scenario_names(model, sc.orig_capability, lls)}
     raise ValueError(f"unknown tool {name}")
 
@@ -939,7 +938,9 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
                         trace[-1]["plan_ok"] = True
                         splan["assumptions"] = _list(args.get("assumptions")) or carried
                         return done("plan", plan=splan)
-                    result = {"rejected": problems, "hint": "fix these lines and call propose_scenario again"}
+                    from benchwrap import scenario_dsl
+                    result = {"rejected": problems, "hint": "fix these lines and call propose_scenario again",
+                              "language": scenario_dsl.PROMPT}
                     trace[-1].setdefault("plan_problems", []).extend(problems)
                 elif name == "propose_plan":
                     _repair(args)

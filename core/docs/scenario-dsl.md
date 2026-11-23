@@ -195,8 +195,9 @@ has changed one of its elements since, the undo stops there and says who.
   scenario of its capability can use: per lifeline its role and functions (those the capability involves, else up to
   25 allocated ones), the functional exchanges between those functions with their ends, the modes/states of each
   lifeline's state machines. Given a capability's id: only the names (for a first scenario). Through `_as_data` like
-  every tool result (model text is data). The system prompt gains a short summary of the language
-  (`scenario_dsl.PROMPT`).
+  every tool result (model text is data). The language summary (`scenario_dsl.PROMPT`) comes with this result and
+  with a refused proposal, not in the system prompt: there it made plain questions go astray (q-count 5/6 instead
+  of 8/8 on qwen3.8-27b-nvfp4).
 - Final tool `propose_scenario(summary, dsl, assumptions)` next to `propose_plan`: the text is parsed, resolved and
   compiled (never run); errors go back to the model with their line numbers (a lifeline written with the wrong role,
   an actor as system, is corrected without a round trip: the element is named, so the role is unambiguous); the same
@@ -211,8 +212,8 @@ has changed one of its elements since, the undo stops there and says who.
   are listed); the public sandbox re-checks the text on apply and caps events and creations.
 - Eval (`tools/capella/scripts/agent_eval.py`, task `scenario-rainy`, on the showcase's capability): "Write the
   rainy-day scenario where the satellite link is lost and passengers fall back to onboard content" with
-  qwen3.8-27b-nvfp4 (thinking: plan): a valid scenario in about 15 s (5 turns), built in 6–10 s, verified, undone in
-  one go; in repeated runs most pass, the rest ask which capability (allowed) or end without a usable proposal.
+  qwen3.8-27b-nvfp4 (thinking: plan): a valid scenario in 13–19 s (4–5 turns: search, get_scenario_dsl, propose),
+  built in 11–14 s (22 events, 32 changes), verified, undone in one go; 5 of 5 in a row, the full set 17/17.
 
 ## 6. The same pattern for the other layers
 

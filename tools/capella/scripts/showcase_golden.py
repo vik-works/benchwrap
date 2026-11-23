@@ -24,8 +24,9 @@ Each step prints what it did, how long it took and how many HTTP calls it needed
   missing     not possible with the routes; what operation is missing is recorded
 The report (step, status, mechanism, calls, ms, missing) goes to <out>/showcase_report.json; diagrams as SVG.
 
-Needs the puppet's ordered scenario tools (SequenceOps: after=/cover= on /tool, and pick= answering Capella's
-selection dialogs); with an older puppet the scenario steps are reported as missing.
+The scenarios (steps 11, 12) are core/docs/scenarios/stream-cloud-video-*.scn, built by the backend's
+/api/scenario/build (Capella's ordered scenario tools through the puppet's SequenceOps, /scenarioCondition for guards
+and conditions) and verified by the round trip; --until 10 stops before them.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ OUT = Path(sys.argv[sys.argv.index("--out") + 1]) if "--out" in sys.argv else Pa
 SAVE = "--no-save" not in sys.argv
 # --until N: stop after step N (e.g. 10: capability, actors, functions, exchanges, modes; no scenarios, no save)
 UNTIL = int(sys.argv[sys.argv.index("--until") + 1]) if "--until" in sys.argv else None
+SCENARIOS = Path(__file__).resolve().parents[3] / "core" / "docs" / "scenarios"
 HEADERS = {"Content-Type": "application/json", "X-Client-Id": "showcase-golden", "X-User": "showcase%20(golden)"}
 
 CAPABILITY = "Stream Video from a Cloud Provider"
@@ -187,13 +189,6 @@ def refs(id: str, name: str) -> list[dict]:
 
 def views(uid: str) -> list[dict]:
     return get(f"/api/diagram/{uid}/map")["elements"]
-
-
-def view_of(uid: str, semantic: str, kind: str | None = None) -> str | None:
-    for e in views(uid):
-        if (e.get("semanticId") == semantic or e.get("targetId") == semantic) and (kind is None or e["kind"] == kind):
-            return e["uid"]
-    return None
 
 
 def tool(uid: str, name: str, **kw) -> dict:
@@ -389,102 +384,31 @@ def main() -> int:
     if UNTIL is not None and UNTIL <= 10:
         return report(t_all)
 
-    def scenario(key: str, name: str) -> tuple[str, str]:
-        found = find(name, "Scenario")
-        sc = found["id"] if found else create(ids["cap"], "Scenario", name)
-        post("/api/set", {"id": sc, "feature": "kind", "value": "DATA_FLOW", "force": True})
-        uid = diagrams[key] = new_diagram(sc, "Component Exchanges Scenario", name)
-        return sc, uid
+    def build(key: str, file: str) -> None:
+        """A scenario from its text (core/docs/scenarios/*.scn): POST /api/scenario/build validates it against the
+        model, builds it with Capella's own scenario tools and compares it, exported again, with the text."""
+        text = (SCENARIOS / file).read_text(encoding="utf-8")
+        r = post("/api/scenario/build", {"text": text})
+        if not r.get("ok"):
+            raise RuntimeError(r.get("error"))
+        diagrams[key], ids["sc_" + key.split("_")[-1]] = r["uid"], r["scenario"]
+        v = r.get("verified") or {}
+        Step.current.note(f"{r['steps']} steps, {r['group']['changes']} changes, {r['ms']} ms; round trip "
+                          + ("identical" if v.get("ok") else f"DIFFERS: {v.get('diffs')} {v.get('event_diffs')}"))
+        if not v.get("ok"):
+            Step.current.status = "failed"
+        Step.current.via("POST /api/scenario/build {text} (validate, compile to Capella's scenario tools, build, "
+                         "export again and compare)")
+        rows = get(f"/api/diagram/{r['uid']}/scenario")["rows"]
+        Step.current.note("outline: " + " | ".join(("  " * x.get("depth", 0)) + (x.get("name") or x.get("op") or
+                                                   (x.get("what") or {}).get("name") or x["k"])
+                                                   for x in rows if x["k"] in ("message", "open", "operand", "state")))
 
-    def lifelines(uid: str, parts: list[str]) -> dict[str, str]:
-        """Instance roles for the actors' parts (the system's comes with the diagram); the default-execution view
-        of each lifeline by component id (what a message starts and ends on)."""
-        tool(uid, "actors", show=parts)
-        out = {}
-        for ll in get(f"/api/diagram/{uid}/scenario")["lifelines"]:
-            out[ll["type"]["id"]] = ll["views"][1]
-            out["ir_" + ll["type"]["id"]] = ll["id"]
-        return out
+    with Step("11", "Sunny-day exchange scenario (ES) from its text") as s:
+        build("es_sunny", "stream-cloud-video-sunny.scn")
 
-    def message(uid: str, ll: dict, fe: str, after: str | None = None) -> str:
-        """A message carrying exchange fe, after event `after` (default: at the end). Returns the id to put the
-        next message after: the execution the message opens (Capella: an asynchronous call starts one on the
-        receiver), else the message."""
-        src_fn, tgt_fn = EXCHANGES[fe][1], EXCHANGES[fe][2]
-        own = lambda f: ids["system"] if FUNCTIONS[f][1] == "system" else ids[FUNCTIONS[f][1]]  # noqa: E731
-        before = {x["id"] for x in get(f"/api/diagram/{uid}/scenario")["rows"] if x["k"] == "message"}
-        tool(uid, "functional.exchange", source=ll[own(src_fn)], target=ll[own(tgt_fn)],
-             pick=[ids["fe_" + fe]], after=after)
-        rows = get(f"/api/diagram/{uid}/scenario")["rows"]
-        new = [x for x in rows if x["k"] == "message" and x["id"] not in before]
-        if not new:
-            raise RuntimeError(f"no message for {fe}")
-        opens = new[0].get("opens") or []
-        return opens[0]["execution"] if opens else new[0]["id"]
-
-    def parts_of(keys):
-        out = []
-        for k in keys:
-            p = [t for t in refs(ids[k], "representingParts")]
-            out.append(p[0]["id"])
-        return out
-
-    with Step("11", "Sunny-day exchange scenario (ES) under the capability") as s:
-        s.status = "workaround"
-        s.missing = ("new diagram from a menu that creates its target: “New Diagram / Table… ▸ Exchange Scenario” "
-                     "on the capability creates Scenario + ES in one go; /menuRun refuses newDiagram items, "
-                     "/createDiagram needs the Scenario first")
-        sc, uid = scenario("es_sunny", "[ES] Stream Video (sunny day)")
-        ids["sc_sunny"] = sc
-        s.via("POST /api/menu/run Add Capella Element ▸ Scenario + /api/set kind=DATA_FLOW + POST /api/diagrams "
-              "kind=Component Exchanges Scenario")
-        ll = lifelines(uid, parts_of(["passenger", "cloud"]))
-        s.via("POST /api/diagram/{es}/tool actors (Insert/Remove lifelines, show=part ids)")
-        for fe in ["select", "request", "video", "display"]:
-            message(uid, ll, fe)
-        s.via("POST /api/diagram/{es}/tool functional.exchange source/target=lifeline executions pick=exchange "
-              "(appended; NEW: ordered tools + selection-dialog answer)")
-        rows = get(f"/api/diagram/{uid}/scenario")["rows"]
-        s.note("messages: " + " -> ".join(x["name"] for x in rows if x["k"] == "message"))
-
-    with Step("12", "Rainy-day exchange scenario with ALT (link available / link lost -> onboard content)") as s:
-        s.status = "workaround"
-        s.missing = "as 11 (Scenario first, then the diagram)"
-        sc, uid = scenario("es_rainy", "[ES] Stream Video (rainy day: link lost)")
-        ids["sc_rainy"] = sc
-        ll = lifelines(uid, parts_of(["passenger", "cloud", "starlink"]))
-        message(uid, ll, "select")
-        message(uid, ll, "link")
-        cover = [ll["ir_" + ids["system"]], ll["ir_" + ids["passenger"]], ll["ir_" + ids["cloud"]]]
-        r = tool(uid, "alt", cover=cover)
-        cf = next(a["targetId"] for a in r["added"] if a.get("targetType") == "CombinedFragment")
-        op1 = next(a["targetId"] for a in r["added"] if a.get("targetType") == "InteractionOperand")
-        s.via("POST /api/diagram/{es}/tool alt cover=instance roles (NEW)")
-        rename(op1, "link available")
-        m = message(uid, ll, "request", after=op1)
-        m = message(uid, ll, "video", after=m)
-        message(uid, ll, "display", after=m)
-        cf_view = view_of(uid, cf)
-        r = tool(uid, "operand", container=cf_view)
-        op2 = next(a["targetId"] for a in r["added"] if a.get("targetType") == "InteractionOperand")
-        rename(op2, "link lost: onboard content")
-        s.via("POST /api/diagram/{es}/tool operand container=fragment view (NEW)")
-        after = op2
-        try:
-            had = {x["id"] for x in get(f"/api/diagram/{uid}/scenario")["rows"]}
-            tool(uid, "state.mode", container=ll[ids["system"]], pick=[ids["mode_Offline"]], after=op2)
-            after = next((x["id"] for x in get(f"/api/diagram/{uid}/scenario")["rows"]
-                          if x["id"] not in had and x["k"] not in ("end", "close")), op2)
-            s.via("POST /api/diagram/{es}/tool state.mode container=system execution pick=mode after=operand (NEW)")
-        except (HttpError, RuntimeError) as e:
-            s.note(f"state fragment Offline not created: {str(e)[:200]}")
-        message(uid, ll, "onboard", after=after)
-        s.via("messages inside operands: after=<operand id> / after=<previous message id> (NEW)")
-        rows = get(f"/api/diagram/{uid}/scenario")["rows"]
-        s.note("outline: " + " | ".join(("  " * x.get("depth", 0)) + (x.get("name") or x.get("op") or x["k"])
-                                       for x in rows if x["k"] in ("message", "open", "operand", "state", "close")))
-        s.note("operand guards as operand names: a guard is a Constraint with an OpaqueExpression (containment), "
-               "out of /set's reach")
+    with Step("12", "Rainy-day exchange scenario with ALT (link degraded / link lost -> onboard content), modes, guards") as s:
+        build("es_rainy", "stream-cloud-video-rainy.scn")
 
     with Step("13", "Capability SAB: insert what the scenarios use (accelerator), ELK layout, SVG") as s:
         sab2 = diagrams["sab_ctx"] = new_diagram(ids["system"], "System Architecture Blank",
