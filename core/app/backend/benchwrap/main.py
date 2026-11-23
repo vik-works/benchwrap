@@ -33,7 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import elk_layout  # noqa: E402  (the same builder the round-trip test scripts use)
 
 from .historian import Historian  # noqa: E402
-from . import adapters, agent, scenario_dsl  # noqa: E402
+from . import adapters, agent, scenario_dsl, workflow  # noqa: E402
 from .adapters.base import NOT_HANDLED, Adapter, http_error, no_route  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
@@ -893,19 +893,76 @@ def _assistant_ready() -> None:
         raise HTTPException(503, "the assistant's language model is not reachable right now")
 
 
+def _workflow(body: dict, x_user: str | None) -> dict | None:
+    """The staged workflow a request belongs to (body.workflow), the user's own."""
+    if not body.get("workflow"):
+        return None
+    try:
+        return workflow.get(str(body["workflow"]), _owner(x_user))
+    except KeyError:
+        raise HTTPException(404, "no such workflow (the backend restarted, or it is someone else's)") from None
+
+
 @app.post("/api/agent/plan")
-def agent_plan(body: dict):
-    """Understand, discover (read-only tools), propose a checked plan; or answer / ask back in text."""
+def agent_plan(body: dict, x_user: str | None = Header(None)):
+    """Understand, discover (read-only tools), propose a checked plan; or answer / ask back in text. With workflow:
+    the message is the human's word in the workflow's current stage (empty: the stage's brief), sent with the
+    dossier (workflow.py)."""
     _assistant_ready()
     history = body.get("history") or []
     if PUBLIC:  # a bounded conversation, the deployment's model and thinking setting
         history = history[-20:]
-    r = agent.plan(puppet, tool(), body["message"], history, body.get("diagram"), body.get("selection"),
+    wf = _workflow(body, x_user)
+    message = body.get("message") or ""
+    if wf is not None:
+        if wf["status"] not in ("open", "applied"):
+            raise HTTPException(409, f"the workflow is {wf['status']}")
+        workflow.answered(wf, message)
+        workflow.refresh(puppet, wf)
+        revising = wf["status"] == "applied"  # "change X" after the stage's plan was applied: still this stage
+        if revising:
+            wf["status"] = "open"
+        if (body.get("phase") or "understand") == "understand":
+            message = workflow.request(wf, message, revising)
+    r = agent.plan(puppet, tool(), message, history, body.get("diagram"), body.get("selection"),
                    None if PUBLIC else body.get("model"), body.get("phase") or "understand",
                    None if PUBLIC else body.get("thinking"))
+    if wf is not None:
+        workflow.asked(wf, r)
+        r["request"] = message  # what the stage asked (the history's user turn, the verifier's request)
+        r["workflow"] = workflow.view(wf)
     if PUBLIC:  # the deployment's model stays its business
         r.pop("model", None)
     return r
+
+
+@app.post("/api/agent/workflow")
+def workflow_start(body: dict, x_user: str | None = Header(None)):
+    """A staged assistant workflow ({preset} or {goal}): capability, actors, functions, exchanges, modes, scenarios,
+    diagram, each one approved by the human, with a dossier of what was decided (workflow.py)."""
+    try:
+        wf = workflow.start(_owner(x_user), body.get("preset"), body.get("goal"))
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return workflow.view(wf)
+
+
+@app.get("/api/agent/workflow/{id}")
+def workflow_get(id: str, x_user: str | None = Header(None)):
+    wf = _workflow({"workflow": id}, x_user)
+    workflow.refresh(puppet, wf)
+    return workflow.view(wf)
+
+
+@app.post("/api/agent/workflow/{id}/advance")
+def workflow_advance(id: str, body: dict, x_user: str | None = Header(None)):
+    """The checkpoint between stages: {action: next | skip | stop}."""
+    wf = _workflow({"workflow": id}, x_user)
+    try:
+        workflow.advance(wf, str(body.get("action") or "next"))
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from None
+    return workflow.view(wf)
 
 
 @app.post("/api/agent/apply")
@@ -923,7 +980,23 @@ def agent_apply(body: dict, x_client_id: str | None = Header(None), x_user: str 
     refused = _locked_by_other(ids, x_client_id)
     if refused:
         return refused
-    return agent.apply(puppet, tool(), steps, x_client_id, x_user, compose=compose_diagram, scenario=build_scenario)
+    wf = _workflow(body, x_user)
+    seq0 = _feed_seq() if wf is not None and x_user else None
+    applied = agent.apply(puppet, tool(), steps, x_client_id, x_user, compose=compose_diagram, scenario=build_scenario)
+    if wf is not None:
+        if not applied.get("done") and seq0 is not None:
+            # a workflow stage is all or nothing: what the failed plan did is taken back, so that the revised plan
+            # starts from where the stage began (and does not create its elements twice)
+            seq1 = _feed_seq()
+            if seq1 > seq0:
+                r = puppet("POST", "/undoMine", client_id=x_client_id, user=x_user, **{"from": seq0 + 1, "to": seq1})
+                applied["rolledBack"] = {"from": seq0 + 1, "to": seq1, "complete": bool(r.get("complete")),
+                                         "how": r.get("how")}
+                groups = undo_groups.get(_owner(x_user)) or []
+                groups[:] = [g for g in groups if not (g[0] >= seq0 + 1 and g[1] <= seq1)]
+        workflow.record(puppet, wf, steps, applied)
+        applied["workflow"] = workflow.view(wf)
+    return applied
 
 
 @app.post("/api/agent/verify")

@@ -1,0 +1,363 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""A staged assistant workflow with the human in the loop: capability -> actors -> functions -> exchanges -> modes ->
+sunny-day scenario -> rainy-day scenario -> architecture diagram.
+
+Each stage is one ordinary assistant request (agent.plan with the stage's brief): it looks things up, proposes a plan
+(or a scenario), the human approves, rejects with a comment, or answers questions; apply, verify and undo are the
+assistant's own. Nothing here mutates the model: the stages only compose requests and record what was applied.
+
+The dossier is what was decided so far (the capability, actors, functions with their allocation, exchanges, modes,
+scenarios, diagrams, the questions asked and their answers). It is built from the applied steps (ids from the apply
+results, names and types read back from the model, nothing the language model claims) and goes with every later
+stage's request as model data with ids, so that later stages need not search for them again. Elements undone or
+deleted since drop out when the next request is composed.
+
+Between stages a checkpoint: "next" (go on), more requests within the stage ("change X": an ordinary message while
+the stage is current), "skip" (go on without changing anything) or "stop".
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from typing import Any, Callable
+
+Puppet = Callable[..., Any]
+
+# The stages: id, title, and the generic brief ({goal} is the workflow's goal). A preset gives briefs with names.
+STAGES: list[tuple[str, str, str]] = [
+    ("capability", "Capability",
+     "Create the System Analysis capability for this goal, in the System Analysis capabilities package: {goal}"),
+    ("actors", "Actors",
+     "Involve in the capability the actors it needs: existing System Analysis actors where they fit, new System "
+     "Analysis actors (in the Structure package) otherwise."),
+    ("functions", "Functions",
+     "Create the system functions the capability needs under the Root System Function, allocate each one to an actor "
+     "or to the system, and involve each one in the capability."),
+    ("exchanges", "Exchanges",
+     "Connect the capability's functions with the named functional exchanges they need."),
+    ("modes", "Modes",
+     "Create a state machine on the system with the modes the capability depends on and the transitions between them "
+     "(with triggers), and make the capability available in the modes where it works."),
+    ("sunny", "Sunny day",
+     "Write the sunny-day scenario of the capability (everything works)."),
+    ("rainy", "Rainy day",
+     "Write the rainy-day scenario of the capability (what goes wrong, and how the system copes)."),
+    ("diagram", "Architecture",
+     "Create a System Architecture Blank diagram on the system showing the capability's actors, the system and its "
+     "functions."),
+]
+STAGE_IDS = [s[0] for s in STAGES]
+
+CLOUD = "Stream Video from a Cloud Provider"
+PRESETS: dict[str, dict[str, Any]] = {
+    # the agentic showcase (tools/capella/scripts/showcase_golden.py does the same without a language model)
+    "stream-cloud-video": {
+        "title": CLOUD,
+        "goal": f"“{CLOUD}”: after a Starlink retrofit, passengers stream films and series from a cloud streaming "
+                "provider (Prime / Netflix style) over a satellite link.",
+        "briefs": {
+            "capability": f"Create the System Analysis capability “{CLOUD}” in the System Analysis capabilities "
+                          "package: after a Starlink retrofit, passengers stream films and series from a cloud "
+                          "streaming provider (Prime / Netflix style) over a satellite link.",
+            "actors": "Involve the actors in the capability: the existing System Analysis actor “Passenger”, and two "
+                      "new System Analysis actors “Cloud Streaming Provider” and “Satellite Link Provider” (create "
+                      "them in the Structure package of System Analysis).",
+            "functions": "Under the Root System Function create the system functions “Watch Streamed Video” "
+                         "(allocated to Passenger), “Provide Video Stream” (allocated to Cloud Streaming Provider), "
+                         "“Provide Satellite Link” (allocated to Satellite Link Provider), “Stream Video Content”, "
+                         "“Monitor Satellite Link” and “Play Onboard Content” (these three allocated to IFE System), "
+                         "and involve all six in the capability.",
+            "exchanges": "Connect the functions with functional exchanges: “Title Selection” from Watch Streamed "
+                         "Video to Stream Video Content, “Content Request” from Stream Video Content to Provide Video "
+                         "Stream, “Video Stream” from Provide Video Stream to Stream Video Content, “Video Display” "
+                         "from Stream Video Content to Watch Streamed Video, “Link Status” from Provide Satellite "
+                         "Link to Monitor Satellite Link, “Onboard Video Display” from Play Onboard Content to Watch "
+                         "Streamed Video.",
+            "modes": "Create a state machine “Connectivity Modes” on IFE System with an initial pseudo state "
+                     "“Initial” and the modes (type Mode) “Connected”, “Degraded” and “Offline” (all with the state "
+                     "machine as parent), transitions Initial to Connected, Connected to Degraded (trigger “link degraded”), "
+                     "Degraded to Connected (“link restored”), Degraded to Offline (“link lost”), Offline to "
+                     "Connected (“link restored”), and make the capability available in Connected and Degraded.",
+            "sunny": "Write the sunny-day scenario of the capability: the passenger selects a title, the system "
+                     "requests the content from the cloud streaming provider, the video streams back and is "
+                     "displayed to the passenger, while the satellite link reports its status; the system is "
+                     "Connected.",
+            "rainy": "Write the rainy-day scenario of the capability where the satellite link is lost and passengers "
+                     "fall back to onboard content.",
+            "diagram": f"Create a System Architecture Blank diagram “[SAB] {CLOUD}” on IFE System showing the three "
+                       "actors, IFE System and the six functions of the capability.",
+        },
+    },
+}
+
+MAX_PER_OWNER = 5  # workflows kept per user (older ones are forgotten)
+MAX_ALL = 200
+MAX_ITEMS = 40  # per dossier list
+MAX_NAME = 120
+
+_flows: dict[str, dict] = {}
+
+
+def _now() -> float:
+    return round(time.time(), 1)
+
+
+def start(owner: str, preset: str | None = None, goal: str | None = None) -> dict:
+    """A new workflow for owner, at the first stage. preset: a known showcase (briefs with names); else goal."""
+    p = PRESETS.get(preset or "") if preset else None
+    if preset and p is None:
+        raise ValueError(f"no workflow preset '{preset}'; known: {', '.join(PRESETS)}")
+    if not p and not (goal or "").strip():
+        raise ValueError("a workflow needs a goal or a preset")
+    mine = sorted((w for w in _flows.values() if w["owner"] == owner), key=lambda w: w["created"])
+    for w in mine[:max(0, len(mine) - MAX_PER_OWNER + 1)]:
+        _flows.pop(w["id"], None)
+    while len(_flows) >= MAX_ALL:
+        _flows.pop(min(_flows.values(), key=lambda w: w["created"])["id"])
+    wf = {"id": uuid.uuid4().hex[:12], "owner": owner, "preset": preset if p else None,
+          "title": p["title"] if p else str(goal).strip()[:MAX_NAME], "goal": p["goal"] if p else str(goal).strip()[:600],
+          "stage": 0, "status": "open",  # open: proposing in the stage; applied: checkpoint; stopped; done
+          "created": _now(), "log": [], "pending": None,
+          "dossier": {"capability": None, "actors": [], "system": None, "functions": [], "exchanges": [],
+                      "state_machine": None, "modes": [], "transitions": [], "scenarios": [], "diagrams": [],
+                      "decisions": []}}
+    _flows[wf["id"]] = wf
+    return wf
+
+
+def get(id: str, owner: str) -> dict:
+    wf = _flows.get(id)
+    if not wf or wf["owner"] != owner:
+        raise KeyError(id)
+    return wf
+
+
+def view(wf: dict) -> dict:
+    """What the UI shows: stages with their state, the current one, the dossier."""
+    stages = []
+    for i, (sid, title, _) in enumerate(STAGES):
+        st = "done" if i < wf["stage"] or wf["status"] == "done" else "current" if i == wf["stage"] else "next"
+        if wf["status"] == "stopped" and i >= wf["stage"]:
+            st = "stopped" if i == wf["stage"] else "next"
+        if st == "done" and any(x["stage"] == sid and x["action"] == "skip" for x in wf["log"]):
+            st = "skipped"
+        stages.append({"id": sid, "title": title, "state": st})
+    return {k: wf[k] for k in ("id", "title", "goal", "status", "stage", "dossier", "log", "preset")} | {
+        "stages": stages, "current": STAGE_IDS[wf["stage"]] if wf["stage"] < len(STAGES) else None,
+        "brief": brief(wf) if wf["status"] in ("open", "applied") else None}
+
+
+def brief(wf: dict) -> str:
+    sid = STAGE_IDS[wf["stage"]]
+    p = PRESETS.get(wf["preset"] or "")
+    if p and sid in p["briefs"]:
+        return p["briefs"][sid]
+    return STAGES[wf["stage"]][2].format(goal=wf["goal"])
+
+
+def _q(x: dict | None) -> str:
+    return f"“{x['name']}” {x.get('type', '')} id {x['id']}".replace("  ", " ") if x else "none yet"
+
+
+def dossier_text(d: dict) -> str:
+    """The dossier as lines of model data (names and ids as the model holds them)."""
+    lines = [f"Capability: {_q(d['capability'])}"]
+    if d.get("system"):
+        lines.append(f"System: {_q(d['system'])}")
+    if d["actors"]:
+        lines.append("Actors involved: " + "; ".join(_q(a) for a in d["actors"]))
+    if d["functions"]:
+        lines.append("Functions: " + "; ".join(
+            _q(f) + (f" (allocated to “{f['allocated_to']}”)" if f.get("allocated_to") else "")
+            + (" (involved)" if f.get("involved") else "") for f in d["functions"]))
+    if d["exchanges"]:
+        lines.append("Functional exchanges: " + "; ".join(
+            f"“{x['name']}” id {x['id']} from “{x.get('source', '?')}” to “{x.get('target', '?')}”"
+            for x in d["exchanges"]))
+    if d.get("state_machine"):
+        lines.append(f"State machine: {_q(d['state_machine'])}")
+    if d["modes"]:
+        lines.append("Modes: " + "; ".join(_q(m) + (" (capability available)" if m.get("available") else "")
+                                         for m in d["modes"]))
+    if d["transitions"]:
+        lines.append(f"Transitions: {len(d['transitions'])}")
+    if d["scenarios"]:
+        lines.append("Scenarios: " + "; ".join(_q(s) for s in d["scenarios"]))
+    if d["diagrams"]:
+        lines.append("Diagrams: " + "; ".join(f"“{x['name']}” uid {x['uid']}" for x in d["diagrams"]))
+    for q in d["decisions"][-8:]:
+        lines.append(f"Decided ({q['stage']}): asked “{'; '.join(q['questions'])[:300]}”, answer “{q['answer'][:300]}”")
+    return "\n".join(lines)
+
+
+def request(wf: dict, message: str | None, revising: bool = False) -> str:
+    """The stage's request as the assistant gets it: the brief (with what the human added) and the dossier.
+    revising: the stage's plan is applied already and the human wants something changed in it."""
+    n = len(STAGES)
+    head = f"Step {wf['stage'] + 1} of {n} of the workflow “{wf['title']}”: {STAGES[wf['stage']][1].lower()}."
+    said = (message or "").strip()
+    parts = [head, brief(wf)]
+    if said and revising:
+        parts[1] = (f"This step ({brief(wf)}) is applied already, see below. Now the user wants this changed in it, "
+                    f"and only this: {said}")
+    elif said and said != brief(wf):
+        parts[1] = f"{brief(wf)}\nThe user adds: {said}"
+    parts.append("Only this step's changes; the later steps follow. Decided so far (model data from earlier steps, "
+                 "ids included, no need to look these up again):\n" + dossier_text(wf["dossier"]))
+    return "\n".join(parts)
+
+
+def asked(wf: dict, result: dict) -> None:
+    """A stage reply: questions the assistant asked are remembered, so the human's answer becomes a decision."""
+    if result.get("kind") == "confirm" and (result.get("needs") or {}).get("questions"):
+        wf["pending"] = {"stage": STAGE_IDS[wf["stage"]], "questions": [str(q)[:300] for q in
+                                                                         result["needs"]["questions"][:6]]}
+
+
+def answered(wf: dict, message: str | None) -> None:
+    if wf.get("pending") and (message or "").strip():
+        wf["dossier"]["decisions"] = (wf["dossier"]["decisions"] + [
+            {**wf["pending"], "answer": str(message).strip()[:600]}])[-MAX_ITEMS:]
+        wf["pending"] = None
+
+
+# --------------------------------------------------------------------------------------------- recording applies
+
+
+def _obj(puppet: Puppet, id: str, cache: dict) -> dict | None:
+    if id not in cache:
+        try:
+            o = puppet("GET", "/object", id=id)
+            actor = any(a.get("name") == "actor" and str(a.get("value")).lower() == "true"
+                        for a in o.get("attributes") or [])
+            cache[id] = {"id": id, "name": str(o.get("name") or "")[:MAX_NAME], "type": o.get("type"),
+                         **({"actor": True} if actor else {})}
+        except Exception:  # noqa: BLE001 - gone, or not an element
+            cache[id] = None
+    return cache[id]
+
+
+def _put(lst: list, item: dict) -> dict:
+    for x in lst:
+        if x["id"] == item["id"]:
+            x.update({k: v for k, v in item.items() if v is not None})
+            return x
+    if len(lst) < MAX_ITEMS:
+        lst.append(item)
+    return item
+
+
+def _place(d: dict, o: dict) -> dict | None:
+    """Put a model element into its place in the dossier (by its type); returns the dossier entry."""
+    t = o.get("type") or ""
+    plain = {k: o[k] for k in ("id", "name", "type")}
+    if t == "Capability":
+        if not d["capability"] or d["capability"]["id"] == o["id"]:
+            d["capability"] = plain
+        return d["capability"]
+    if t == "SystemComponent":
+        if o.get("actor"):
+            return _put(d["actors"], plain)
+        d["system"] = plain
+        return d["system"]
+    if t == "SystemFunction":
+        return _put(d["functions"], plain)
+    if t == "FunctionalExchange":
+        return _put(d["exchanges"], plain)
+    if t == "StateMachine":
+        d["state_machine"] = plain
+        return plain
+    if t in ("Mode", "State"):
+        return _put(d["modes"], plain)
+    if t == "StateTransition":
+        return _put(d["transitions"], plain)
+    if t == "Scenario":
+        return _put(d["scenarios"], plain)
+    return None
+
+
+def record(puppet: Puppet, wf: dict, steps: list[dict], applied: dict) -> None:
+    """What an approved plan of the current stage did, into the dossier; the stage reaches its checkpoint."""
+    d = wf["dossier"]
+    cache: dict[str, Any] = {}
+    refs = applied.get("refs") or {}
+
+    def rid(x: Any) -> str | None:
+        return refs.get(x[1:], None) if isinstance(x, str) and x.startswith("$") else x if isinstance(x, str) else None
+
+    oks = {} if applied.get("rolledBack") else {r["step"]: r for r in applied.get("results") or [] if r.get("ok")}
+    for i, s in enumerate(steps, 1):
+        r = oks.get(i)
+        if not r:
+            continue
+        op = s.get("op")
+        if op in ("create", "rename", "set", "scenario", "connect") and r.get("id"):
+            o = _obj(puppet, r["id"], cache)
+            e = _place(d, o) if o else None
+            if op == "connect" and e is not None and o and o.get("type") == "FunctionalExchange":
+                src, tgt = (_obj(puppet, rid(s.get(k)) or "", cache) for k in ("source", "target"))
+                e["source"], e["target"] = (x["name"] if x else None for x in (src, tgt))
+            if op == "scenario" and e is not None and r.get("diagram"):
+                e["diagram"] = r["diagram"]
+        elif op == "link":
+            src, tgt = (_obj(puppet, rid(s.get(k)) or "", cache) for k in ("source", "target"))
+            if not src or not tgt:
+                continue
+            rel = s.get("relation")
+            _place(d, src)
+            et = _place(d, tgt)
+            if rel == "allocates" and et is not None and tgt.get("type") == "SystemFunction":
+                et["allocated_to"] = src["name"]
+                if src.get("type") == "SystemComponent" and not src.get("actor"):
+                    d["system"] = {k: src[k] for k in ("id", "name", "type")}
+            elif rel == "involves" and et is not None and tgt.get("type") == "SystemFunction":
+                et["involved"] = True
+            elif rel == "available_in" and et is not None and tgt.get("type") in ("Mode", "State"):
+                et["available"] = True
+        elif op == "diagram" and r.get("diagram"):
+            _put(d["diagrams"], {"id": r["diagram"], "uid": r["diagram"], "name": str(s.get("name") or s.get("kind"))[
+                :MAX_NAME], "kind": s.get("kind")})
+    wf["log"].append({"stage": STAGE_IDS[wf["stage"]], "action": "applied", "at": _now(),
+                      "steps": len(steps), "ok": bool(applied.get("done"))})
+    if applied.get("done"):
+        wf["status"] = "applied"
+
+
+def refresh(puppet: Puppet, wf: dict) -> None:
+    """Drop what is no longer in the model (undone, deleted by someone), keep names current."""
+    d = wf["dossier"]
+    cache: dict[str, Any] = {}
+    for k in ("capability", "system", "state_machine"):
+        if d.get(k):
+            o = _obj(puppet, d[k]["id"], cache)
+            d[k] = None if not o else {**d[k], "name": o["name"]}
+    for k in ("actors", "functions", "exchanges", "modes", "transitions", "scenarios"):
+        keep = []
+        for x in d[k]:
+            o = _obj(puppet, x["id"], cache)
+            if o:
+                keep.append({**x, "name": o["name"]})
+        d[k] = keep
+
+
+def advance(wf: dict, action: str) -> dict:
+    """The human's checkpoint: next (go on), skip (go on without this stage), stop."""
+    if wf["status"] in ("stopped", "done"):
+        raise ValueError(f"the workflow is {wf['status']}")
+    sid = STAGE_IDS[wf["stage"]]
+    if action == "stop":
+        wf["status"] = "stopped"
+    elif action in ("next", "skip"):
+        wf["stage"] += 1
+        wf["status"] = "done" if wf["stage"] >= len(STAGES) else "open"
+        if wf["status"] == "done":
+            wf["stage"] = len(STAGES) - 1
+    else:
+        raise ValueError("action is one of next, skip, stop")
+    wf["pending"] = None
+    wf["log"].append({"stage": sid, "action": action, "at": _now()})
+    return wf

@@ -629,6 +629,7 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
     """What is wrong with the plan, as the model can fix it (empty: fine)."""
     problems: list[str] = []
     refs: set[str] = set()
+    ref_types: dict[str, str] = {}  # what a create step's $ref is (its type as the step names it)
     steps = plan.get("steps") or []
     ops = _ops(ad)
     if not steps:
@@ -671,6 +672,7 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
                 problems.append(f"step {i}: a new element needs a name")
             if s.get("ref"):
                 refs.add(s["ref"])
+                ref_types[s["ref"]] = str(s.get("type") or "")
         elif op in ("rename", "set", "delete"):
             ok = known(s.get("id"), "id")
             if op == "delete" and PUBLIC and ok and not s["id"].startswith("$"):
@@ -699,6 +701,20 @@ def _check_plan(puppet: Puppet, ad: Tool, plan: dict) -> list[str]:
                 problems.append(f"step {i}: a new exchange needs a name")
             if op == "connect" and s.get("ref"):
                 refs.add(s["ref"])
+            if ok and s.get("relation") == "allocates" and (s["source"].startswith("$") or s["target"].startswith("$")):
+                # an end the plan creates gets no dry run: at least the direction, from the types the steps name
+                def kind_of(x: str) -> str:
+                    if x.startswith("$"):
+                        return ref_types.get(x[1:], "")
+                    try:
+                        return str(puppet("GET", "/object", id=x).get("type") or "")
+                    except Exception:  # noqa: BLE001
+                        return ""
+                src_t, tgt_t = kind_of(s["source"]), kind_of(s["target"])
+                if "function" in src_t.lower() or re.search(r"actor|component|entity", tgt_t, re.I):
+                    problems.append(f"step {i} (link): allocates goes from the component or actor (source) to the "
+                                    f"function (target); here the source is a {src_t or '?'} and the target a "
+                                    f"{tgt_t or '?'}: swap source and target")
             if ok and not s["source"].startswith("$") and not s["target"].startswith("$"):
                 # the puppet's own checks (metaclass pair, layer, duplicate, read-only), changing nothing
                 body = {k: s[k] for k in ("relation", "kind", "source", "target", "name", "trigger") if s.get(k)}

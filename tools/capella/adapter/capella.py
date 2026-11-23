@@ -95,16 +95,41 @@ class CapellaAdapter(Adapter):
         m = puppet("GET", "/menu", where="tree", target=parent)
         for it in m.get("items", []):
             if it.get("label") == ADD_MENU:
-                return [c["label"] for c in it.get("children") or [] if not c.get("sep") and c.get("enabled")]
+                out = [c["label"] for c in it.get("children") or [] if not c.get("sep") and c.get("enabled")]
+                if "Region" in out:  # a state machine: its modes and states go into its default region (create())
+                    region = self._region(puppet, parent, "Mode")
+                    if region != parent:
+                        out += [t for t in self.creatable(puppet, region) if t in self.REGION_TYPES and t not in out]
+                return out
         return []
 
     def create(self, puppet: Puppet, parent: str, type: str, name: str | None, client: str | None,
                user: str | None) -> tuple[str, bool]:
+        parent = self._region(puppet, parent, type)
         r = puppet("POST", "/menuRun", where="tree", target=parent, client_id=client, user=user,
                    content=json.dumps({"path": [ADD_MENU, type]}).encode())
         if not r.get("created"):
             raise RuntimeError(f"Capella created no {type}")
         return meant(puppet, type, r["created"]), False
+
+    #: what lives in a state machine's region, not in the machine (whose menu offers only Region and pseudo states)
+    REGION_TYPES = {"Mode", "State", "Initial Pseudo State", "Final State", "Choice Pseudo State", "Fork Pseudo State",
+                    "Join Pseudo State", "Terminate Pseudo State", "Shallow History Pseudo State",
+                    "Deep History Pseudo State"}
+
+    def _region(self, puppet: Puppet, parent: str, type: str) -> str:
+        """A mode or state asked for under a State Machine goes into its default region (Capella creates the machine
+        with one): a plan can create the machine and its modes in one go ("$sm" as their parent)."""
+        if type not in self.REGION_TYPES:
+            return parent
+        try:
+            if puppet("GET", "/object", id=parent).get("type") != "StateMachine":
+                return parent
+            items = puppet("GET", "/tree", id=parent, limit=50).get("items") or []
+        except Exception:  # noqa: BLE001 - the create reports what is wrong
+            return parent
+        regions = [i["id"] for i in items if i.get("type") == "Region"]
+        return regions[0] if regions else parent
 
     def current_diagram(self, puppet: Puppet, uid: str) -> dict:
         # /elements: the Sirius dump, with the represented element (a Part, not its type) as targetId

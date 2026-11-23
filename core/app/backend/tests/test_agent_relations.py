@@ -151,6 +151,14 @@ class Relations(unittest.TestCase):
         dry = [c for c in self.m.calls if c[1] in ("/link", "/connect")]
         self.assertTrue(all(c[2].get("dryRun") for c in dry))
 
+    def test_allocation_direction_with_new_ends(self):
+        # a function the plan creates has no dry run: the direction is checked from the types the steps name
+        new = {"op": "create", "ref": "n", "parent": "root", "type": "System Function", "name": "New"}
+        p = self.check([new, {"op": "link", "relation": "allocates", "source": "$n", "target": "act"}])
+        self.assertTrue(any("swap source and target" in x for x in p), p)
+        self.assertEqual(self.check([new, {"op": "link", "relation": "allocates", "source": "act", "target": "$n"}]),
+                         [])
+
     def test_duplicate_reported(self):
         self.m.rel.add(("involves", "cap", "act"))
         self.assertIn("already", self.check([{"op": "link", "relation": "involves", "source": "cap",
