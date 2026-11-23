@@ -308,7 +308,7 @@ class Validation(unittest.TestCase):
         self.assertEqual(by[("mode", "Connected")].status, "resolved")
         off = by[("mode", "Offline")]
         self.assertEqual((off.status, off.create["parent"], off.create["type"]), ("create", "reg", "Mode"))
-        self.assertIn("1 to create", rep.table().replace("2 to create", "1 to create"))
+        self.assertIn("4 to create", rep.table())  # the mode, and involving both lifelines in the capability
 
     def test_to_create_and_errors(self):
         m = demo()
@@ -323,10 +323,14 @@ class Validation(unittest.TestCase):
         self.assertEqual(by[("capability", "Stream Movies")].create["parent"], "cpkg")
         self.assertEqual(by[("lifeline", "Cloud")].create["type"], "System Actor")
         self.assertEqual(by[("function", "Serve")].status, "create")
-        self.assertTrue(any(i.what == "allocation" and i.create["inputs"]["function"].startswith("$") for i in rep.items))
+        self.assertTrue(any(i.what == "allocation" and i.create["op"] == "link" and i.create["relation"] == "allocates"
+                            and i.create["target"].startswith("$") for i in rep.items))
         vs = by[("exchange", "IFE -> Pax : Video Stream")]
-        self.assertEqual((vs.status, vs.create["inputs"]["source"], vs.create["inputs"]["target"]),
-                         ("create", "f_play", "f_watch"))
+        self.assertEqual((vs.status, vs.create["op"], vs.create["source"], vs.create["target"]),
+                         ("create", "connect", "f_play", "f_watch"))
+        # the new actor is involved in the new capability (optional: Capella may have done it)
+        inv = [i for i in rep.items if i.what == "involvement"]
+        self.assertTrue(inv and all(i.create["optional"] for i in inv))
         # the second message has no 'Pax does' after it, but the passenger's last function is not taken for the
         # receiver: the receiver's function must follow the message
         sub = by[("exchange", "IFE -> Pax : Subtitles")]
@@ -352,21 +356,135 @@ class Validation(unittest.TestCase):
     def test_compile(self):
         sc, rep = d.check(GOOD, demo())
         out = d.compile(sc, rep)
-        self.assertTrue(out["ok"])
-        ops = [s.get("operation") or s["op"] for s in out["steps"]]
-        self.assertEqual(ops[:2], ["create", "call"])  # the new mode, then the scenario with its diagram
-        self.assertEqual(out["steps"][1]["params"]["activity"], d.SCENARIO_ACTIVITY[("ES", "SA")])
-        self.assertEqual(ops[2:4], ["scenarioLifeline", "scenarioLifeline"])
-        self.assertEqual(out["steps"][3]["inputs"]["after"], "$L_Pax")
-        self.assertIn("scenarioFragment", ops)
-        frag = next(s for s in out["steps"] if s.get("operation") == "scenarioFragment")
-        self.assertEqual(frag["inputs"]["operands"], ["link up", "link lost"])
-        after_operand = [s["inputs"]["after"] for s in out["steps"] if s.get("inputs", {}).get("after", "") and
-                         ".operands[" in s["inputs"]["after"]]
-        self.assertEqual(after_operand, [f"${frag['ref']}.operands[0]", f"${frag['ref']}.operands[1]"])
-        self.assertFalse(out["applicable"])
-        self.assertIn("scenarioMessage", out["missing"])
-        self.assertIn("NEEDS scenarioMessage", d.steps_text(out))
+        self.assertTrue(out["ok"], out.get("errors"))
+        ops = [s["op"] for s in out["steps"]]
+        # the new mode, the involvements (nothing is involved in "Watch Movies" yet), the scenario, the lifelines
+        self.assertEqual(ops[:4], ["create", "link", "link", "scenario"])
+        self.assertEqual({s["target"] for s in out["steps"] if s["op"] == "link"}, {"pax", "sys"})
+        scen = out["steps"][3]
+        self.assertEqual((scen["activity"], scen["capability"]), (d.SCENARIO_ACTIVITY[("ES", "SA")], "cap"))
+        lls = [s for s in out["steps"] if s["op"] == "lifeline"]
+        self.assertEqual([(s["lane"], s["instance"], s["tool"]) for s in lls],
+                         [(0, "p_pax", "add.multiple.lifelines.for.an.existing.actor"),
+                          (1, "p_sys", "add.multiple.lifelines.for.an.existing.component")])
+        ev = [s for s in out["steps"] if s["op"] in ("message", "state", "fragment", "operand")]
+        self.assertEqual([s["op"] for s in ev],
+                         ["state", "state", "message", "state", "fragment", "message", "state", "operand", "state"])
+        self.assertIsNone(ev[0]["after"])  # the first event: at the start
+        req = ev[2]
+        self.assertEqual((req["from"], req["to"], req["exchange"], req["opens"], req["after"]),
+                         ("$L_Pax", "$L_IFE", "fe_req", "x1", ev[1]["ref"].join("$ ").strip()))
+        self.assertEqual((ev[3]["on"], ev[3]["after"]), ("$x1", "$" + req["ref"]))  # "IFE does" inside the execution
+        frag = ev[4]
+        self.assertEqual((frag["tool"], frag["guard"], frag["after"]), ("alt", "link up", "$x1"))  # after it ended
+        self.assertEqual(frag["covers"], ["$L_Pax", "$L_IFE"])
+        self.assertEqual(ev[5]["after"], f"${frag['ref']}.op0")  # the first event of a branch: at its top
+        self.assertEqual((ev[7]["fragment"], ev[7]["guard"]), (f"${frag['ref']}", "link lost"))
+        self.assertEqual(ev[8]["after"], f"${frag['ref']}.op1")
+        self.assertIn("alt over $L_Pax, $L_IFE [link up]", d.steps_text(out))
+
+    def test_compile_refuses_what_it_cannot_build(self):
+        m = demo()
+        for change, says in ((('Pax -> IFE : "Movie Request"', 'Pax => IFE : "Movie Request"'), "call messages"),
+                             (('Pax -> IFE : "Movie Request"', '? -> IFE : "Movie Request"'), "found and lost"),
+                             (('scenario "Watch a movie" ES', 'scenario "Watch a movie" FS'), "a FS is not")):
+            sc, rep = d.check(GOOD.replace(*change), m)
+            out = d.compile(sc, rep) if rep.ok else {"ok": False, "errors": [rep.table()]}
+            with self.subTest(says=says):
+                self.assertFalse(out["ok"])
+        sc, rep = d.check(GOOD, m)
+        out = d.compile(sc, rep, max_events=3)
+        self.assertFalse(out["ok"])
+        self.assertIn("at most 3", " ".join(out["errors"]))
+
+    def test_canonical_ignores_pins_aliases_and_implied_over(self):
+        a, _ = d.parse(GOOD.replace('"Movie Request"', '"Movie Request" @fe_req').replace('alt "link up"',
+                                                                                           'alt "link up" over Pax, IFE'))
+        b, _ = d.parse(GOOD.replace("Pax", "Passenger").replace('lifeline Passenger : actor "Passenger"',
+                                                                 "lifeline Passenger : actor"))
+        self.assertEqual(d.canonical(a), d.canonical(b, [ll.alias for ll in a.lifelines]))
+        c, _ = d.parse(GOOD.replace('else "link lost"', 'else "link down"'))
+        self.assertNotEqual(d.canonical(a), d.canonical(c))
+
+
+class Build(unittest.TestCase):
+    """The builder's calls, against a puppet that records them and answers like Capella (no ordering semantics)."""
+
+    def test_calls_and_refs(self):
+        sc, rep = d.check(GOOD, demo())
+        compiled = d.compile(sc, rep)
+        calls: list[tuple] = []
+        state = {"lifelines": [], "rows": [], "n": 0}
+
+        def nid(p: str) -> str:
+            state["n"] += 1
+            return f"{p}{state['n']}"
+
+        def call(method, route, body=None, **q):
+            calls.append((route, body, q))
+            if route == "/createDiagram":
+                state["lifelines"] = [{"id": "ir0", "instance": {"id": "p_sys"}, "views": ["v_ir0", "v_x_ir0"]}]
+                return {"uid": "U"}
+            if route == "/scenario":
+                return {"id": "SC", "lifelines": state["lifelines"], "rows": state["rows"]}
+            if route == "/delete":
+                state["lifelines"] = []
+                return {"executed": True}
+            if route == "/tool":
+                t = q["tool"]
+                if t.startswith("add.multiple"):
+                    i = nid("ir")
+                    state["lifelines"].append({"id": i, "instance": {"id": q["pick"]}, "views": ["v" + i, "vx" + i]})
+                elif t == "functional.exchange":
+                    m, x = nid("m"), nid("x")
+                    state["rows"].append({"k": "message", "id": m, "exchange": {"id": q["pick"]}, "name": "n",
+                                          "opens": [{"execution": x, "views": ["v" + x]}]})
+                elif t in ("state.mode", "allocated.function"):
+                    state["rows"].append({"k": "state", "id": nid("s")})
+                elif t == "alt":
+                    cf, op = nid("cf"), nid("op")
+                    state["rows"].append({"k": "open", "id": cf, "views": ["v" + cf]})
+                    return {"executed": True, "added": [{"targetType": "CombinedFragment", "targetId": cf},
+                                                        {"targetType": "InteractionOperand", "targetId": op}]}
+                elif t == "operand":
+                    return {"executed": True, "added": [{"targetType": "InteractionOperand", "targetId": nid("op")}]}
+                return {"executed": True, "added": []}
+            if route == "/link":
+                return {"link": nid("l")}
+            return {}
+
+        made = []
+        out = d.build(compiled, call, lambda parent, type, name: made.append((parent, type, name)) or "m_off")
+        self.assertEqual(made, [("reg", "Mode", "Offline")])
+        self.assertEqual((out["uid"], out["scenario"]), ("U", "SC"))
+        tools = [(q["tool"], q.get("pick"), q.get("after")) for r, b, q in calls if r == "/tool"]
+        self.assertEqual(tools[0][:2], ("add.multiple.lifelines.for.an.existing.actor", "p_pax"))
+        # the system's lifeline Capella adds is removed, then appended in the text's order
+        self.assertLess(next(i for i, c in enumerate(calls) if c[0] == "/delete"),
+                        next(i for i, c in enumerate(calls) if c[0] == "/tool"))
+        msg = next(q for r, b, q in calls if r == "/tool" and q["tool"] == "functional.exchange")
+        self.assertEqual((msg["source"], msg["target"], msg["pick"]),
+                         ("vx" + out["refs"]["L_Pax"], "vx" + out["refs"]["L_IFE"], "fe_req"))
+        inside = [q for r, b, q in calls if r == "/tool" and q["tool"] == "allocated.function"][1]
+        self.assertEqual(inside["container"], "v" + out["refs"]["x1"])  # "IFE does" on the execution's view
+        guards = [b for r, b, q in calls if r == "/scenarioCondition"]
+        self.assertEqual([(g["which"], g["text"]) for g in guards], [("guard", "link up"), ("guard", "link lost")])
+        mode_off = [q for r, b, q in calls if r == "/tool" and q["tool"] == "state.mode"][-1]
+        self.assertEqual(mode_off["pick"], "m_off")  # the new mode, by its $ref
+
+    def test_failure_reports_the_step(self):
+        sc, rep = d.check(GOOD, demo())
+        compiled = d.compile(sc, rep)
+
+        def call(method, route, body=None, **q):
+            if route == "/createDiagram":
+                raise RuntimeError("boom")
+            return {"link": None}
+
+        with self.assertRaises(d.BuildError) as e:
+            d.build(compiled, call, lambda *a: "m_off")
+        self.assertIn("(scenario", str(e.exception))
+        self.assertFalse(e.exception.results[-1]["ok"])
 
 
 def _backend(base: str) -> bool:
@@ -404,7 +522,7 @@ class RoundTrip(unittest.TestCase):
             with self.subTest(file=f.name):
                 sc, rep = d.check(f.read_text(encoding="utf-8"), m)
                 self.assertTrue(rep.ok, rep.table())
-                self.assertTrue(d.compile(sc, rep)["ok"])
+                self.assertTrue(d.compile(sc, rep)["ok"], d.compile(sc, rep).get("errors"))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
 
 """The agentic showcase, done mechanically: no language model, every step an ordinary backend call.
 
-  tools/capella/scripts/showcase_golden.py [http://localhost:8719] [--out DIR] [--no-save]
+  tools/capella/scripts/showcase_golden.py [http://localhost:8719] [--out DIR] [--no-save] [--until N]
 
 Runs against a backend on a fresh copy of the IFE sample (System Analysis), e.g. a puppet from
 tools/capella/scripts/fresh.sh <name> <port> workbench and a backend on its own port. It changes the model: never
@@ -41,6 +41,8 @@ from pathlib import Path
 BACKEND = next((a for a in sys.argv[1:] if a.startswith("http")), "http://localhost:8719").rstrip("/")
 OUT = Path(sys.argv[sys.argv.index("--out") + 1]) if "--out" in sys.argv else Path("out/showcase")
 SAVE = "--no-save" not in sys.argv
+# --until N: stop after step N (e.g. 10: capability, actors, functions, exchanges, modes; no scenarios, no save)
+UNTIL = int(sys.argv[sys.argv.index("--until") + 1]) if "--until" in sys.argv else None
 HEADERS = {"Content-Type": "application/json", "X-Client-Id": "showcase-golden", "X-User": "showcase%20(golden)"}
 
 CAPABILITY = "Stream Video from a Cloud Provider"
@@ -384,6 +386,9 @@ def main() -> int:
               "(AbstractFunctionAbstractCapabilityInvolvement)")
         s.note(f"involved functions: {sorted(t['name'] for t in refs(ids['cap'], 'involvedAbstractFunctions'))}")
 
+    if UNTIL is not None and UNTIL <= 10:
+        return report(t_all)
+
     def scenario(key: str, name: str) -> tuple[str, str]:
         found = find(name, "Scenario")
         sc = found["id"] if found else create(ids["cap"], "Scenario", name)
@@ -506,6 +511,10 @@ def main() -> int:
             post("/api/save")
             s.via("POST /api/save")
 
+    return report(t_all)
+
+
+def report(t_all: float) -> int:
     total = round(time.perf_counter() - t_all, 1)
     report = {"backend": BACKEND, "seconds": total, "ids": ids, "diagrams": diagrams,
               "exports": [str(p) for p in exports],

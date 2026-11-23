@@ -4,7 +4,9 @@
 
 package benchwrap.puppet.core;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.eclipse.emf.common.command.CommandStack;
 import org.eclipse.emf.common.command.CompoundCommand;
@@ -45,6 +47,41 @@ public final class Undo {
   }
 
   private Undo() {
+  }
+
+  /**
+   * UI thread. A group of operations that belong together (a scenario the assistant built in many tool calls, change
+   * feed seqs {@code from..to}): if the caller's latest operation is one of them, all the caller's operations of the
+   * group are undone, latest first, each as its own undo (stops at the first refusal, which is reported); otherwise
+   * this is the ordinary {@link #undoMine(String, Target)}.
+   */
+  public static Object undoMine(String user, Target target, long from, long to) throws Exception {
+    ChangeFeed.flush();
+    ChangeFeed.Op op = ChangeFeed.lastOpOf(user);
+    if (op == null || op.seq < from || op.seq > to) {
+      return undoMine(user, target);
+    }
+    List<Object> results = new ArrayList<>();
+    int n = 0;
+    Object refused = null;
+    for (ChangeFeed.Op o = op; o != null && o.seq >= from && o.seq <= to; o = ChangeFeed.lastOpOf(user)) {
+      Object r = undoMine(user, target);
+      if (!(r instanceof Map) || !Boolean.TRUE.equals(((Map<?, ?>) r).get("undone"))) {
+        refused = r;
+        break;
+      }
+      results.add(((Map<?, ?>) r).get("seq"));
+      n++;
+    }
+    Map<String, Object> out = Json.obj("undone", n > 0, "seq", op.seq, "how", "group", "group",
+        Json.obj("from", from, "to", to, "undone", n, "seqs", results));
+    if (refused != null) {
+      out.put("reason", ((Map<?, ?>) refused).get("reason"));
+      out.put("complete", false);
+    } else {
+      out.put("complete", true);
+    }
+    return out;
   }
 
   /** UI thread. */

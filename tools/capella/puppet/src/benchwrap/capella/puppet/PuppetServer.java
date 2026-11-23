@@ -235,6 +235,10 @@ final class PuppetServer implements Tool {
       String body = r.body();
       return Ui.call(() -> LinkOps.connect(r.model(), body));
     });
+    routes.put("/scenarioCondition", r -> {
+      String body = r.body();
+      return Ui.call(() -> ScenarioOps.condition(r.model(), body));
+    });
     routes.put("/notation", r -> Ui.call(() -> LayoutOps.notation(r.model(), r.req("uid"))));
     routes.put("/layout", r -> {
       String body = r.body();
@@ -307,7 +311,7 @@ final class PuppetServer implements Tool {
         "features", List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes", "move", "delete",
             "palette", "layout", "notes", "home", "scenario", "tables", "browse", "menus", "import", "treeFilters",
             "filters", "createDiagram", "drop", "reconnect", "pin", "file", "directEdit", "resources", "link",
-            "connect"),
+            "connect", "scenarioCondition", "undoGroup"),
         "diagramKinds", Json.obj("sequence", List.of("Scenario", "Sequence")),
         "labelTypes", Json.obj("edgeName", "6001"));
   }

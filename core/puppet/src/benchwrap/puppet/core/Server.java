@@ -115,7 +115,9 @@ public final class Server {
       byte[] png = Ui.call(() -> IconCache.png(r.req("key")));
       return new Raw("image/png", png, "Cache-Control", "public, max-age=31536000, immutable");
     });
-    routes.put("/undoMine", r -> Ui.call(() -> Undo.undoMine(r.user, t.undoTarget(r.model()))));
+    routes.put("/undoMine", r -> Ui.call(() -> r.q.get("from") != null && r.q.get("to") != null
+        ? Undo.undoMine(r.user, t.undoTarget(r.model()), Long.parseLong(r.q.get("from")), Long.parseLong(r.q.get("to")))
+        : Undo.undoMine(r.user, t.undoTarget(r.model()))));
     t.routes(routes);
   }
 

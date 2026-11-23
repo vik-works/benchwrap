@@ -15,13 +15,15 @@ only); tests: `core/app/backend/tests/test_scenario_dsl.py`; examples: `core/doc
 parse(text)          -> AST + diagnostics (line numbers)
 events(ast)          -> time-ordered events, the shape of the puppet's /scenario rows
 validate(ast, model) -> resolution table: resolved / to create / error / warning, per line
-compile(ast, report) -> ordered steps: existing operations, and "needs <operation>" placeholders
+compile(ast, report) -> ordered steps on existing puppet operations (Capella's own scenario tools)
+build(steps, call)   -> a new scenario with its diagram (backend: POST /api/scenario/build)
+verify(model, uid, text) -> the built scenario exported again and compared with the text
 export(model, uid)   -> the text of an existing scenario diagram
 ```
 
 Command line (read-only against a backend): `python3 -m benchwrap.scenario_dsl [--base URL] export <uid> |
 check <file> [--steps] | roundtrip [uid…]`. Backend routes: `GET /api/diagram/<uid>/scenario/text`,
-`POST /api/scenario/check {text}` (both read-only).
+`POST /api/scenario/check {text}` (both read-only), `POST /api/scenario/build {text}` (builds it, §4).
 
 ## 1. The language
 
@@ -111,7 +113,9 @@ puppet's /scenario on IFE's 15 scenarios.
   `startingEndPredecessor`/`finishingEndPredecessor` (Capella's expressions read them as `messageEndBefore` /
   `messageEndAfter`; null = beginning of the scenario), states/fragments/references the same plus
   `coveredLifelines`, lifelines `predecessor`. Message tools also open Capella's own
-  `affectToSequenceMessageDialogBox` wizard (choose or create the exchange), not a Sirius UICallBack.
+  `affectToSequenceMessageDialogBox` wizard (choose or create the exchange), not a Sirius UICallBack. The puppet's
+  `/tool` gives both since SequenceOps: `after=` (the predecessor, semantically), `cover=`, and `pick=` answering
+  Capella's selection dialogs (puppet-api.md §1.7).
 
 **Gaps in the puppet's /scenario outline** (do not affect the round trip, matter for editing): a state fragment's
 finish position (only its start is a row: the text treats states as instants), constraint durations, gates, message
@@ -142,37 +146,48 @@ Known limits of the text (none occur in IFE; the exporter warns): an execution o
 message's receiver, two executions on one lifeline ending out of nesting order, a reply that does not close the
 innermost execution, a lifeline named differently from its element.
 
-## 4. Compiler and missing puppet operations
+## 4. Compiler, builder, verification
 
-Steps, in order: (1) model elements to create, as the assistant's existing `create` op (Capella's "Add Capella
-Element" menu: capability, System/Logical/Physical Actor, functions, modes, exchange items; the plan check confirms
-each type against the menu before approval); (2) allocations and functional exchanges (`needs`); (3) the scenario
-and its diagram: existing `POST /createDiagram activity=<…NewExchangeScenarioAdapter|…> id=<capability> name=`
-(Capella's `NewScenarioRepresentationCommand`); (4) lifelines left to right; (5) every event in time order, each
-inserted `after` the previous one. Refs: `$L_<short>` lifelines, `$x<n>` executions, `$<ref>.operands[k]` /
-`$<ref>.finish` fragment anchors.
+`compile(ast, report)` turns a validated text into steps that run on the puppet as it is (Capella's own tools, no
+semantic shortcut); `build(steps, call, create)` runs them; `verify(model, uid, text)` exports the result and
+compares. Backend: `POST /api/scenario/build {text}` does all three (and checks leases on the capability and the
+lifelines' elements); `python3 -m benchwrap.scenario_dsl check <file> --steps` prints the steps.
 
-Why not `/tool`: the generic factory (`buildCreateEdgeCommandFromTool`) leaves the predecessor variables null, so
-every message would land at the beginning, and the message tools open Capella's exchange wizard. Recommended:
-semantic construction in one `RecordingCommand`, as the odesign's own initial operations do, then Sirius' sequence
-refresh (the puppet already runs `RefreshLayoutCommand` after changes) draws it. A batch form
-`POST /scenarioBuild {uid, steps:[…]}` taking the compiled steps in one transaction is the best fit (one undo, one
-history entry); the single operations below are its step kinds and are useful for interactive editing.
+1. **Model elements and relations** the text needs, as the assistant's step kinds: `create` (Capella's "Add Capella
+   Element": capability, actor, function, mode, exchange item), `link allocates` (a function shown on a lifeline it is
+   not allocated to), `connect functional_exchange` (a message with no exchange between the two lifelines: from the
+   sender's last `does` to the receiver's next), `link involves` (each lifeline's element the capability does not
+   involve yet; Capella's lifeline tools do not do it; optional on a new capability, which involves the system by
+   itself). All of them are rows of the resolution table, status "to create".
+2. **The scenario with its diagram**: `/createDiagram activity=<home-screen activity> id=<capability>` (one
+   Capella command, as the home screen's "New Exchange Scenario"); Capella's own system lifeline is removed so that
+   the lanes follow the text; pre- and postcondition with `/scenarioCondition`.
+3. **Lifelines**, left to right: "add a lifeline for an existing actor / component" with `pick=<part>` (appended).
+4. **Events in time order**, each `after` the one before it (puppet-api.md §1.7): messages with `pick=<exchange>`
+   from the sender's innermost open execution to the receiver's (or their lifelines), function/mode/state fragments
+   on the lifeline or inside its open execution, combined fragments with `cover=` (alt/loop/par tools, the others
+   through "Other Combined Fragment" with the operator picked by name), further operands, guards with
+   `/scenarioCondition`. Refs: `$L_<alias>`, `$x<n>` executions (made by the message that opens them), `$m<k>`,
+   `$s<k>`, `$cf<k>`, `$cf<k>.op<i>`.
+5. The pre-/postcondition boxes (Capella drops both in the top left corner) are moved right of the lifelines.
 
-| operation | inputs | construction |
-|---|---|---|
-| `scenarioLifeline` | `uid, instance` (Part / function id), `after` (role id \| null = first) | `InstanceRole{name, representedInstance}` inserted into `ownedInstanceRoles` after `after`; capability involvement ensured (Capella service `ensureCapabilityInvolvment`: `CapabilityInvolvement` / `CapabilityRealizationInvolvement` / `AbstractFunctionAbstractCapabilityInvolvement`); reuse an existing role for the instance. Sirius: `InstanceRoleCreationCommandBuilder(tool, diagram, predecessor)`. |
-| `scenarioMessage` | `uid, from, to` (role ids, null = found/lost), `kind, exchange, items[], name, execution: bool, closes?` (execution id, reply), `after` | `EventSentOperation{operation}`, `EventReceiptOperation{operation}`, `SequenceMessage{kind,name,exchangedItems}` in `ownedMessages`, sending + receiving `MessageEnd` (`coveredInstanceRoles`, `event`) inserted after `after`; if `execution`: `ExecutionEvent`, `Execution{covered=to, start=receivingEnd}` and an `ExecutionEnd` placed right after (moved by `scenarioExecutionEnd`); a reply's sending end becomes `closes`' finish. Mirrors the odesign's `MessageCreationTool` minus the wizard. Returns `{message, sendingEnd, receivingEnd, execution}`. |
-| `scenarioExecutionEnd` | `uid, execution, after` | move the execution's `ExecutionEnd` in `ownedInteractionFragments` to after `after` (its finish). |
-| `scenarioExecutionStart` | `uid, lifeline, after` | `Execution` started by an `ExecutionEnd`-like start fragment (rare; IFE has none). |
-| `scenarioState` | `uid, lifeline, what` (does\|mode\|state), `element`, `after` | `StateFragment{relatedAbstractFunction \| relatedAbstractState}` with start/finish `InteractionState`s covering the role, inserted after `after`. Sirius: `StateCreationCommandBuilder`. |
-| `scenarioFragment` | `uid, operator, covers[], operands[]` (guards), `after` | `CombinedFragment{operator}` + start/finish `FragmentEnd` + one `InteractionOperand{guard: Constraint(OpaqueExpression body)}` per operand, all covering `covers`; returns `{fragment, operands[], finish}` as insertion anchors. Sirius: `FrameCreationCommandBuilder` / `OperandCreationCommandBuilder`. |
-| `scenarioRef` | `uid, scenario, covers[], after` | `InteractionUse{referencedScenario}` + two `FragmentEnd`s. |
-| `scenarioCondition` | `uid, which` (pre\|post), `text` | `Constraint` owned by the scenario with an `OpaqueExpression{bodies=[text]}`, set as `preCondition`/`postCondition`. |
-| `createFunctionalExchange` | `name, source, target` (function ids) | `FunctionalExchange` in the common ancestor function, `FunctionOutputPort` on the source and `FunctionInputPort` on the target (as the data-flow diagrams' "Functional Exchange" tool does); possibly covered by the golden path (`/tool` on a data-flow diagram). |
-| `allocateFunction` | `component, function` | `ComponentFunctionalAllocation` in the component (`ownedFunctionalAllocation`), as drag-and-drop in an architecture diagram does. |
+Not built yet (refused at compile time, with the line): calls and replies, create/delete/timer messages, found and
+lost messages, messages without an exchange or execution, exchange items on a message (`carrying`), `start`, and any
+kind but ES (FS, IS, OES, OAS have their own palettes). Caps (the text may come from a language model):
+`MAX_EVENTS` 120 / `MAX_CREATES` 40, in a public sandbox 60 / 20 (`BENCHWRAP_SCENARIO_MAX_EVENTS`, `…_CREATES`).
 
-The compiled steps of the showcase are listed by `python3 -m benchwrap.scenario_dsl check <file> --steps`.
+**Verification**: the new scenario is exported (`export`, no pins) and compared with the source text in canonical
+form: pins, comments, layout, the lifelines' short names (aligned by lane) and an `over` that says what the text
+implies anyway do not count; everything else does (names, kinds, order, executions, guards, conditions). The event
+lists are compared too (`same_events`). Both showcase scenarios (core/docs/scenarios/*.scn, on the elements
+`tools/capella/scripts/showcase_golden.py` creates in steps 1–10) build and verify identical: sunny day 21 steps,
+7 s; rainy day 28 steps, 10 s.
+
+**Undo**: every step is an ordinary attributed operation, one change-feed entry each (sunny day 24, rainy day 31,
+with the system lifeline's removal, the guards and the box move). The backend remembers each build's seq range per
+user and `/api/undo` passes it to the puppet's grouped `/undoMine` (puppet-api.md §1.7): one undo takes the whole
+scenario back (with the elements and relations created for it), the next undo whatever was before. If someone else
+has changed one of its elements since, the undo stops there and says who.
 
 ## 5. Assistant integration (AGENT_SCENARIO_DSL=1, default off)
 

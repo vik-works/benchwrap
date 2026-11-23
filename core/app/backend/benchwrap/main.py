@@ -347,6 +347,86 @@ def scenario_check(body: dict):
     return out
 
 
+# Scenarios built in one go (/api/scenario/build): per user, the change-feed seq range of each, newest last. /api/undo
+# takes the whole range back when the user's latest change is in it (the puppet's /undoMine from/to), so one undo
+# removes the scenario, not its last message. In memory, like the leases: a restart forgets the grouping, not the undo.
+undo_groups: dict[str, list[tuple[int, int]]] = {}
+SCENARIO_MAX_EVENTS = int(os.environ.get("BENCHWRAP_SCENARIO_MAX_EVENTS", "60" if PUBLIC else "120"))
+SCENARIO_MAX_CREATES = int(os.environ.get("BENCHWRAP_SCENARIO_MAX_CREATES", "20" if PUBLIC else "40"))
+
+
+def _owner(user: str | None) -> str:
+    """Whose a change is for undo (as the puppet decides it): the user, the assistant's marker dropped."""
+    u = urllib.parse.unquote(user or "")
+    return u[: -len(" (assistant)")] if u.endswith(" (assistant)") else u
+
+
+def _feed_seq() -> int:
+    """The latest change-feed seq, at once (a 'since' ahead of the puppet answers without waiting)."""
+    return int(puppet("GET", "/changes", since=10**15, timeoutMs=1).get("seq") or 0)
+
+
+def build_scenario(text: str, client: str | None, user: str | None) -> dict:
+    """Scenario text -> a new scenario with its diagram, then exported again and compared with the text. Raises 422
+    (with the resolution table) when the text does not validate or compile; a failed step is reported in the answer
+    (ok false) with what was built so far, which one undo removes."""
+    sc, rep = scenario_dsl.check(text, scenario_dsl.PuppetModel(puppet))
+    if not rep.ok:
+        raise HTTPException(422, {"error": "the scenario text does not validate", "table": rep.table(),
+                                  "errors": [i.as_dict() for i in rep.errors]})
+    compiled = scenario_dsl.compile(sc, rep, SCENARIO_MAX_EVENTS, SCENARIO_MAX_CREATES)
+    if not compiled["ok"]:
+        raise HTTPException(422, {"error": "the scenario cannot be built", "errors": compiled["errors"]})
+    ids = [x for x in [rep.capability] + [v.get("element") for v in rep.lifelines.values()]
+           if isinstance(x, str) and not x.startswith("$")]
+    refused = _locked_by_other(ids, client)
+    if refused:
+        raise HTTPException(423, json.loads(refused.body))
+    ad = tool()
+
+    def call(method: str, route: str, body: dict | None = None, **params: Any) -> Any:
+        return puppet(method, route, content=json.dumps(body).encode() if body is not None else None,
+                      client_id=client, user=user, **params)
+
+    def create(parent: str, type: str, name: str) -> str:
+        new, named = ad.create(puppet, parent, type, name, client, user)
+        if name and not named:
+            call("POST", "/set", {"id": new, "feature": "name", "value": name, "force": True})
+        return new
+
+    t0 = time.perf_counter()
+    seq0 = _feed_seq()
+    out: dict[str, Any] = {"ok": False}
+    try:
+        out.update(scenario_dsl.build(compiled, call, create), ok=True)
+    except scenario_dsl.BuildError as e:
+        out.update(error=str(e), results=e.results)
+    finally:
+        seq1 = _feed_seq()
+        if seq1 > seq0 and user:
+            undo_groups.setdefault(_owner(user), []).append((seq0 + 1, seq1))
+            del undo_groups[_owner(user)][:-20]
+        out["group"] = {"from": seq0 + 1, "to": seq1, "changes": seq1 - seq0}
+    out["ms"] = round((time.perf_counter() - t0) * 1000)
+    out["steps"] = len(compiled["steps"])
+    if out.get("ok"):
+        out["verified"] = scenario_dsl.verify(scenario_dsl.PuppetModel(puppet), out["uid"], text)
+    return out
+
+
+@app.post("/api/scenario/build")
+def scenario_build(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Scenario text {text} (or {dsl}) built as a new scenario with its diagram: the compiled steps (model elements
+    and relations it needs, the scenario, lifelines, every event through Capella's own sequence tools) run in order
+    as the user, then the scenario is exported again and compared with the text ({verified: {ok, diffs}}). One
+    /api/undo takes all of it back. Answer {ok, uid, scenario, refs, results, group: {from, to, changes}, verified}."""
+    text = str(body.get("text") or body.get("dsl") or "")
+    try:
+        return build_scenario(text, x_client_id, x_user)
+    except scenario_dsl.ModelUnavailable as e:
+        raise HTTPException(503, str(e)) from e
+
+
 @app.post("/api/diagram/{uid}/elk")
 def elk(uid: str, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
     t0 = time.perf_counter()
@@ -903,7 +983,14 @@ def undo(x_client_id: str | None = Header(None), x_user: str | None = Header(Non
         if PUBLIC:  # the global stack undo would undo whoever changed something last
             raise HTTPException(403, "public sandbox: undo needs a name (X-User)")
         return puppet("POST", "/undo", client_id=x_client_id)  # anonymous: the old global stack undo
-    r = puppet("POST", "/undoMine", client_id=x_client_id, user=x_user)
+    groups = undo_groups.get(_owner(x_user)) or []
+    if groups:  # the latest scenario built in one go: undone in one go if the user's latest change is part of it
+        lo, hi = groups[-1]
+        r = puppet("POST", "/undoMine", client_id=x_client_id, user=x_user, **{"from": lo, "to": hi})
+        if r.get("how") == "group" and r.get("complete"):
+            groups.pop()
+    else:
+        r = puppet("POST", "/undoMine", client_id=x_client_id, user=x_user)
     if r.get("reason") and "%" in r["reason"]:
         r["reason"] = urllib.parse.unquote(r["reason"])
     return r

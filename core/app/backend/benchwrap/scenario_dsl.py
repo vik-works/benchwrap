@@ -10,7 +10,9 @@ the rest, with no language model involved:
     parse(text)            -> Scenario (AST) + diagnostics with line numbers
     events(ast)            -> the time-ordered event list (the shape of the puppet's /scenario rows)
     validate(ast, model)   -> Report: every name resolved against the model (resolved / to create / error)
-    compile(ast, report)   -> ordered puppet operations; "needs" placeholders where the puppet has no operation yet
+    compile(ast, report)   -> ordered steps on existing puppet operations (Capella's own scenario tools)
+    build(steps, call)     -> runs them: a new scenario with its diagram (backend: POST /api/scenario/build)
+    verify(model, uid, t)  -> the built scenario exported again and compared with the text
     export(outline, ...)   -> the text of an existing scenario (puppet /scenario JSON), names pinned where ambiguous
 
 Names resolve to model elements; a name that resolves to nothing becomes an explicit "to create" item, never an
@@ -1174,6 +1176,7 @@ class _Resolver:
         self.n = 0
         self.functions: dict[tuple[str, str], str] = {}  # (lane alias, function name) -> id / $ref
         self.created: dict[tuple, str] = {}  # (what, key) -> $ref, so a thing is created once
+        self.regions: dict[int, set[str]] = {}  # lane -> paths of the regions its states resolved in
 
     # -- helpers
     def item(self, *a: Any, **kw: Any) -> Item:
@@ -1379,6 +1382,29 @@ class _Resolver:
                   f"{element.get('type')}{' (actor)' if is_actor else ''} {element['id']}" +
                   ("" if part else "; no part yet: the lifeline tool adds one"))
 
+    def involvements(self) -> None:
+        """Each lifeline's element involved in the capability (Capella's lifeline tools do not do it): what is not
+        involved yet is a relation to create, shown like the others."""
+        cap = self.rep.capability
+        if not cap:
+            return
+        have: set[str] = set()
+        if not cap.startswith("$"):
+            o = self.m.obj(cap) or {}
+            have = {t["id"] for r in o.get("references", []) if r.get("name", "").startswith("involved")
+                    for t in r.get("targets") or []}
+        for ll in self.sc.lifelines:
+            info = self.rep.lifelines.get(ll.alias)
+            el = (info or {}).get("element")
+            if not el or el in have or ("involve", el) in self.created:
+                continue
+            self.created[("involve", el)] = "1"
+            self.item(ll.line, "involvement", f"{self.sc.capability} involves {ll.name or ll.alias}", "create", None,
+                      "Involvement", f"involve “{ll.name or ll.alias}” in “{self.sc.capability}”",
+                      create={"op": "link", "relation": "involves", "source": cap, "target": el,
+                              # a new capability involves the system by itself: then this one is there already
+                              "optional": cap.startswith("$")})
+
     def _one(self, ll: Lifeline, types: set[str], type_: str, layer: str) -> dict | None | bool:
         """The element a lifeline names: dict, None (none: to create) or False (an error was reported)."""
         text = ll.name or ""
@@ -1478,7 +1504,16 @@ class _Resolver:
             hits, exact = self.named(st.name, "AbstractState", layer)
         if len(hits) > 1 and ll.name:
             mine = [h for h in hits if f"› {ll.name} ›" in (h.get("path") or "") + " ›"]
-            hits = mine if len(mine) == 1 else hits
+            hits = mine if len(mine) == 1 else (mine or hits)
+        if len(hits) > 1 and self.rep.capability and not self.rep.capability.startswith("$"):
+            # the states the capability is available in decide (a scenario shows its capability at work)
+            avail = {x["id"] for x in _refs(self.m.obj(self.rep.capability), "availableInStates")}
+            pick = [h for h in hits if h["id"] in avail]
+            hits = pick if len(pick) == 1 else hits
+        if len(hits) > 1 and self.regions.get(row["lifeline"]):
+            # the region (state machine) of the lifeline's other states in this text
+            pick = [h for h in hits if (h.get("path") or "") in self.regions[row["lifeline"]]]
+            hits = pick if len(pick) == 1 else hits
         if len(hits) > 1:
             self.item(st.line, st.what, st.name, "error",
                       detail=f"several {type_.lower()}s of this name: pin one with @<id>: " +
@@ -1487,6 +1522,7 @@ class _Resolver:
         if hits:
             h = hits[0]
             row["resolved"] = h["id"]
+            self.regions.setdefault(row["lifeline"], set()).add(h.get("path") or "")
             self.item(st.line, st.what, st.name, "resolved" if exact else "warning", h["id"], h.get("type"),
                       (h.get("path") or "") + ("" if exact else f"; the model spells it “{h.get('name')}”"))
             return
@@ -1518,8 +1554,7 @@ class _Resolver:
         self.created[key] = "1"
         self.item(st.line, "allocation", f"{ll.name} does {st.name}", "create", None, "ComponentFunctionalAllocation",
                   f"allocate “{st.name}” to “{ll.name}”",
-                  create={"op": "needs", "operation": "allocateFunction",
-                          "inputs": {"component": info.get("element"), "function": fn}})
+                  create={"op": "link", "relation": "allocates", "source": info.get("element"), "target": fn})
 
     # -- messages
     def message(self, rows: list[dict], j: int) -> None:
@@ -1567,6 +1602,7 @@ class _Resolver:
         if good:
             c = good[0]
             row["resolved"] = c["id"]
+            row["exchange_type"] = c.get("type")
             note = ""
             if c.get("type") == "FunctionalExchange" and not functional:
                 # the exchange's own functions against the text's does lines around the message
@@ -1613,8 +1649,8 @@ class _Resolver:
             self.created[key] = "$" + ref
             self.item(m.line, "exchange", text, "create", "$" + ref, "FunctionalExchange",
                       f"new, from {self._fname(sf)} to {self._fname(df)}{elsewhere}",
-                      create={"op": "needs", "operation": "createFunctionalExchange", "ref": ref,
-                              "inputs": {"name": name, "source": sf, "target": df}})
+                      create={"op": "connect", "kind": "functional_exchange", "ref": ref, "name": name,
+                              "source": sf, "target": df})
         else:  # the same new exchange as an earlier message: one exchange, several messages
             first = next((i.line for i in self.rep.items if i.id == self.created[key] and i.status == "create"), None)
             self.item(m.line, "exchange", text, "resolved", self.created[key], "FunctionalExchange",
@@ -1780,6 +1816,7 @@ def validate(sc: Scenario, model: Model, parse_diags: list[Diagnostic] | None = 
     res.capability()
     for ll in sc.lifelines:
         res.lifeline(ll)
+    res.involvements()
     for j, r in enumerate(rows):
         if r["k"] == "state":
             res.state(r)
@@ -1805,123 +1842,464 @@ def check(text: str, model: Model) -> tuple[Scenario, Report]:
 
 # ------------------------------------------------------------------------------------------------ compiler
 
-#: what the puppet would need for each scenario operation it lacks (see core/docs/scenario-dsl.md)
-MISSING_OPS = ("scenarioLifeline", "scenarioMessage", "scenarioExecutionEnd", "scenarioExecutionStart",
-               "scenarioState", "scenarioFragment", "scenarioRef", "scenarioCondition", "createFunctionalExchange",
-               "allocateFunction")
+#: what one scenario may build (the text may come from a language model; a public sandbox lowers them)
+MAX_EVENTS = 120  # messages, states, fragments, operands, references
+MAX_CREATES = 40  # model elements and relations created for it
+#: what the builder does with Capella's own scenario tools (ES at SA/LA/PA); anything else is refused at compile time
+BUILDABLE = ("ES",)
+#: the lifeline tools: one lifeline for one existing part, appended at the right (the order of the text)
+LIFELINE_TOOL = {"actor": "add.multiple.lifelines.for.an.existing.actor",
+                 "system": "add.multiple.lifelines.for.an.existing.component",
+                 "component": "add.multiple.lifelines.for.an.existing.component"}
+#: operators with their own tool; the others go through "Other Combined Fragment" (operator picked by name)
+FRAGMENT_TOOL = {"alt": "alt", "loop": "loop", "par": "par"}
+STATE_TOOL = {"does": "allocated.function", "mode": "state.mode", "state": "state.mode"}
+MESSAGE_TOOL = {"FunctionalExchange": "functional.exchange", "ComponentExchange": "component.exchange"}
 
 
-def compile(sc: Scenario, rep: Report) -> dict:
-    """A validated scenario -> ordered steps. "create" steps are the assistant's existing create op (Capella's "Add
-    Capella Element" menu, checked against it before approval); "call" steps are existing puppet routes; "needs"
-    steps are operations the puppet lacks yet, with their inputs (the spec says what each would do)."""
+def compile(sc: Scenario, rep: Report, max_events: int = MAX_EVENTS, max_creates: int = MAX_CREATES) -> dict:
+    """A validated scenario -> ordered steps that run on the puppet as it is (build()):
+
+    1. model elements and relations: the assistant's step kinds (create: Capella's "Add Capella Element"; link:
+       /link allocates / involves; connect: /connect functional_exchange), $refs between them;
+    2. the scenario with its diagram (the home screen's activity: /createDiagram activity=, one command), its pre-
+       and postcondition (/scenarioCondition);
+    3. lifelines left to right (Capella's "add a lifeline for an existing actor / component" tool, appended);
+    4. every event in time order through Capella's own sequence tools (/tool with after= the event it follows,
+       cover= the lifelines of a fragment, pick= the exchange / function / mode / operator Capella's dialog asks
+       for); a message starts from the sender's innermost open execution and lands on the receiver's;
+       operand guards with /scenarioCondition.
+
+    Refs: $L_<alias> lifelines, $x<n> executions, $m<k> messages, $s<k> states, $cf<k> fragments (and
+    $cf<k>.op<i> operands). "after" is the event the new one follows (None: the start)."""
     if not rep.ok:
         return {"ok": False, "steps": [], "errors": [str(Diagnostic(i.line, i.detail or i.text)) for i in rep.errors]}
+    errors: list[str] = []
+    if sc.kind not in BUILDABLE:
+        errors.append(str(Diagnostic(sc.line, f"building a {sc.kind} is not supported yet (only "
+                                              f"{', '.join(BUILDABLE)})")))
     steps: list[dict] = []
 
-    def add(s: dict) -> str | None:
-        s = {"n": len(steps) + 1, **s}
-        steps.append(s)
-        return s.get("ref")
+    def add(s: dict) -> None:
+        steps.append({"n": len(steps) + 1, **s})
 
-    # 1. model elements the scenario needs (capability, actors, functions, modes, items), then allocations, exchanges
-    order = {"create": 0, "allocateFunction": 1, "createFunctionalExchange": 2}
+    # 1. model elements, then allocations, exchanges, involvements
+    order = {"create": 0, "allocates": 1, "connect": 2, "involves": 3}
     creates = [i for i in rep.items if i.status == "create" and i.create]
-    creates.sort(key=lambda i: order.get(i.create.get("operation") or i.create["op"], 3))
+    creates.sort(key=lambda i: order.get(i.create.get("relation") or i.create["op"], 4))
     for i in creates:
-        c = dict(i.create)
-        add({**c, "why": f"line {i.line}: {i.what} “{i.text}”"})
-    # 2. the scenario and its diagram (Capella's own command, as the home screen does)
+        add({**i.create, "why": f"line {i.line}: {i.what} “{i.text}”", "line": i.line})
+    if len(steps) > max_creates:
+        errors.append(f"the scenario needs {len(steps)} new elements and relations; at most {max_creates}")
+    # 2. the scenario and its diagram
     layer = rep.layer or "SA"
-    add({"op": "call", "method": "POST", "route": "/createDiagram", "ref": "sc", "returns": "uid",
-         "params": {"activity": SCENARIO_ACTIVITY.get((sc.kind, layer)), "id": rep.capability, "name": sc.name},
-         "why": f"{sc.kind} “{sc.name}” in “{sc.capability}”"})
+    add({"op": "scenario", "ref": "sc", "capability": rep.capability, "kind": sc.kind, "name": sc.name,
+         "activity": SCENARIO_ACTIVITY.get((sc.kind, layer)), "why": f"{sc.kind} “{sc.name}” in “{sc.capability}”",
+         "line": sc.line})
     for w in ("pre", "post"):
         if getattr(sc, w):
-            add({"op": "needs", "operation": "scenarioCondition",
-                 "inputs": {"uid": "$sc", "which": w, "text": getattr(sc, w)}})
+            add({"op": "condition", "target": "$sc", "which": w, "text": getattr(sc, w)})
     # 3. lifelines, left to right
-    prev = None
-    for ll in sc.lifelines:
+    lane_ref: dict[int, str] = {}
+    for k, ll in enumerate(sc.lifelines):
         info = rep.lifelines.get(ll.alias) or {}
-        ref = f"L_{ll.alias}"
-        add({"op": "needs", "operation": "scenarioLifeline", "ref": ref,
-             "inputs": {"uid": "$sc", "instance": info.get("instance") or info.get("element"), "after": prev},
+        lane_ref[k] = f"$L_{ll.alias}"
+        add({"op": "lifeline", "ref": f"L_{ll.alias}", "lane": k, "role": ll.role, "tool": LIFELINE_TOOL.get(ll.role),
+             "instance": info.get("instance"), "element": info.get("element"), "line": ll.line,
              "why": f"lifeline {ll.alias}"})
-        prev = "$" + ref
-    # 4. events in time order; each is inserted after the previous one ("after": the semantic fragment)
-    lane_ref = {i: f"$L_{ll.alias}" for i, ll in enumerate(sc.lifelines)}
+    # 4. events in time order
     anchor: str | None = None
-    frag_stack: list[str] = []
-    k = 0
-    for r in rep.rows:
-        k += 1
-        if r["k"] == "message":
-            ref = f"msg{k}"
-            add({"op": "needs", "operation": "scenarioMessage", "ref": ref,
-                 "inputs": {"uid": "$sc", "from": lane_ref.get(r["from"]), "to": lane_ref.get(r["to"]),
-                            "kind": r["kind"], "name": r["name"] or r["exchange"], "exchange": r.get("resolved"),
-                            "items": [i.id for i in rep.items if i.what == "item" and i.line == r["line"] and i.id],
-                            "execution": r["opens"] is not None, "closes": f"$x{r['closes']}" if r["closes"] else None,
-                            "after": anchor},
-                 "line": r["line"]})
+    stacks: dict[int, list[int]] = {}  # lane -> open executions (innermost last)
+    frags: list[str] = []
+    events_n = 0
+
+    def top(lane: int | None) -> str | None:
+        st = stacks.get(lane) if lane is not None else None
+        return f"$x{st[-1]}" if st else None
+
+    for k, r in enumerate(rep.rows, 1):
+        kind = r["k"]
+        if kind in ("message", "state", "open", "operand", "ref"):
+            events_n += 1
+        if kind == "message":
+            node: Message = r["node"]
+            why = None
+            if r["kind"] != "async":
+                why = f"{r['kind']} messages (only asynchronous ones: ->)"
+            elif r["from"] is None or r["to"] is None:
+                why = "found and lost messages (? as sender or receiver)"
+            elif node.no_exec:
+                why = "a message without an execution"
+            elif r.get("resolved") is None:
+                why = "a message without an exchange"
+            elif node.items:
+                why = "exchange items on a message (carrying)"
+            if why:
+                errors.append(str(Diagnostic(r["line"], f"building {why} is not supported yet")))
+                continue
+            ref = f"m{k}"
+            add({"op": "message", "ref": ref, "line": r["line"], "name": r["name"], "via": node.via, "kind": r["kind"],
+                 "tool": MESSAGE_TOOL.get(r.get("exchange_type") or "FunctionalExchange", "functional.exchange"),
+                 "exchange": r.get("resolved"), "from": lane_ref[r["from"]], "to": lane_ref[r["to"]],
+                 "fromExec": top(r["from"]), "toExec": top(r["to"]),
+                 "opens": f"x{r['opens']}" if r["opens"] is not None else None, "after": anchor})
             if r["opens"] is not None:
-                steps[-1]["defines"] = f"x{r['opens']} = ${ref}.execution"
+                stacks.setdefault(r["to"], []).append(r["opens"])
             anchor = f"${ref}"
-        elif r["k"] == "end":
-            ref = f"xe{k}"
-            add({"op": "needs", "operation": "scenarioExecutionEnd", "ref": ref,
-                 "inputs": {"uid": "$sc", "execution": f"$x{r['exec']}", "after": anchor}, "line": r.get("line")})
+        elif kind == "end":
+            st = stacks.get(r["lifeline"], [])
+            if r["exec"] in st:
+                st.remove(r["exec"])
+            anchor = f"$x{r['exec']}"
+        elif kind == "start":
+            errors.append(str(Diagnostic(r["line"], "building 'start' (an execution without a message) is not "
+                                                    "supported yet")))
+        elif kind == "state":
+            ref = f"s{k}"
+            add({"op": "state", "ref": ref, "line": r["line"], "what": r["what"], "name": r["name"],
+                 "tool": STATE_TOOL[r["what"]], "element": r.get("resolved"), "lifeline": lane_ref[r["lifeline"]],
+                 "on": top(r["lifeline"]), "after": anchor})
             anchor = f"${ref}"
-        elif r["k"] == "start":
-            ref = f"xs{k}"
-            add({"op": "needs", "operation": "scenarioExecutionStart", "ref": ref,
-                 "inputs": {"uid": "$sc", "lifeline": lane_ref.get(r["lifeline"]), "after": anchor},
-                 "defines": f"x{r['exec']} = ${ref}.execution", "line": r.get("line")})
-            anchor = f"${ref}"
-        elif r["k"] == "state":
-            ref = f"sf{k}"
-            add({"op": "needs", "operation": "scenarioState", "ref": ref,
-                 "inputs": {"uid": "$sc", "lifeline": lane_ref.get(r["lifeline"]), "what": r["what"],
-                            "element": r.get("resolved"), "after": anchor}, "line": r["line"]})
-            anchor = f"${ref}"
-        elif r["k"] == "open":
+        elif kind == "open":
             ref = f"cf{k}"
             fr: Fragment = r["node"]
-            add({"op": "needs", "operation": "scenarioFragment", "ref": ref,
-                 "inputs": {"uid": "$sc", "operator": r["op"], "covers": [lane_ref[c] for c in r["covers"]],
-                            "operands": [op.guard for op in fr.operands], "after": anchor}, "line": r["line"]})
-            frag_stack.append(ref)
-        elif r["k"] == "operand":
-            anchor = f"${frag_stack[-1]}.operands[{r['index']}]"
-        elif r["k"] == "close":
-            anchor = f"${frag_stack.pop()}.finish"
-        elif r["k"] == "ref":
-            ref = f"iu{k}"
-            add({"op": "needs", "operation": "scenarioRef", "ref": ref,
-                 "inputs": {"uid": "$sc", "scenario": r.get("resolved"),
-                            "covers": [lane_ref[c] for c in r["covers"]], "after": anchor}, "line": r["line"]})
+            add({"op": "fragment", "ref": ref, "line": r["line"], "operator": r["op"],
+                 "tool": FRAGMENT_TOOL.get(r["op"], "other.combined.fragment"),
+                 "covers": [lane_ref[c] for c in r["covers"]], "guard": fr.operands[0].guard, "after": anchor})
+            frags.append(ref)
+        elif kind == "operand":
+            ref = f"{frags[-1]}.op{r['index']}"
+            if r["index"] > 0:
+                add({"op": "operand", "ref": ref, "line": r["line"], "fragment": f"${frags[-1]}",
+                     "guard": r["guard"]})
             anchor = f"${ref}"
-    missing = sorted({s["operation"] for s in steps if s["op"] == "needs"})
-    return {"ok": True, "steps": steps, "missing": missing, "applicable": not missing}
+        elif kind == "close":
+            anchor = f"${frags.pop()}"
+        elif kind == "ref":
+            ref = f"iu{k}"
+            add({"op": "ref", "ref": ref, "line": r["line"], "scenario": r.get("resolved"), "tool": "reference",
+                 "covers": [lane_ref[c] for c in r["covers"]], "after": anchor})
+            anchor = f"${ref}"
+    if events_n > max_events:
+        errors.append(f"the scenario has {events_n} events; at most {max_events}")
+    if errors:
+        return {"ok": False, "steps": steps, "errors": errors}
+    return {"ok": True, "steps": steps, "missing": [], "applicable": True,
+            "counts": {"steps": len(steps), "events": events_n,
+                       "creates": sum(1 for x in steps if x["op"] in ("create", "link", "connect"))}}
 
 
 def steps_text(compiled: dict) -> str:
     """Compiled steps, one line each (for a human: the plan card, the command line)."""
-    if not compiled.get("ok"):
-        return "\n".join(compiled.get("errors") or ["not compiled"])
     out = []
-    for s in compiled["steps"]:
-        if s["op"] == "create":
+    for s in compiled.get("steps", []):
+        op = s["op"]
+        if op == "create":
             what = f"create {s['type']} “{s['name']}” under {s.get('parent') or '?'}"
-        elif s["op"] == "call":
-            what = f"{s['method']} {s['route']} " + json.dumps(s["params"], ensure_ascii=False)
+        elif op == "link":
+            what = f"{s['relation']} {s['source']} → {s['target']}" + (" (if not yet)" if s.get("optional") else "")
+        elif op == "connect":
+            what = f"{s['kind']} “{s.get('name')}” {s['source']} → {s['target']}"
+        elif op == "scenario":
+            what = f"new {s['kind']} “{s['name']}” with its diagram in {s['capability']}"
+        elif op == "condition":
+            what = f"{s['which']}condition “{s['text']}”"
+        elif op == "lifeline":
+            what = f"lifeline {s['ref'][2:]} for {s.get('instance') or s.get('element')} ({s['role']})"
+        elif op == "message":
+            what = (f"message “{s['name']}” {s['from']}{'/' + s['fromExec'] if s.get('fromExec') else ''} → "
+                    f"{s['to']}{'/' + s['toExec'] if s.get('toExec') else ''} carrying {s['exchange']}"
+                    + (f", opens ${s['opens']}" if s.get("opens") else ""))
+        elif op == "state":
+            what = f"{s['lifeline']}{'/' + s['on'] if s.get('on') else ''} {s['what']} “{s['name']}” ({s['element']})"
+        elif op == "fragment":
+            what = f"{s['operator']} over {', '.join(s['covers'])}" + (f" [{s['guard']}]" if s.get("guard") else "")
+        elif op == "operand":
+            what = f"next operand of {s['fragment']}" + (f" [{s['guard']}]" if s.get("guard") else "")
+        elif op == "ref":
+            what = f"reference to {s['scenario']} over {', '.join(s['covers'])}"
         else:
-            what = f"NEEDS {s['operation']} " + json.dumps(s["inputs"], ensure_ascii=False)
-        out.append(f"{s['n']:>3}. {('$' + s['ref'] + ' = ') if s.get('ref') else ''}{what}")
-    if compiled.get("missing"):
-        out.append("missing puppet operations: " + ", ".join(compiled["missing"]))
+            what = json.dumps(s, ensure_ascii=False)
+        after = f" after {s['after']}" if s.get("after") else (" at the start" if op in (
+            "message", "state", "fragment", "ref") else "")
+        out.append(f"{s['n']:>3}. {('$' + s['ref'] + ' = ') if s.get('ref') else ''}{what}{after}")
+    for e in compiled.get("errors") or []:
+        out.append("error: " + e)
     return "\n".join(out)
+
+
+# ------------------------------------------------------------------------------------------------ builder
+
+
+class BuildError(RuntimeError):
+    """A step failed; .results says how far the build got."""
+
+    def __init__(self, message: str, results: list[dict]):
+        super().__init__(message)
+        self.results = results
+
+
+def build(compiled: dict, call: Callable[..., Any], create: Callable[[str, str, str], str]) -> dict:
+    """Run compiled steps against the puppet, in order, each an ordinary attributed operation (so each is one
+    change-feed entry, undone per user; the backend groups them for one undo).
+
+    call(method, route, body=None, **params) -> JSON: a puppet route as the user (body as JSON).
+    create(parent, type, name) -> id: Capella's "Add Capella Element" (the tool adapter's create).
+    Returns {uid, scenario, refs, results}; raises BuildError at the first step that fails."""
+    if not compiled.get("ok"):
+        raise BuildError("; ".join(compiled.get("errors") or ["not compiled"]), [])
+    refs: dict[str, Any] = {}
+    results: list[dict] = []
+    st: dict[str, Any] = {"uid": None, "scenario": None}
+
+    def res(x: Any) -> Any:
+        if isinstance(x, str) and x.startswith("$"):
+            v = refs.get(x[1:])
+            if v is None:
+                raise RuntimeError(f"{x} is not known (an earlier step did not make it)")
+            return v["id"] if isinstance(v, dict) else v
+        return x
+
+    def outline() -> dict:
+        return call("GET", "/scenario", uid=st["uid"])
+
+    def view(x: str) -> str:
+        v = refs.get(x[1:]) if x else None
+        if not isinstance(v, dict) or not v.get("view"):
+            raise RuntimeError(f"no view of {x} on the diagram")
+        return v["view"]
+
+    def tool(**p: Any) -> dict:
+        q = {k: (",".join(v) if isinstance(v, list) else v) for k, v in p.items() if v not in (None, [], "")}
+        r = call("POST", "/tool", uid=st["uid"], **q)
+        if not r.get("executed"):
+            asked = [i for i in r.get("interactions") or [] if i.get("type") == "dialog"]
+            raise RuntimeError(f"Capella's tool {p.get('tool')} did not run" + (
+                f" ({asked[0].get('title')}: {asked[0].get('action')}; offered: "
+                f"{', '.join(str(a.get('name')) for a in asked[0].get('available') or [])[:300]})" if asked else ""))
+        return r
+
+    def new_rows(before: set[str], kinds: tuple[str, ...]) -> list[dict]:
+        return [x for x in outline().get("rows", []) if x.get("k") in kinds and x.get("id") not in before]
+
+    def row_ids() -> set[str]:
+        return {x.get("id") for x in outline().get("rows", [])}
+
+    for s in compiled["steps"]:
+        op = s["op"]
+        out: dict[str, Any] = {"n": s["n"], "op": op, "ok": True}
+        try:
+            if op == "create":
+                new = create(res(s["parent"]), s["type"], s["name"])
+                refs[s["ref"]] = new
+                out["id"] = new
+            elif op == "link":
+                try:
+                    r = call("POST", "/link", {"relation": s["relation"], "source": res(s["source"]),
+                                               "target": res(s["target"])})
+                    out["id"] = r.get("link")
+                except Exception as e:  # noqa: BLE001
+                    if not (s.get("optional") and getattr(e, "status_code", None) == 409):
+                        raise
+                    out["skipped"] = "there already"
+            elif op == "connect":
+                r = call("POST", "/connect", {"kind": s["kind"], "source": res(s["source"]),
+                                              "target": res(s["target"]), "name": s.get("name")})
+                refs[s["ref"]] = r["id"]
+                out["id"] = r["id"]
+            elif op == "scenario":
+                r = call("POST", "/createDiagram", activity=s["activity"], id=res(s["capability"]), name=s["name"])
+                st["uid"] = r["uid"]
+                o = outline()
+                st["scenario"] = o["id"]
+                refs["sc"] = o["id"]
+                out.update(id=o["id"], diagram=r["uid"])
+                # Capella puts the system's lifeline on a new exchange scenario; the text decides the lanes, so it
+                # goes (the lifeline steps append each lifeline in the text's order)
+                for ll in o.get("lifelines") or []:
+                    call("POST", "/delete", uid=st["uid"], element=ll["views"][0], fromModel="true")
+            elif op == "condition":
+                call("POST", "/scenarioCondition", {"id": res(s["target"]), "which": s["which"], "text": s["text"]})
+                out["id"] = res(s["target"])
+            elif op == "lifeline":
+                inst = s.get("instance")
+                if not inst or inst.startswith("$"):
+                    el = res(s["element"])  # a new component or actor: Capella made its part with it
+                    o = call("GET", "/object", id=el)
+                    parts = [t["id"] for r in o.get("references", []) if r["name"] in ("representingParts",
+                                                                                       "typedElements")
+                             for t in r.get("targets") or []]
+                    if not parts:
+                        raise RuntimeError(f"{o.get('name')} has no part to show as a lifeline")
+                    inst = parts[0]
+                tool(tool=s["tool"], pick=[inst])
+                lls = outline().get("lifelines") or []
+                mine = lls[s["lane"]] if s["lane"] < len(lls) else None
+                if mine is None or (mine.get("instance") or {}).get("id") != inst:
+                    raise RuntimeError(f"the lifeline did not land as lane {s['lane'] + 1}")
+                refs[s["ref"]] = {"id": mine["id"], "view": mine["views"][1]}
+                out["id"] = mine["id"]
+            elif op == "message":
+                before = row_ids()
+                src = view(s["fromExec"]) if s.get("fromExec") else view(s["from"])
+                tgt = view(s["toExec"]) if s.get("toExec") else view(s["to"])
+                tool(tool=s["tool"], source=src, target=tgt, pick=[res(s["exchange"])], after=res(s.get("after")))
+                new = new_rows(before, ("message",))
+                if len(new) != 1:
+                    raise RuntimeError(f"expected one new message, found {len(new)}")
+                m = new[0]
+                if (m.get("exchange") or {}).get("id") != res(s["exchange"]):
+                    raise RuntimeError(f"the message carries {(m.get('exchange') or {}).get('name')}, not the exchange "
+                                       "meant")
+                refs[s["ref"]] = m["id"]
+                if s.get("name") and m.get("name") != s["name"]:  # Capella names it after the exchange ("via")
+                    call("POST", "/set", {"id": m["id"], "feature": "name", "value": s["name"], "force": True})
+                if s.get("opens"):
+                    ex = (m.get("opens") or [None])[0]
+                    if not ex:
+                        raise RuntimeError("Capella opened no execution for the message")
+                    refs[s["opens"]] = {"id": ex["execution"], "view": (ex.get("views") or [None])[0]}
+                out["id"] = m["id"]
+            elif op == "state":
+                before = row_ids()
+                on = view(s["on"]) if s.get("on") else view(s["lifeline"])
+                tool(tool=s["tool"], container=on, pick=[res(s["element"])], after=res(s.get("after")))
+                new = new_rows(before, ("state",))
+                if len(new) != 1:
+                    raise RuntimeError(f"expected one new state fragment, found {len(new)}")
+                refs[s["ref"]] = new[0]["id"]
+                out["id"] = new[0]["id"]
+            elif op == "fragment":
+                covers = [res(c) for c in s["covers"]]
+                r = tool(tool=s["tool"], cover=covers, after=res(s.get("after")),
+                         pick=[s["operator"].upper()] if s["tool"] == "other.combined.fragment" else None)
+                cf = next((a["targetId"] for a in r.get("added", []) if a.get("targetType") == "CombinedFragment"),
+                          None)
+                op0 = next((a["targetId"] for a in r.get("added", []) if a.get("targetType") == "InteractionOperand"),
+                           None)
+                if not cf or not op0:
+                    raise RuntimeError("Capella made no combined fragment with an operand")
+                cview = next((x.get("views") or [None])[0] for x in outline().get("rows", [])
+                             if x.get("k") == "open" and x.get("id") == cf)
+                refs[s["ref"]] = {"id": cf, "view": cview}
+                refs[s["ref"] + ".op0"] = op0
+                if s.get("guard") is not None:
+                    call("POST", "/scenarioCondition", {"id": op0, "which": "guard", "text": s["guard"]})
+                out["id"] = cf
+            elif op == "operand":
+                r = tool(tool="operand", container=view(s["fragment"]))
+                new = next((a["targetId"] for a in r.get("added", []) if a.get("targetType") == "InteractionOperand"),
+                           None)
+                if not new:
+                    raise RuntimeError("Capella made no operand")
+                refs[s["ref"]] = new
+                if s.get("guard") is not None:
+                    call("POST", "/scenarioCondition", {"id": new, "which": "guard", "text": s["guard"]})
+                out["id"] = new
+            elif op == "ref":
+                r = tool(tool=s["tool"], cover=[res(c) for c in s["covers"]], pick=[res(s["scenario"])],
+                         after=res(s.get("after")))
+                iu = next((a["targetId"] for a in r.get("added", []) if a.get("targetType") == "InteractionUse"),
+                          None)
+                if not iu:
+                    raise RuntimeError("Capella made no reference")
+                refs[s["ref"]] = iu
+                out["id"] = iu
+            else:
+                raise RuntimeError(f"unknown step {op}")
+        except Exception as e:  # noqa: BLE001 - reported with the step
+            out.update(ok=False, error=(getattr(e, "detail", None) or str(e))[:400])
+            results.append(out)
+            raise BuildError(f"step {s['n']} ({op}{', line ' + str(s['line']) if s.get('line') else ''}): "
+                             f"{out['error']}", results) from e
+        results.append(out)
+    if st["uid"]:
+        _tidy(call, st["uid"])
+    return {"uid": st["uid"], "scenario": st["scenario"],
+            "refs": {k: (v["id"] if isinstance(v, dict) else v) for k, v in refs.items()}, "results": results}
+
+
+def _tidy(call: Callable[..., Any], uid: str) -> None:
+    """Capella puts the pre- and postcondition boxes on top of each other in the corner, over the first lifeline:
+    move them right of the lifelines, the precondition at the top, the postcondition at the bottom. Cosmetic: a
+    failure is ignored."""
+    try:
+        m = call("GET", "/svgmap", uid=uid)
+        ox, oy = (m.get("origin") or [0, 0])[:2]
+        els = [e for e in m.get("elements", []) if e.get("box")]
+        lanes = [e["box"] for e in els if e.get("type") == "InstanceRole" and e.get("depth") == 0]
+        conds = [e for e in els if e.get("type") == "Constraint" and e.get("depth") == 0
+                 and str(e.get("name") or "").startswith(("pre:", "post:"))]
+        if not lanes or not conds:
+            return
+        right = max(b[0] + b[2] for b in lanes) + 30
+        top = min(b[1] for b in lanes)
+        bottom = max(e["box"][1] + e["box"][3] for e in els)
+        nodes = {}
+        for e in conds:
+            y = top if e["name"].startswith("pre:") else max(top + 80, bottom - 60)
+            nodes[e["uid"]] = {"x": right + ox, "y": y + oy, "w": 200, "h": 60}
+        call("POST", "/move", {"nodes": nodes}, uid=uid)
+    except Exception:  # noqa: BLE001 - the scenario is built; this is only where two boxes stand
+        pass
+
+
+def canonical(sc: Scenario, aliases: list[str] | None = None) -> str:
+    """A scenario's text without what does not change its meaning: pins, comments, layout, the lifelines' short
+    names (aliases: the other text's, by lane), and an 'over' that says what the text implies anyway."""
+    import copy
+    c = copy.deepcopy(sc)
+    rename = {}
+    if aliases and len(aliases) == len(c.lifelines):
+        rename = {ll.alias: a for ll, a in zip(c.lifelines, aliases)}
+        for ll in c.lifelines:
+            ll.alias = rename[ll.alias]
+    c.cap_pin = None
+    for ll in c.lifelines:
+        ll.pin = None
+
+    def fix(items: list) -> None:
+        for it in items:
+            if isinstance(it, Message):
+                it.pin = it.via_pin = None
+                it.src = rename.get(it.src, it.src) if it.src else None
+                it.dst = rename.get(it.dst, it.dst) if it.dst else None
+                it.items = [(n, None) for n, _ in it.items]
+            elif isinstance(it, (State, End, Start)):
+                it.lifeline = rename.get(it.lifeline, it.lifeline)
+                if isinstance(it, State):
+                    it.pin = None
+            elif isinstance(it, Ref):
+                it.pin = None
+                it.over = [rename.get(x, x) for x in it.over] if it.over else it.over
+            elif isinstance(it, Fragment):
+                for op in it.operands:
+                    fix(op.body)
+                if it.over:
+                    it.over = [rename.get(x, x) for x in it.over]
+                    implied = Fragment(it.op, it.operands, None)
+                    if _covers(c, it) == _covers(c, implied):
+                        it.over = None
+    fix(c.body)
+    return render(c)
+
+
+def verify(model: Model, uid: str, text: str) -> dict:
+    """The scenario now in the model (export) against the text it was built from: the same scenario when both
+    read the same but for pins, comments, layout and short names. {ok, identical, same_events, diffs, exported}."""
+    ex = export(model, uid, "none")
+    src, sd = parse(text)
+    got, gd = parse(ex["text"])
+    rep = validate(src, model, sd)  # resolves names (e.g. the unnamed system) as the build did
+    want = canonical(src)
+    have = canonical(got, [ll.alias for ll in src.lifelines])
+    lines_w, lines_h = want.splitlines(), have.splitlines()
+    diffs = [f"line {i + 1}: text {a!r} / model {b!r}" for i, (a, b) in enumerate(zip(lines_w, lines_h)) if a != b]
+    if len(lines_w) != len(lines_h):
+        diffs.append(f"the text has {len(lines_w)} lines, the model's {len(lines_h)}")
+    ev = diff_events(normalize_outline(ex["outline"]), normalize_events(rep.rows))
+    return {"ok": not diffs and not ev, "identical": not diffs, "same_events": not ev, "diffs": diffs[:12],
+            "event_diffs": ev, "exported": ex["text"], "notes": ex["diagnostics"]}
 
 
 # ------------------------------------------------------------------------------------------------ round trip

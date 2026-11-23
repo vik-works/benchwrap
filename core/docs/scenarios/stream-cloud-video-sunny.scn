@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Showcase, sunny day: a passenger streams a movie from a cloud provider over the aircraft's satellite link
-# (Starlink retrofit of the IFE sample, System Analysis).
+# (Starlink retrofit of the IFE sample, System Analysis). The names are those tools/capella/scripts/showcase_golden.py
+# creates (steps 1-10); built with POST /api/scenario/build.
 
 scenario "[ES] Stream Cloud Video - Link Up" ES
 capability "Stream Video from a Cloud Provider" at SA
@@ -12,24 +13,22 @@ post "The passenger watches the chosen cloud title on the seat screen"
 
 lifeline Passenger : actor
 lifeline IFE       : system "IFE System"
-lifeline Satellite : actor "Satellite Network"
+lifeline Satellite : actor "Satellite Link Provider"
 lifeline Cloud     : actor "Cloud Streaming Provider"
 
 IFE mode "Connected"
-Passenger does "Select Passenger Service"
-Passenger -> IFE : "Passenger VOD Service Selection" ...
-IFE does "Handle Service Activation Requests"
-IFE does "Request Cloud Stream"
-IFE -> Satellite : "Cloud Stream Request"
-Satellite does "Relay Internet Traffic"
-Satellite -> Cloud : "Cloud Stream Request"
-Cloud does "Stream Licensed Video"
+Satellite does "Provide Satellite Link"
+Satellite -> IFE : "Link Status"
+IFE does "Monitor Satellite Link"
+Passenger does "Watch Streamed Video"
+Passenger -> IFE : "Title Selection" ...
+IFE does "Stream Video Content"
+IFE -> Cloud : "Content Request"
+Cloud does "Provide Video Stream"
 end IFE
 loop "until the movie ends"
-  Cloud -> Satellite : "Video Stream Segments"
-  Satellite does "Relay Internet Traffic"
-  Satellite -> IFE : "Video Stream Segments"
-  IFE does "Broadcast Audio Video Streams"
-  IFE -> Passenger : "Played Audio Video"
-  Passenger does "Watch Video on Private Screen"
+  Cloud -> IFE : "Video Stream"
+  IFE does "Stream Video Content"
+  IFE -> Passenger : "Video Display"
+  Passenger does "Watch Streamed Video"
 end

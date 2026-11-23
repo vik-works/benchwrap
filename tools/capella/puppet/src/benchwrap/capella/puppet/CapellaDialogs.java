@@ -9,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import org.eclipse.emf.common.util.Enumerator;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.util.EcoreUtil;
 import org.eclipse.jface.viewers.StructuredSelection;
@@ -87,7 +88,8 @@ final class CapellaDialogs {
   /**
    * Capella's selection dialogs ({@link SelectElementsDialog}, e.g. "select the functional exchange this sequence
    * message carries"): the elements listed in {@link HeadlessCallBack#pickIds} are selected in its viewer and the real
-   * OK button is pressed, so the dialog's own result handling runs. Without pick= ids: cancelled, choices reported.
+   * OK button is pressed, so the dialog's own result handling runs. Enumeration literals (the operator of "Other
+   * Combined Fragment") are picked by their literal or name. Without pick= ids: cancelled, choices reported.
    */
   private static boolean select(Shell shell, SelectElementsDialog dialog) {
     Map<String, Object> event = new LinkedHashMap<>();
@@ -114,6 +116,9 @@ final class CapellaDialogs {
       for (Object o : input.getValidElements()) {
         if (o instanceof EObject && ids.contains(EcoreUtil.getID((EObject) o))) {
           selected.add(o);
+        } else if (o instanceof Enumerator && ids.stream().anyMatch(i -> i.equalsIgnoreCase(((Enumerator) o).getLiteral())
+            || i.equalsIgnoreCase(((Enumerator) o).getName()))) {
+          selected.add(o); // e.g. "Other Combined Fragment": the operator kind (OPT, CRITICAL, ...), picked by name
         }
       }
     }
@@ -162,6 +167,9 @@ final class CapellaDialogs {
         EObject e = (EObject) o;
         out.add(Json.obj("id", EcoreUtil.getID(e), "name", DiagramOps.semanticName(e), "type", e.eClass().getName(),
             "icon", Icons.key(e)));
+      } else if (o instanceof Enumerator) {
+        Enumerator en = (Enumerator) o;
+        out.add(Json.obj("id", en.getLiteral(), "name", en.getName(), "type", o.getClass().getSimpleName()));
       }
     }
     return out;

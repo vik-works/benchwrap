@@ -2,45 +2,39 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# Showcase, rainy day: the satellite link degrades or is lost while a cloud movie plays; the IFE lowers the
-# bitrate, or falls back to onboard content (Starlink retrofit of the IFE sample, System Analysis).
+# Showcase, rainy day: the satellite link degrades or is lost while a cloud movie plays; the IFE keeps streaming
+# while it can, else falls back to onboard content (Starlink retrofit of the IFE sample, System Analysis). The names
+# are those tools/capella/scripts/showcase_golden.py creates (steps 1-10); built with POST /api/scenario/build.
 
 scenario "[ES] Stream Cloud Video - Link Degraded or Lost" ES
 capability "Stream Video from a Cloud Provider" at SA
 pre "A cloud movie is playing; the satellite link quality drops"
-post "The passenger keeps watching: the cloud title at a lower bitrate, or onboard content"
+post "The passenger keeps watching: the cloud title while the link holds, else onboard content"
 
 lifeline Passenger : actor
 lifeline IFE       : system "IFE System"
-lifeline Satellite : actor "Satellite Network"
+lifeline Satellite : actor "Satellite Link Provider"
 lifeline Cloud     : actor "Cloud Streaming Provider"
 
 IFE mode "Connected"
-Cloud does "Stream Licensed Video"
-Cloud -> Satellite : "Video Stream Segments"
-Satellite does "Relay Internet Traffic"
-Satellite -> IFE : "Link Quality Report"
+Cloud does "Provide Video Stream"
+Cloud -> IFE : "Video Stream"
+IFE does "Stream Video Content"
+Satellite does "Provide Satellite Link"
+Satellite -> IFE : "Link Status"
 IFE does "Monitor Satellite Link"
 alt "link degraded"
   IFE mode "Degraded"
-  IFE does "Adapt Stream Quality"
-  IFE -> Satellite : "Bitrate Change Request"
-  Satellite does "Relay Internet Traffic"
-  Satellite -> Cloud : "Bitrate Change Request"
-  Cloud does "Stream Licensed Video"
-  Cloud -> Satellite : "Video Stream Segments"
-  Satellite does "Relay Internet Traffic"
-  Satellite -> IFE : "Video Stream Segments"
-  IFE does "Broadcast Audio Video Streams"
-  IFE -> Passenger : "Played Audio Video"
-  Passenger does "Watch Video on Private Screen"
+  IFE does "Stream Video Content"
+  IFE -> Cloud : "Content Request"
+  Cloud does "Provide Video Stream"
+  Cloud -> IFE : "Video Stream"
+  IFE does "Stream Video Content"
+  IFE -> Passenger : "Video Display"
+  Passenger does "Watch Streamed Video"
 else "link lost"
   IFE mode "Offline"
-  IFE -> Passenger : "Cloud Stream Interrupted Notice"
-  Passenger does "Watch Video on Private Screen"
-  IFE does "Retrieve VOD Movie Data"
-  IFE -> Passenger : "Displayed VOD Movies List"
-  Passenger does "Command VOD Service"
-  Passenger -> IFE : "VOD Movie Selection (v2)"
-  IFE does "Retrieve VOD Movie Data"
+  IFE does "Play Onboard Content"
+  IFE -> Passenger : "Onboard Video Display"
+  Passenger does "Watch Streamed Video"
 end

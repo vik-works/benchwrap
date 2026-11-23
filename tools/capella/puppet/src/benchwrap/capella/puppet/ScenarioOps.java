@@ -12,13 +12,21 @@ import java.util.List;
 import java.util.Map;
 
 import org.eclipse.emf.ecore.EObject;
+import org.eclipse.emf.ecore.EReference;
 import org.eclipse.emf.ecore.EStructuralFeature;
 import org.eclipse.emf.ecore.util.EcoreUtil;
+import org.eclipse.emf.transaction.RecordingCommand;
+import org.eclipse.emf.transaction.TransactionalEditingDomain;
 import org.eclipse.sirius.business.api.session.Session;
 import org.eclipse.sirius.diagram.DDiagram;
 import org.eclipse.sirius.diagram.DDiagramElement;
 import org.eclipse.sirius.diagram.DSemanticDiagram;
+import org.polarsys.capella.core.data.capellacore.CapellaElement;
+import org.polarsys.capella.core.data.capellacore.CapellacoreFactory;
+import org.polarsys.capella.core.data.capellacore.Constraint;
 import org.polarsys.capella.core.data.information.AbstractInstance;
+import org.polarsys.capella.core.data.information.datavalue.DatavalueFactory;
+import org.polarsys.capella.core.data.information.datavalue.OpaqueExpression;
 import org.polarsys.capella.core.data.interaction.AbstractFragment;
 import org.polarsys.capella.core.data.interaction.CombinedFragment;
 import org.polarsys.capella.core.data.interaction.Execution;
@@ -27,6 +35,7 @@ import org.polarsys.capella.core.data.interaction.FragmentEnd;
 import org.polarsys.capella.core.data.interaction.InstanceRole;
 import org.polarsys.capella.core.data.interaction.InteractionFragment;
 import org.polarsys.capella.core.data.interaction.InteractionOperand;
+import org.polarsys.capella.core.data.interaction.InteractionPackage;
 import org.polarsys.capella.core.data.interaction.InteractionState;
 import org.polarsys.capella.core.data.interaction.InteractionUse;
 import org.polarsys.capella.core.data.interaction.MessageEnd;
@@ -36,7 +45,9 @@ import org.polarsys.capella.core.data.interaction.SequenceMessage;
 import org.polarsys.capella.core.data.interaction.StateFragment;
 import org.polarsys.capella.core.data.interaction.TimeLapse;
 
+import benchwrap.puppet.core.ChangeFeed;
 import benchwrap.puppet.core.Json;
+import benchwrap.puppet.core.Ui;
 
 /**
  * A scenario as a step outline: the projection of Capella's ordered semantic lists (instance roles = lifeline order,
@@ -51,6 +62,82 @@ import benchwrap.puppet.core.Json;
 final class ScenarioOps {
 
   private ScenarioOps() {
+  }
+
+  /**
+   * {@code POST /scenarioCondition {id, which: pre|post|guard, text}}: a scenario's pre- or postcondition, or an
+   * interaction operand's guard, as Capella keeps them: a {@link Constraint} owned by the element (ownedConstraints)
+   * with an {@link OpaqueExpression} (bodies = [text], languages = [capella:linkedText], as IFE's guards), referenced by
+   * preCondition / postCondition / guard. An existing constraint the element owns is rewritten; an empty text removes
+   * it. One {@link RecordingCommand}: one attributed, undoable change-feed entry. /set cannot do this (containment).
+   */
+  @SuppressWarnings("unchecked")
+  static Object condition(String aird, String body) {
+    Session s = ModelService.session(aird);
+    Map<String, Object> in = (Map<String, Object>) Json.parse(body);
+    Object idv = in.get("id");
+    Object wv = in.get("which");
+    if (!(idv instanceof String) || !(wv instanceof String)) {
+      throw new LinkOps.Refused(400, "give id (a scenario or an interaction operand) and which (pre, post or guard)");
+    }
+    String which = (String) wv;
+    String text = in.get("text") == null ? "" : String.valueOf(in.get("text"));
+    EObject o = ModelTree.find(s, (String) idv);
+    EReference ref;
+    if (o instanceof Scenario && "pre".equals(which)) {
+      ref = InteractionPackage.Literals.SCENARIO__PRE_CONDITION;
+    } else if (o instanceof Scenario && "post".equals(which)) {
+      ref = InteractionPackage.Literals.SCENARIO__POST_CONDITION;
+    } else if (o instanceof InteractionOperand && "guard".equals(which)) {
+      ref = InteractionPackage.Literals.INTERACTION_OPERAND__GUARD;
+    } else {
+      throw new LinkOps.Refused(400, "which=" + which + " does not apply to a " + o.eClass().getName()
+          + " (a scenario has pre and post, an interaction operand a guard)");
+    }
+    ResourceOps.checkWritable(s, o, false);
+    String what = "pre".equals(which) ? "precondition" : "post".equals(which) ? "postcondition" : "guard";
+    String summary = (text.isEmpty() ? "Remove the " + what + " of " : "Set the " + what + " of ") + LinkOps.label(o)
+        + (text.isEmpty() ? "" : " to “" + ChangeFeed.text(text, DiagramOps::semanticName) + "”");
+    long t = System.nanoTime();
+    Constraint[] made = new Constraint[1];
+    TransactionalEditingDomain domain = s.getTransactionalEditingDomain();
+    domain.getCommandStack().execute(new RecordingCommand(domain, summary) {
+      @Override
+      protected void doExecute() {
+        Object cur = o.eGet(ref);
+        Constraint c = cur instanceof Constraint && ((Constraint) cur).eContainer() == o ? (Constraint) cur : null;
+        if (text.isEmpty()) {
+          o.eSet(ref, null);
+          if (c != null) {
+            EcoreUtil.delete(c, true);
+          }
+          return;
+        }
+        if (c == null) {
+          c = CapellacoreFactory.eINSTANCE.createConstraint();
+          ((CapellaElement) o).getOwnedConstraints().add(c);
+          o.eSet(ref, c);
+        }
+        OpaqueExpression oe = c.getOwnedSpecification() instanceof OpaqueExpression
+            ? (OpaqueExpression) c.getOwnedSpecification() : null;
+        if (oe == null) {
+          oe = DatavalueFactory.eINSTANCE.createOpaqueExpression();
+          c.setOwnedSpecification(oe);
+        }
+        oe.getBodies().clear();
+        oe.getBodies().add(text);
+        oe.getLanguages().clear();
+        oe.getLanguages().add("capella:linkedText");
+        made[0] = c;
+      }
+    });
+    DiagramOps.changes++;
+    ChangeFeed.annotate("summary", summary);
+    ChangeFeed.annotateTarget(EcoreUtil.getID(o));
+    ChangeFeed.flush();
+    return Json.obj("ok", true, "id", EcoreUtil.getID(o), "which", which, "constraint",
+        made[0] == null ? null : EcoreUtil.getID(made[0]), "text", constraint((EObject) o.eGet(ref)), "summary", summary,
+        "ms", (System.nanoTime() - t) / 1_000_000, "interactions", Ui.drainEvents());
   }
 
   static Object outline(String aird, String rep) {

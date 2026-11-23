@@ -80,7 +80,7 @@ Legend:
 |---|---|---|---|---|---|---|---|
 | `/palette` | GET | `uid`, `all?` | `{diagram, sections:[{id,label,icon,tools:[{name,label,kind: node\|container\|edge\|tool,group,enabled,icon,doc}]}]}` | `/api/diagram/{uid}/palette` → Palette/DiagramEditor | RO | GS | Sirius tool descriptions |
 | `/toolTargets` | GET | `uid, tool, source?` | `{tool, kind, source, targets:[viewUid\|""], ms}` (`""` = background) | `/api/diagram/{uid}/targets` → armed tool highlighting | RO | GS | Sirius preconditions (dry-run) |
-| `/tool` | POST | `uid, tool`, `container?` \| `source&target` \| `element`, `x?, y?` (abs), `name?`, `show?/hide?` (csv answers to transfer dialog); javadoc also `pick, confirm, sync` | ToolResult `{op, commandLabel, undoLabel, executed, noop, ms, added:[{uid,kind,name,targetId,parent}], removed[], semanticDelta, dirty, placed?, place?, interactions}` | `/api/diagram/{uid}/tool` main.py:297 (+auto_route) → palette click | W | GS | Sirius `IDiagramCommandFactory` |
+| `/tool` | POST | `uid, tool`, `container?` \| `source&target` \| `element`, `x?, y?` (abs), `name?`, `show?/hide?` (csv answers to transfer dialog), `pick?` (csv ids chosen in a selection dialog; enumeration literals such as a combined fragment's operator by name), scenarios: `after?` (the event the new one follows), `cover?` (instance role ids) (§1.7); javadoc also `confirm, sync` | ToolResult `{op, commandLabel, undoLabel, executed, noop, ms, added:[{uid,kind,name,targetId,parent}], removed[], semanticDelta, dirty, placed?, place?, interactions}` | `/api/diagram/{uid}/tool` main.py:297 (+auto_route) → palette click | W | GS | Sirius `IDiagramCommandFactory` |
 | `/tools` | GET | `uid` | `[{name,label,type,mappings[]}]` | tools/capella/scripts/mutate.py only (superseded by `/palette`) | RO | GS | Sirius |
 | `/delete` | POST | `uid, element` (view uid), `fromModel=true`, `via?`, `dialogs?` | ToolResult | `/api/diagram/{uid}/delete` main.py:407 → Delete dialog | W | GS | Sirius hide; model delete via Capella `CapellaDeleteCommand` |
 | `/directEdit` | POST | `uid, element, text` | ToolResult | `/api/diagram/{uid}/rename` main.py:397 → F2 | W | GS | Sirius direct-edit tool |
@@ -110,7 +110,7 @@ Legend:
 | `/menu` | GET | `where: tree\|diagram`, `target?`, `uid?` | `{ms, items:[{sep?, label, enabled, mode: run\|copy\|delete\|deleteFromDiagram\|select\|newDiagram\|sub\|desktop, checked, icon, id, children}]}` | `/api/menu` → ContextMenu (tree + diagram); agent `_creatable` agent.py:190 | **(W)**: not in READ_ONLY | C | real SWT menus of Capella explorer/editor; modes by label (MenuOps.java:151-190, RUN list :185) |
 | `/menuRun` | POST | `where, target?, uid?`, body `{path:[label,…]}` | `{changed, created[ids], selection[ids], text, interactions}` | `/api/menu/run` → menus; **agent create** agent.py:400 | W | C | clicks the SWT item |
 | `/deleteElement` | POST | `id` | `{executed, interactions}` | `/api/element/{id}/delete` → tree delete; agent agent.py:420 | W | G | Capella `CapellaDeleteCommand` |
-| `/undoMine` | POST | header `X-Puppet-User` | `{undone, seq, how: stack\|inverse, reason?, result?\|sets?}` | `/api/undo` with user main.py:571 | W | G | feed op log + command stack (UndoOps.java) |
+| `/undoMine` | POST | header `X-Puppet-User`; `from?, to?` (a group of change-feed seqs) | `{undone, seq, how: stack\|inverse\|group, reason?, result?\|sets?}`; a group: `{group:{from, to, undone, seqs}, complete}` | `/api/undo` with user (with the user's latest scenario build as from/to) | W | G | feed op log + command stack (core `Undo`) |
 | `/undo` | POST | – | `{undone, label, housekeeping, interactions}` | `/api/undo` anonymous main.py:570 | W | G | command stack |
 | `/flushUndo` | POST | – | `{flushed, globalOperationsDisposed}` | tools/capella/scripts/soak_mutate.py only | (W) | G | command stack |
 | `/stack` | GET | – | `{stackClass, …, undoHistory\|commands}` | — (**unused**, debug) | RO | G | command stack |
@@ -184,6 +184,42 @@ shown[], dropped[], notShown:[{id, name, reason}], layout}`; each drop is its ow
 Reading them back: `/object` lists the derived references (`involvedSystemComponents`, `involvedAbstractFunctions`,
 `involvedFunctionalChains`, `availableInStates`, `allocatedFunctions` on a component, `allocatingSystemComponents` /
 `allocationBlocks` on a function, `outgoing`/`incoming` exchanges).
+
+### 1.7 Building scenarios (SequenceOps.java, ScenarioOps.java)
+
+A scenario is built from Capella's own tools, one ordered call each, as a person would on the diagram (the backend's
+`POST /api/scenario/build` runs the steps `scenario_dsl.compile` makes from scenario text; core/docs/scenario-dsl.md
+§4):
+
+| step | route | notes |
+|---|---|---|
+| scenario + diagram | `/createDiagram activity=<home-screen activity> id=<capability> name=` | e.g. `…sa.NewExchangeScenarioAdapter`: Capella's `NewScenarioRepresentationCommand` makes the Scenario (kind) and its diagram in one command; on an ES Capella adds the system's lifeline, which the builder deletes (`/delete fromModel=true`) so that the lanes follow the text |
+| lifeline | `/tool tool=add.multiple.lifelines.for.an.existing.actor\|…component pick=<part>` | appended at the right; the `actors` tool (insert/remove dialog) orders by the model instead |
+| message | `/tool tool=functional.exchange source=<view> target=<view> pick=<exchange> after=<event>` | source/target: the sender's / receiver's innermost open execution view, else the lifeline's default execution (`/scenario` lifeline `views[1]`); Capella opens an execution on the receiver (in `opens`) |
+| function / mode / state | `/tool tool=allocated.function\|state.mode container=<view> pick=<function\|mode> after=` | on an execution: inside it |
+| combined fragment | `/tool tool=alt\|loop\|par cover=<roles> after=`, others `tool=other.combined.fragment pick=OPT\|CRITICAL\|…` | `added` has the fragment and its first operand |
+| operand | `/tool tool=operand container=<fragment view>` | a new last operand; events go in with `after=<operand>` (at its top) |
+| guard, pre/postcondition | `/scenarioCondition {id, which: guard\|pre\|post, text}` | below |
+
+`after=` takes the id of a message (after its last end), an execution (after its end), a state fragment, a combined
+fragment (after its end), an interaction use, or an operand (inside it, at its top); without it the new element goes
+after everything. Each tool call is one change-feed entry; a scenario of n events is about n + lifelines + 3
+entries (sunny-day showcase: 24, rainy day: 31).
+
+`POST /scenarioCondition {id, which, text}` (feature `scenarioCondition`): a scenario's `preCondition` /
+`postCondition` or an interaction operand's `guard`, as Capella stores them: a `Constraint` owned by the element
+(`ownedConstraints`) whose `ownedSpecification` is an `OpaqueExpression` (`bodies=[text]`,
+`languages=[capella:linkedText]`, as the IFE sample's guards). A constraint the element owns is rewritten; an empty
+text removes it. One `RecordingCommand`, one attributed change-feed entry (summary, target = the element); 400 for a
+`which` that does not fit the element, 403 read-only. Answer `{ok, id, which, constraint, text, summary, ms}`. `/set`
+cannot do this (containment).
+
+**Grouped undo** (feature `undoGroup`): `/undoMine?from=A&to=B` — if the caller's latest operation has a seq in
+[A, B], all the caller's operations in that range are undone, latest first, each as its own undo entry (the usual
+rules: refused if someone else changed the same elements since; stops at the first refusal, `complete: false` with its
+`reason`); otherwise it is the ordinary `/undoMine`. The backend keeps, per user, the seq range of each scenario it
+built (`/api/scenario/build`, in memory) and passes the latest on `/api/undo`, so one undo removes a whole scenario
+(0.1 s for 31 entries) and the next one whatever came before.
 
 ## 2. Implicit contract
 
