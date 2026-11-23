@@ -8,7 +8,8 @@
 #   install: ~benchwrap/.config/systemd/user/benchwrap-lobby.service (deploy.sh does it)
 #   manage:  sudo systemctl --user -M benchwrap@ status|restart benchwrap-lobby
 #   switch:  sudo -u benchwrap BENCHWRAP_STATE=/home/benchwrap/state /srv/benchwrap/core/lobby/benchwrap-demo on|off
-# Stopping the unit stops every instance it started (puppet containers, backends, working copies).
+# Stopping the unit stops every instance it started (puppet containers, backends); their working copies are kept for
+# a resume (BENCHWRAP_RETAIN).
 
 [Unit]
 Description=benchwrap demo lobby
@@ -29,8 +30,14 @@ Environment=BENCHWRAP_TRUSTED_PROXIES=127.0.0.1,::1,10.88.0.1
 Environment=BENCHWRAP_BACKEND_CWD=/srv/benchwrap/core/app/backend
 # no per-request access log in the backends (Caddy's sandbox log has the requests already)
 Environment="BENCHWRAP_BACKEND_CMD=/srv/benchwrap/core/app/backend/.venv/bin/uvicorn benchwrap.main:app --host 127.0.0.1 --port {port} --no-access-log"
-# a copy in continuous use still resets once a day
+# a copy in continuous use still resets once a day (a resumed copy included)
 Environment=BENCHWRAP_MAX_AGE=24h
+# idle stop after 30 min without activity (warned 2 min before); the work is kept 6 h for a resume, 5 copies at most
+Environment=BENCHWRAP_IDLE=30m
+Environment=BENCHWRAP_RETAIN=6h
+Environment=BENCHWRAP_RETAIN_MAX=5
+# backend logs, request logs (assistant prompts) and change-log archives: 14 days
+Environment=BENCHWRAP_LOG_RETAIN=14d
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 ExecStart=/srv/benchwrap/core/lobby/.venv/bin/benchwrap-lobby
 KillMode=mixed

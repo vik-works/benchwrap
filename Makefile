@@ -5,7 +5,7 @@
 # The push → release → deploy cycle in the right order. Make only sequences; the work is in the scripts it calls
 # (core/scripts/version.py, tools/*/scripts/image*.sh, core/lobby/deploy/eddie/deploy.sh, .github/workflows/release.yml).
 #
-#   make check                   what a release requires: versions agree, REUSE, typecheck, backend tests
+#   make check                   what a release requires: versions agree, REUSE, typecheck, backend and lobby tests
 #   make images                  rebuild the Capella and Papyrus puppet images (local :latest)
 #   make push                    check, then push master (refuses a dirty tree or another branch)
 #   make deploy                  deploy HEAD to eddie's demo (restarts the lobby: running instances stop)
@@ -34,6 +34,7 @@ check:
 	uvx reuse lint >/dev/null && echo "reuse: ok"
 	(cd core/app/frontend && npx --no-install tsc -b) && echo "frontend typecheck: ok"
 	(cd core/app/backend && .venv/bin/python -m unittest discover -s tests) && echo "backend tests: ok"
+	(cd core/lobby && .venv/bin/python -m unittest discover -s tests) && echo "lobby tests: ok"
 
 images:
 	tools/capella/scripts/image.sh

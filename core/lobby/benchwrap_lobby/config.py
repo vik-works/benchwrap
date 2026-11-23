@@ -23,11 +23,11 @@ PROTECTED_CONTAINERS = {"pm-app", "pm-test", "pm-papyrus", "pm-papyrus-dev"}
 
 
 def _duration(value: str) -> float:
-    """Seconds from "900", "90s", "15m", "2h"."""
-    m = re.fullmatch(r"\s*([0-9.]+)\s*([smh]?)\s*", value)
+    """Seconds from "900", "90s", "15m", "2h", "14d"."""
+    m = re.fullmatch(r"\s*([0-9.]+)\s*([smhd]?)\s*", value)
     if not m:
         raise ValueError(f"not a duration: {value!r}")
-    return float(m[1]) * {"": 1, "s": 1, "m": 60, "h": 3600}[m[2]]
+    return float(m[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m[2]]
 
 
 def _ports(value: str) -> list[int]:
@@ -73,7 +73,13 @@ class Settings:
     puppet_ports: list[int]
     backend_ports: list[int]
     idle: float
-    max_age: float
+    idle_warn: float  # the app warns this long before an idle stop ("I'm still here")
+    max_age: float  # a model copy's lifetime (resumed or not): after it, the next start is a fresh copy
+    retain: float  # a stopped instance's work (model copy, its history, backend state) is kept this long for a resume
+    retain_max: int  # at most this many kept copies (the oldest goes first)
+    log_retain: float  # backend logs, request logs (assistant prompts), change-log archives: deleted after this
+    log_max: int  # bytes per backend log file before it rotates
+    log_keep: int  # rotated backend log files kept (besides the current one)
     max_instances: int
     max_users: int
     user_window: float
@@ -117,8 +123,14 @@ def load_settings() -> Settings:
         port=int(_env("BENCHWRAP_LOBBY_PORT", "8790")),
         puppet_ports=_ports(_env("BENCHWRAP_PUPPET_PORTS", "8800-8849")),
         backend_ports=_ports(_env("BENCHWRAP_BACKEND_PORTS", "8850-8899")),
-        idle=_duration(_env("BENCHWRAP_IDLE", "15m")),
+        idle=_duration(_env("BENCHWRAP_IDLE", "30m")),
+        idle_warn=_duration(_env("BENCHWRAP_IDLE_WARN", "2m")),
         max_age=_duration(_env("BENCHWRAP_MAX_AGE", "0")),
+        retain=_duration(_env("BENCHWRAP_RETAIN", "6h")),
+        retain_max=int(_env("BENCHWRAP_RETAIN_MAX", "5")),
+        log_retain=_duration(_env("BENCHWRAP_LOG_RETAIN", "14d")),
+        log_max=int(_env("BENCHWRAP_LOG_MAX", str(5 * 1024 * 1024))),
+        log_keep=int(_env("BENCHWRAP_LOG_KEEP", "3")),
         max_instances=int(_env("BENCHWRAP_MAX_INSTANCES", "5")),
         max_users=int(_env("BENCHWRAP_MAX_USERS", "12")),
         user_window=_duration(_env("BENCHWRAP_USER_WINDOW", "40")),

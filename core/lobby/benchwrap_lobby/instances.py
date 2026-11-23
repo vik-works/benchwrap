@@ -4,10 +4,17 @@
 
 """Instance lifecycle: one puppet container + one backend process per catalog model.
 
-start: fresh copy of the pristine source -> podman run (bw-<id>, labelled) -> /health -> /import + /open -> backend
-subprocess -> /api/status ok. stop: backend process group (the one we started) -> podman rm -f bw-<id> -> delete the
-copy. Nothing is ever killed by pattern: only PIDs this lobby started (recorded under state/run/ so a lobby that died
-can clean up after itself) and containers by their exact name.
+start: the kept work of the last stop (resume) or a fresh copy of the pristine source -> podman run (bw-<id>,
+labelled) -> /health -> /import + /open -> backend subprocess -> /api/status ok. stop: save -> backend process group
+(the one we started) -> podman rm -f bw-<id> -> archive the copy's change log -> keep the work directory (model copy
+with its git history, backend-state/) for ``retain`` seconds, so that the next join resumes it; a fresh start, the
+copy's max age, the retention or the cap on kept copies wipe it. Nothing is ever killed by pattern: only PIDs this
+lobby started (recorded under state/run/ so a lobby that died can clean up after itself) and containers by their exact
+name.
+
+Activity (the idle reaper): every proxied request except the background ones (BACKGROUND: heartbeats, polls, the event
+stream), and presence heartbeats from a visible tab. The app shows a warning ``idle_warn`` seconds before an idle stop
+(``idleStopIn`` in the model's description) with "I'm still here" (POST .../keepalive).
 """
 
 from __future__ import annotations
@@ -26,6 +33,7 @@ import socket
 import subprocess
 import tempfile
 import time
+from typing import IO
 
 import httpx
 
@@ -34,6 +42,11 @@ from .config import PROTECTED_CONTAINERS, Catalog, Model, Settings, load_catalog
 log = logging.getLogger("benchwrap.lobby")
 
 LABEL = "benchwrap.lobby=1"
+META = "lobby.json"  # in an instance's work directory: {"created", "stopped" (null while running), "archived"}
+FRESH, RESUMED = "fresh", "resumed"
+#: proxied backend routes that are not activity: what an open tab does by itself (heartbeats, polls, the event stream).
+#: A presence heartbeat is activity when it says the tab is visible (main.py reads its body).
+BACKGROUND = ("/api/lock", "/api/agent", "/api/status", "/api/events")
 STOPPED, STARTING, RUNNING, STOPPING, ERROR = "stopped", "starting", "running", "stopping", "error"
 ACTIVE = (STARTING, RUNNING, STOPPING)
 
@@ -58,6 +71,11 @@ class Instance:
     streams: dict[str, int] = field(default_factory=dict)  # client id -> open SSE streams
     last_container_check: float = 0.0
     upstreams: set = field(default_factory=set)  # open proxied event streams (httpx responses)
+    created_at: float | None = None  # when this model copy was made (wall clock; a resume keeps it)
+    copy: str | None = None  # FRESH | RESUMED: how the running copy came about
+    fresh_next: bool = False  # the next start wipes the kept work (an explicit "start from a fresh copy")
+    names: dict[str, str] = field(default_factory=dict)  # client id -> display name (X-User), for sessions.json
+    log_task: asyncio.Task | None = None
 
     @property
     def name(self) -> str:
@@ -74,9 +92,18 @@ class Instance:
         return bool(client) and (client in self.clients or self.streams.get(client, 0) > 0)
 
     def touch(self, client: str | None = None) -> None:
+        """Activity: resets the idle clock (and marks the client present)."""
         self.last_activity = time.monotonic()
         if client:
             self.clients[client[:128]] = self.last_activity
+
+    def seen(self, client: str | None) -> None:
+        """Presence without activity (a heartbeat from a hidden tab, a poll): counts the user, not the idle clock."""
+        if client:
+            self.clients[client[:128]] = time.monotonic()
+
+    def idle_stop_in(self, idle: float) -> float:
+        return idle - (time.monotonic() - self.last_activity)
 
 
 def _set_pdeathsig() -> None:
@@ -89,6 +116,56 @@ def _set_pdeathsig() -> None:
 
 def _iso(t: float | None) -> str | None:
     return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds") if t else None
+
+
+def _stamp(t: float) -> str:
+    return datetime.fromtimestamp(t, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def read_meta(work: Path) -> dict | None:
+    try:
+        d = json.loads((work / META).read_text())
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def write_meta(work: Path, **kw) -> None:
+    d = {**(read_meta(work) or {}), **kw}
+    tmp = work / (META + ".tmp")
+    tmp.write_text(json.dumps(d))
+    tmp.replace(work / META)
+
+
+class RotatingLog:
+    """An append-only log file, rotated by size (<name>.1 .. <name>.<keep>); the lobby writes a backend's output here
+    line by line, so a restart never truncates the evidence of the last session."""
+
+    def __init__(self, path: Path, max_bytes: int, keep: int):
+        self.path, self.max_bytes, self.keep = path, max_bytes, keep
+        self.f: IO[bytes] | None = None
+
+    def write(self, data: bytes) -> None:
+        if self.f is None:
+            self.f = open(self.path, "ab")
+        if self.max_bytes and self.f.tell() + len(data) > self.max_bytes and self.f.tell() > 0:
+            self.f.close()
+            for i in range(self.keep - 1, 0, -1):
+                src = self.path.with_name(f"{self.path.name}.{i}")
+                if src.exists():
+                    src.replace(self.path.with_name(f"{self.path.name}.{i + 1}"))
+            if self.keep > 0:
+                self.path.replace(self.path.with_name(f"{self.path.name}.1"))
+            else:
+                self.path.unlink(missing_ok=True)
+            self.f = open(self.path, "ab")
+        self.f.write(data)
+        self.f.flush()
+
+    def close(self) -> None:
+        if self.f:
+            self.f.close()
+            self.f = None
 
 
 class Manager:
@@ -142,7 +219,40 @@ class Manager:
             d["startedAt"] = _iso(inst.started_at)
         if inst.error and inst.state == ERROR:
             d["error"] = inst.error
+        if inst.state == RUNNING:
+            d["copy"] = inst.copy
+            left = inst.idle_stop_in(self.s.idle)
+            if self.s.idle and left <= self.s.idle_warn:
+                d["idleStopIn"] = max(0, round(left))  # "stopping in N s unless someone is active"
+        kept = self.kept(inst)
+        if kept:
+            d["kept"] = {"stoppedAt": _iso(kept["stopped"]), "until": _iso(kept["until"])}
         return d
+
+    # ------------------------------------------------------------ kept work (resume)
+
+    def work_dir(self, inst_or_id) -> Path:
+        mid = inst_or_id if isinstance(inst_or_id, str) else inst_or_id.model.id
+        return self.instances_dir / mid
+
+    def kept(self, inst: Instance, now: float | None = None) -> dict | None:
+        """The stopped instance's work that the next join resumes ({stopped, until, created}), or None (fresh)."""
+        if inst.state not in (STOPPED, ERROR) or inst.fresh_next or self.s.retain <= 0:
+            return None
+        return self._resumable(self.work_dir(inst), inst.model, now)
+
+    def _resumable(self, work: Path, m: Model, now: float | None = None) -> dict | None:
+        now = time.time() if now is None else now
+        meta = read_meta(work)
+        if not meta or not meta.get("stopped") or not (work / m.project).is_dir():
+            return None
+        stopped, created = float(meta["stopped"]), float(meta.get("created") or meta["stopped"])
+        until = stopped + self.s.retain
+        if self.s.max_age:
+            until = min(until, created + self.s.max_age)  # a copy lives max_age at most, resumed or not
+        if now >= until:
+            return None
+        return {"stopped": stopped, "until": until, "created": created}
 
     # ------------------------------------------------------------ lifecycle
 
@@ -184,12 +294,18 @@ class Manager:
                 if name.startswith("bw-") and name not in PROTECTED_CONTAINERS:
                     log.info("leftover container %s: removing", name)
                     await self._podman("rm", "-f", "-t", "5", name)
+        # work directories: a copy that was running when the lobby died counts as stopped now (kept for a resume); the
+        # rest of the rules (retention, max age, cap) are the reaper's
         for d in self.instances_dir.iterdir():
-            if d.is_dir():
-                await asyncio.to_thread(shutil.rmtree, d, True)
+            if d.is_dir() and read_meta(d) is not None and not read_meta(d).get("stopped"):
+                write_meta(d, stopped=time.time())
+        await self.prune()
 
-    def join(self, inst: Instance) -> str:
-        """Start (or keep starting) the instance; returns its state. Capacity and rate limits are the caller's."""
+    def join(self, inst: Instance, fresh: bool = False) -> str:
+        """Start (or keep starting) the instance; returns its state. Capacity and rate limits are the caller's. fresh:
+        the start wipes the kept work of the last stop (else a join within the retention resumes it)."""
+        if fresh:
+            inst.fresh_next = True
         if inst.state in (STOPPED, ERROR):
             inst.state, inst.error, inst.started_at = STARTING, None, time.time()
             inst.touch()
@@ -198,7 +314,8 @@ class Manager:
             inst.start_after_stop = True
         return STARTING if inst.state == STOPPING else inst.state
 
-    async def stop(self, inst: Instance, reason: str) -> None:
+    async def stop(self, inst: Instance, reason: str, keep: bool = True) -> None:
+        """keep: the work stays for a resume (unless retention is off or the copy is past its max age)."""
         if inst.state == STOPPING:
             while inst.state == STOPPING:
                 await asyncio.sleep(0.2)
@@ -213,11 +330,16 @@ class Manager:
                 await task
             except BaseException:
                 pass
-        await self._cleanup(inst)
-        log.info("stopped id=%s", inst.model.id)
+        # a start that is cut short keeps the work it would have resumed (with its old stop time), not a new copy
+        keep = keep and self.s.retain > 0 and not inst.fresh_next and not (was == STARTING and inst.copy == FRESH)
+        await self._cleanup(inst, keep=keep, stopped=was != STARTING)
+        log.info("stopped id=%s (work %s)", inst.model.id, "kept" if keep else "wiped")
         inst.state = STOPPED
         inst.started_at = None
+        inst.copy = None
         inst.clients.clear()
+        inst.names.clear()
+        await self.prune()
         if inst.start_after_stop and self.enabled():
             inst.start_after_stop = False
             self.join(inst)
@@ -233,21 +355,35 @@ class Manager:
         except BaseException as e:
             msg = "start timed out" if isinstance(e, (asyncio.TimeoutError, TimeoutError)) else str(e) or repr(e)
             log.error("start failed id=%s: %s", m.id, msg)
-            await self._cleanup(inst)
-            inst.state, inst.error, inst.started_at = ERROR, msg[:500], None
+            # a resumed copy that failed to start stays kept (its stop time unchanged): "fresh copy" is the way out
+            await self._cleanup(inst, keep=inst.copy == RESUMED, stopped=False)
+            inst.state, inst.error, inst.started_at, inst.copy = ERROR, msg[:500], None, None
             return
+        write_meta(self.work_dir(inst), created=inst.created_at, stopped=None)
         inst.state = RUNNING
         inst.touch()
-        log.info("running id=%s puppet=:%s backend=:%s in %.0fs", m.id, inst.puppet_port, inst.backend_port,
-                 time.monotonic() - t0)
+        log.info("running id=%s puppet=:%s backend=:%s copy=%s in %.0fs", m.id, inst.puppet_port, inst.backend_port,
+                 inst.copy, time.monotonic() - t0)
 
     async def _bring_up(self, inst: Instance) -> None:
         m = inst.model
         if not m.source.is_dir():
             raise StartError(f"model source missing: {m.source}")
-        work = self.instances_dir / m.id
+        work = self.work_dir(inst)
         copy = work / m.project
-        await asyncio.to_thread(self._fresh_copy, m, work, copy)
+        kept = None if inst.fresh_next else self._resumable(work, m)
+        inst.fresh_next = False
+        if kept:
+            inst.copy, inst.created_at = RESUMED, kept["created"]
+            # the puppet's runtime journal of the last session is not part of the model (as for a fresh copy)
+            await asyncio.to_thread(shutil.rmtree, copy / ".puppet", True)
+        else:
+            if work.exists():
+                await self.archive(inst, "wipe")
+            inst.copy, inst.created_at = FRESH, time.time()
+            await asyncio.to_thread(self._fresh_copy, m, work, copy)
+            write_meta(work, created=inst.created_at, stopped=None)
+        log.info("copy id=%s %s (made %s)", m.id, inst.copy, _iso(inst.created_at))
         inst.puppet_port = self._free_port(self.s.puppet_ports, "puppet")
         inst.backend_port = self._free_port(self.s.backend_ports, "backend")
 
@@ -291,22 +427,23 @@ class Manager:
                "PUPPET_PROJECT": f"/models/{m.project}", "PUPPET_MODEL_DIR": str(copy), "BENCHWRAP_PUBLIC": "1",
                # the backend's workflows and undo groups (persist.py): in the instance's own work directory, which
                # the next fresh copy wipes with the model
-               "BENCHWRAP_STATE_DIR": str(work / "backend-state")}
+               "BENCHWRAP_STATE_DIR": str(work / "backend-state"),
+               # the compact request log (mutations, the assistant): one file per day, deleted after log_retain
+               "BENCHWRAP_REQUEST_LOG_DIR": str(self.log_dir / m.id)}
         env.pop("VIRTUAL_ENV", None)  # uv run in the backend's project, not the lobby's environment
         cmd = [a.format(port=inst.backend_port, id=m.id) for a in self.s.backend_cmd]
-        # one start, one log: the previous instance's log goes with its copy (bounded, nothing kept across resets)
-        logf = open(self.log_dir / f"{m.id}-backend.log", "wb")
-        try:
-            inst.proc = await asyncio.create_subprocess_exec(
-                *cmd, cwd=self.s.backend_cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=logf,
-                stderr=asyncio.subprocess.STDOUT, start_new_session=True, preexec_fn=_set_pdeathsig)
-        finally:
-            logf.close()
+        # the backend's output, appended (a restart never truncates it) and rotated by size: _pump
+        (self.log_dir / m.id).mkdir(parents=True, exist_ok=True)
+        inst.proc = await asyncio.create_subprocess_exec(
+            *cmd, cwd=self.s.backend_cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT, start_new_session=True, preexec_fn=_set_pdeathsig)
+        inst.log_task = asyncio.create_task(self._pump(inst.proc, self.backend_log(m.id),
+                                                       f"=== {_iso(time.time())} start copy={inst.copy}\n".encode()))
         (self.run_dir / f"{m.id}.json").write_text(json.dumps({"pid": inst.proc.pid, "port": inst.backend_port}))
         backend = f"http://127.0.0.1:{inst.backend_port}"
         while True:
             if inst.proc.returncode is not None:
-                raise StartError(f"backend exited ({inst.proc.returncode}); see {self.log_dir / (m.id + '-backend.log')}")
+                raise StartError(f"backend exited ({inst.proc.returncode}); see {self.backend_log(m.id)}")
             try:
                 r = await self.http.get(f"{backend}/api/status", timeout=10)
                 if r.status_code == 200 and r.json().get("ok"):
@@ -314,6 +451,23 @@ class Manager:
             except (httpx.HTTPError, ValueError):
                 pass
             await asyncio.sleep(0.5)
+
+    def backend_log(self, mid: str) -> Path:
+        return self.log_dir / f"{mid}-backend.log"
+
+    async def _pump(self, proc, path: Path, first: bytes) -> None:
+        out = RotatingLog(path, self.s.log_max, self.s.log_keep)
+        try:
+            out.write(first)
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                out.write(line)
+        except Exception as e:  # noqa: BLE001 - the log must never take the instance down
+            log.warning("backend log %s: %s", path.name, e)
+        finally:
+            out.close()
 
     def _fresh_copy(self, m: Model, work: Path, copy: Path) -> None:
         if work.exists():
@@ -346,8 +500,16 @@ class Manager:
             return p
         raise StartError(f"no free {what} port")
 
-    async def _cleanup(self, inst: Instance) -> None:
+    async def _cleanup(self, inst: Instance, keep: bool = False, stopped: bool = True) -> None:
+        """End the instance's processes; then keep its work directory (stopped: with the stop time now) or wipe it.
+        The change log is archived either way."""
         m = inst.model
+        work = self.work_dir(inst)
+        if keep and inst.puppet_port and inst.proc and inst.proc.returncode is None:
+            try:  # what the historian has not saved yet (its quiet period) goes to disk before the container goes
+                await self.http.post(f"http://127.0.0.1:{inst.puppet_port}/save", params={"model": m.model}, timeout=15)
+            except Exception as e:  # noqa: BLE001
+                log.warning("save before stop id=%s: %s", m.id, e)
         for r in list(inst.upstreams):  # end the clients' event streams now, not when the backend's socket dies
             try:
                 await r.aclose()
@@ -368,11 +530,90 @@ class Manager:
                     await proc.wait()
             except ProcessLookupError:
                 pass
+        if inst.log_task:
+            try:
+                await asyncio.wait_for(inst.log_task, 5)
+            except BaseException:  # noqa: BLE001
+                inst.log_task.cancel()
+            inst.log_task = None
         (self.run_dir / f"{m.id}.json").unlink(missing_ok=True)
         await self._podman("rm", "-f", "-t", "5", inst.name)
-        await asyncio.to_thread(shutil.rmtree, self.instances_dir / m.id, True)
+        if work.exists():
+            await self.archive(inst, "stop" if keep else "wipe")
+            if keep:
+                if stopped:
+                    write_meta(work, stopped=time.time())
+            else:
+                await asyncio.to_thread(shutil.rmtree, work, True)
         inst.puppet_port = inst.backend_port = None
         inst.streams.clear()
+
+    # ------------------------------------------------------------ change-log archive, retention
+
+    async def archive(self, inst_or_id, why: str) -> Path | None:
+        """The model copy's history (git log --stat, plus what is not committed) into logs/<id>/changes-<time>.txt;
+        skipped when the history did not change since the last archive."""
+        mid = inst_or_id if isinstance(inst_or_id, str) else inst_or_id.model.id
+        m = self.instances[mid].model if mid in self.instances else None
+        work = self.work_dir(mid)
+        meta = read_meta(work) or {}
+        copy = work / (m.project if m else "")
+        if not m or not (copy / ".git").exists():
+            return None
+
+        def run() -> Path | None:
+            git = ["git", "-C", str(copy), "-c", "safe.directory=*"]
+            head = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+            status = subprocess.run(git + ["status", "--short"], capture_output=True, text=True).stdout
+            sig = f"{head}:{len(status)}"
+            if meta.get("archived") == sig:
+                return None
+            logs = subprocess.run(git + ["log", "--stat", "--date=iso-strict"], capture_output=True, text=True).stdout
+            d = self.log_dir / mid
+            d.mkdir(parents=True, exist_ok=True)
+            out = d / f"changes-{_stamp(time.time())}-{why}.txt"
+            out.write_text(f"# {mid}: change log at {why} ({_iso(time.time())}), copy made {_iso(meta.get('created'))}\n"
+                           f"# not committed:\n{status or '(nothing)'}\n\n{logs}", encoding="utf-8")
+            write_meta(work, archived=sig)
+            return out
+
+        try:
+            return await asyncio.to_thread(run)
+        except Exception as e:  # noqa: BLE001
+            log.warning("archive id=%s: %s", mid, e)
+            return None
+
+    async def prune(self, now: float | None = None) -> None:
+        """Kept work past its retention or max age, kept copies beyond retain_max (oldest first), logs past
+        log_retain: archived (copies) and deleted."""
+        now = time.time() if now is None else now
+        kept: list[tuple[float, str]] = []
+        for d in list(self.instances_dir.iterdir()) if self.instances_dir.is_dir() else []:
+            if not d.is_dir():
+                continue
+            inst = self.instances.get(d.name)
+            if inst and (inst.state in ACTIVE or inst.state == STOPPING):
+                continue
+            res = self._resumable(d, inst.model, now) if inst and self.s.retain > 0 else None
+            if res:
+                kept.append((res["stopped"], d.name))
+            else:
+                log.info("kept work id=%s: wiped (retention, max age or no longer in the catalog)", d.name)
+                await self.archive(d.name, "wipe")
+                await asyncio.to_thread(shutil.rmtree, d, True)
+        for _, mid in sorted(kept)[:max(0, len(kept) - self.s.retain_max)]:
+            log.info("kept work id=%s: wiped (more than %s kept copies)", mid, self.s.retain_max)
+            await self.archive(mid, "wipe")
+            await asyncio.to_thread(shutil.rmtree, self.work_dir(mid), True)
+        if self.s.log_retain > 0 and self.log_dir.is_dir():
+            def old_logs():
+                for f in [*self.log_dir.glob("*-backend.log*"), *self.log_dir.glob("*/*")]:
+                    try:
+                        if f.is_file() and now - f.stat().st_mtime > self.s.log_retain:
+                            f.unlink()
+                    except OSError:
+                        pass
+            await asyncio.to_thread(old_logs)
 
     async def _podman(self, *args: str) -> tuple[int, str, str]:
         assert not (len(args) >= 2 and args[0] == "rm" and args[-1] in PROTECTED_CONTAINERS)
@@ -388,10 +629,15 @@ class Manager:
     # ------------------------------------------------------------ reaper
 
     async def _reap_loop(self) -> None:
+        last_prune = 0.0
         while True:
             try:
                 await asyncio.sleep(2)
                 await self.reap()
+                self.write_sessions()
+                if time.monotonic() - last_prune > 60:
+                    last_prune = time.monotonic()
+                    await self.prune()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -411,8 +657,8 @@ class Manager:
                 continue
             if now - inst.last_activity > self.s.idle:
                 asyncio.create_task(self.stop(inst, f"idle {now - inst.last_activity:.0f}s"))
-            elif self.s.max_age and inst.started_at and time.time() - inst.started_at > self.s.max_age:
-                asyncio.create_task(self.stop(inst, "max age"))
+            elif self.s.max_age and inst.created_at and time.time() - inst.created_at > self.s.max_age:
+                asyncio.create_task(self.stop(inst, "max age", keep=False))
             elif inst.proc is None or inst.proc.returncode is not None:
                 await self._fail(inst, f"backend exited ({inst.proc.returncode if inst.proc else '?'})")
             elif now - inst.last_container_check > 30:
@@ -420,6 +666,28 @@ class Manager:
                 rc, state, _ = await self._podman("inspect", "-f", "{{.State.Status}}", inst.name)
                 if rc != 0 or state.strip() != "running":
                     await self._fail(inst, f"puppet container {state.strip() or 'gone'}")
+
+    def sessions(self) -> dict:
+        """Who is connected now (for deploy.sh): running instances with their users' display names. Private: written
+        to state/sessions.json (the service account's home), never served."""
+        out = []
+        for inst in self.instances.values():
+            if inst.state not in ACTIVE:
+                continue
+            n = inst.users(self.s.user_window)
+            present = set(inst.clients) | {c for c, k in inst.streams.items() if k > 0}
+            out.append({"id": inst.model.id, "state": inst.state, "users": n,
+                        "names": sorted({inst.names.get(c, "anonymous") for c in present}),
+                        "idleSeconds": round(time.monotonic() - inst.last_activity)})
+        return {"at": _iso(time.time()), "instances": out}
+
+    def write_sessions(self) -> None:
+        try:
+            tmp = self.s.state / "sessions.json.tmp"
+            tmp.write_text(json.dumps(self.sessions()))
+            tmp.replace(self.s.state / "sessions.json")
+        except OSError as e:
+            log.warning("sessions.json: %s", e)
 
     async def _fail(self, inst: Instance, msg: str) -> None:
         log.error("failed id=%s: %s", inst.model.id, msg)

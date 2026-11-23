@@ -6,7 +6,9 @@
 
   GET  /, /m/<id>/...                  the SPA (BENCHWRAP_DIST), its files at /<file> and /m/<id>/<file>
   GET  /lobby/api/models[/<id>]        catalog + instance state, users, capacity, on/off
-  POST /lobby/api/models/<id>/join     start it if stopped: 202 starting / 200 running / 503 / 429
+  POST /lobby/api/models/<id>/join     start it if stopped: 202 starting / 200 running / 503 / 429 / 409;
+                                       ?fresh=1: from a fresh copy (else a stopped instance's kept work is resumed)
+  POST /lobby/api/models/<id>/keepalive "I'm still here": activity for the idle reaper
   GET  /lobby/api/me                   {"user": X-Forwarded-Email from the trusted proxy, or null}
   GET  /lobby/api/legal                the catalog's [legal] (operator, notices) and the facts the Legal section states
   *    /m/<id>/api/<rest>              streamed reverse proxy to that instance's backend /api/<rest>
@@ -14,7 +16,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
+import json
 import logging
 import mimetypes
 from pathlib import Path
@@ -26,7 +30,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 
 from .config import ID_RE, Settings, load_settings
-from .instances import ACTIVE, ERROR, RUNNING, STOPPED, Instance, Manager
+from .instances import ACTIVE, BACKGROUND, ERROR, FRESH, RESUMED, RUNNING, STOPPED, Instance, Manager
 from .limits import Buckets, retry_after
 
 log = logging.getLogger("benchwrap.lobby")
@@ -154,6 +158,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return deny(404, {"error": "unknown model"})
         return mgr.describe(inst)
 
+    @app.post("/lobby/api/models/{mid}/keepalive")
+    async def keepalive(mid: str, request: Request):
+        inst = inst_or_404(mid)
+        if not inst:
+            return deny(404, {"error": "unknown model"})
+        if inst.state != RUNNING:
+            return deny(409, {"state": inst.state})
+        inst.touch(request.headers.get("x-client-id"))
+        return mgr.describe(inst)
+
     @app.post("/lobby/api/models/{mid}/join")
     async def join(mid: str, request: Request):
         inst = inst_or_404(mid)
@@ -161,11 +175,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return deny(404, {"error": "unknown model"})
         ip, email = ip_of(request), forwarded_email(s, request)
         client = request.headers.get("x-client-id")
+        fresh = request.query_params.get("fresh", "") in ("1", "true", "yes")
         path = f"m/{mid}/"
-        who = f"id={mid} ip={ip} email={email or '-'}"
+        who = f"id={mid} ip={ip} email={email or '-'}{' fresh' if fresh else ''}"
         if not mgr.enabled():
             log.info("join %s refused: disabled", who)
             return deny(503, DISABLED)
+        if inst.state == RUNNING and fresh:
+            # a fresh copy replaces the running one: only when nobody else is in it
+            others = inst.users(s.user_window) - (1 if inst.has_user(client, s.user_window) else 0)
+            if others > 0:
+                log.info("join %s refused: in use", who)
+                return deny(409, {"error": "in use", "users": others})
+            log.info("join %s -> restarting from a fresh copy", who)
+            inst.start_after_stop = True
+            inst.fresh_next = True
+            asyncio.create_task(mgr.stop(inst, "fresh copy requested", keep=False))
+            return JSONResponse({"state": "starting", "path": path, "copy": FRESH}, status_code=202)
         if inst.state == RUNNING:
             if inst.users(s.user_window) >= s.max_users and not inst.has_user(client, s.user_window):
                 log.info("join %s refused: full", who)
@@ -186,9 +212,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             log.info("join %s -> spawning", who)
         else:
             log.info("join %s -> %s", who, inst.state)
-        mgr.join(inst)
+        copy = RESUMED if not fresh and mgr.kept(inst) else FRESH
+        mgr.join(inst, fresh=fresh)
         inst.touch(client)
-        return JSONResponse({"state": "starting", "path": path}, status_code=202)
+        return JSONResponse({"state": "starting", "path": path, "copy": copy}, status_code=202)
 
     @app.get("/lobby/api/me")
     async def me(request: Request):
@@ -234,8 +261,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if request.url.query:
             url += "?" + request.url.query
         client = request.headers.get("x-client-id") or request.query_params.get("client")
-        inst.touch(client)
         email = forwarded_email(s, request)
+        route = upstream_path.split("?")[0].rstrip("/")
+        body: bytes | None = None
+        if route == "/api/presence" and request.method == "POST":
+            # a heartbeat is activity when its tab is visible ({"visible": false} from a hidden tab: presence only)
+            body = await request.body()
+            try:
+                visible = json.loads(body or b"{}").get("visible", True) is not False
+            except (ValueError, AttributeError):
+                visible = True
+            (inst.touch if visible else inst.seen)(client)
+        elif route in BACKGROUND:
+            inst.seen(client)
+        else:
+            inst.touch(client)
+        if client:
+            name = email or request.headers.get("x-user")
+            if name:
+                inst.names[client[:128]] = urllib.parse.unquote(name)[:80]
         headers = [(k, v) for k, v in request.headers.items()
                    if k not in HOP and k not in ("x-forwarded-email", "x-user")]
         user = urllib.parse.quote(email, safe="@") if email else request.headers.get("x-user")
@@ -248,7 +292,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if sse:
             if sse_open.get(ip, 0) >= s.sse_per_ip:
                 return deny(429, {"error": "too many open event streams"}, 10)
-        body = request.stream() if request.method not in ("GET", "HEAD") else None
+        if body is None:
+            body = request.stream() if request.method not in ("GET", "HEAD") else None
         extra = {"timeout": httpx.Timeout(10, read=None)} if sse else {}  # an event stream is quiet for 15 s at most
         req = proxy.build_request(request.method, url, headers=headers, content=body, **extra)
         try:
