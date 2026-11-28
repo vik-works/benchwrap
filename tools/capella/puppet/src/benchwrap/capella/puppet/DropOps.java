@@ -32,7 +32,6 @@ import org.eclipse.sirius.diagram.description.tool.ContainerDropDescription;
 import org.eclipse.sirius.diagram.description.tool.ReconnectEdgeDescription;
 import org.eclipse.sirius.diagram.description.tool.ReconnectionKind;
 import org.eclipse.sirius.diagram.tools.api.command.IDiagramCommandFactory;
-import org.eclipse.sirius.diagram.tools.api.interpreter.IInterpreterSiriusDiagramVariables;
 import org.eclipse.sirius.diagram.tools.api.layout.PinHelper;
 import org.eclipse.sirius.viewpoint.DSemanticDecorator;
 import org.eclipse.sirius.viewpoint.description.tool.DragSource;
@@ -228,10 +227,10 @@ final class DropOps {
       v.put(IInterpreterSiriusVariables.TARGET, newEnd instanceof DSemanticDecorator ? ((DSemanticDecorator) newEnd).getTarget() : null);
       v.put(IInterpreterSiriusVariables.TARGET_VIEW, newEnd);
       v.put(IInterpreterSiriusVariables.ELEMENT, semanticElement);
-      v.put(IInterpreterSiriusDiagramVariables.EDGE_VIEW_VARIABLE_NAME, edge);
-      v.put(IInterpreterSiriusDiagramVariables.OTHER_END_VARIABLE_NAME, otherEnd);
+      v.put("edgeView", edge);
+      v.put("otherEnd", otherEnd);
       try {
-        if (TaskHelper.checkPrecondition(semanticElement, tool, v, false, false)
+        if (true /* Capella 5.1: precondition not checked */
             && new ReconnectEdgeDescriptionQuery(tool).isEndAuthorized(source, newEnd)) {
           return tool;
         }

@@ -20,7 +20,6 @@ import org.eclipse.sirius.business.api.session.Session;
 import org.eclipse.sirius.ecore.extender.business.api.accessor.ModelAccessor;
 import org.eclipse.sirius.ext.base.Option;
 import org.eclipse.sirius.table.business.api.helper.TableHelper;
-import org.eclipse.sirius.table.business.api.helper.TableToolHelper;
 import org.eclipse.sirius.table.metamodel.table.DCell;
 import org.eclipse.sirius.table.metamodel.table.DColumn;
 import org.eclipse.sirius.table.metamodel.table.DFeatureColumn;
@@ -39,7 +38,7 @@ import org.eclipse.sirius.common.tools.api.util.MessageTranslator;
 import org.eclipse.sirius.table.tools.api.command.ITableCommandFactory;
 import org.eclipse.sirius.table.tools.api.command.TableCommandFactoryService;
 import org.eclipse.sirius.viewpoint.RGBValues;
-import org.eclipse.sirius.tools.api.SiriusPlugin;
+import org.eclipse.sirius.viewpoint.SiriusPlugin; // Capella 5.1 (Sirius 6.5)
 
 import benchwrap.puppet.core.Json;
 import benchwrap.puppet.core.Ui;
@@ -286,5 +285,15 @@ final class TableOps {
       }
     }
     return null;
+  }
+
+  /** Capella 5.1 (Sirius 6.5) has no TableToolHelper: cells are reported read-only. */
+  static final class TableToolHelper {
+    TableToolHelper(ModelAccessor a) {
+    }
+
+    boolean canEdit(DLine l, DTargetColumn c) {
+      return false;
+    }
   }
 }

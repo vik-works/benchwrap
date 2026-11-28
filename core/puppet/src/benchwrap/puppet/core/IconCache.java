@@ -8,7 +8,6 @@ import java.io.ByteArrayOutputStream;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -44,7 +43,7 @@ public final class IconCache {
       String k = keyByImage.get(img);
       if (k == null) {
         byte[] png = png(img.getImageData());
-        k = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(png), 0, 6);
+        k = benchwrap.puppet.core.Hex.of(MessageDigest.getInstance("SHA-1").digest(png), 0, 6);
         pngByKey.putIfAbsent(k, png);
         keyByImage.put(img, k);
       }
@@ -64,7 +63,7 @@ public final class IconCache {
     }
     try {
       byte[] png = png(img.getImageData());
-      String k = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-1").digest(png), 0, 6);
+      String k = benchwrap.puppet.core.Hex.of(MessageDigest.getInstance("SHA-1").digest(png), 0, 6);
       pngByKey.putIfAbsent(k, png);
       return k;
     } catch (RuntimeException | NoSuchAlgorithmException e) {

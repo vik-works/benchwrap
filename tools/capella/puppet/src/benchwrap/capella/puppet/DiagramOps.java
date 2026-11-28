@@ -55,7 +55,7 @@ import org.eclipse.sirius.diagram.description.tool.NodeCreationDescription;
 import org.eclipse.sirius.diagram.tools.api.command.DiagramCommandFactoryService;
 import org.eclipse.sirius.diagram.tools.api.command.IDiagramCommandFactory;
 import org.eclipse.sirius.diagram.ui.business.api.view.SiriusGMFHelper;
-import org.eclipse.sirius.tools.api.SiriusPlugin;
+import org.eclipse.sirius.viewpoint.SiriusPlugin; // Capella 5.1 (Sirius 6.5)
 import org.eclipse.sirius.viewpoint.description.tool.AbstractToolDescription;
 import org.eclipse.sirius.viewpoint.description.tool.ToolDescription;
 import org.polarsys.capella.common.ef.ExecutionManager;
@@ -527,7 +527,7 @@ final class DiagramOps {
     return label != null && (label.startsWith("puppet:") || SEQUENCE_REFRESH_LABEL.equals(label));
   }
 
-  private static final String SEQUENCE_REFRESH_LABEL = org.eclipse.sirius.diagram.sequence.tool.internal.Messages.RefreshLayoutCommand_commandName;
+  private static final String SEQUENCE_REFRESH_LABEL = org.eclipse.sirius.diagram.sequence.Messages.RefreshLayoutCommand_commandName;
 
   /**
    * The label of what the next undo undoes. Items run through the real diagram editor (context menus) are GMF operations

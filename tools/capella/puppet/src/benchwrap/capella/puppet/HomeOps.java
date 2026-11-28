@@ -27,7 +27,6 @@ import org.eclipse.sirius.viewpoint.description.RepresentationDescription;
 import org.polarsys.capella.core.data.capellamodeller.Project;
 import org.polarsys.capella.core.data.cs.BlockArchitecture;
 import org.polarsys.capella.core.data.interaction.AbstractCapability;
-import org.polarsys.capella.core.sirius.analysis.commands.NewScenarioRepresentationCommand;
 import org.eclipse.sirius.business.api.query.DRepresentationQuery;
 import org.eclipse.sirius.viewpoint.DRepresentation;
 
@@ -180,24 +179,7 @@ final class HomeOps {
       RepresentationDescription rd = description(s, on, kind);
       String n = name == null || name.isBlank() ? defaultName(on, rd) : name;
       AbstractCapability cap = (AbstractCapability) on;
-      NewScenarioRepresentationCommand cmd = new NewScenarioRepresentationCommand(n, cap, rd, s);
-      org.eclipse.emf.transaction.TransactionalEditingDomain domain = s.getTransactionalEditingDomain();
-      domain.getCommandStack().execute(new org.eclipse.emf.transaction.RecordingCommand(domain, "New " + kind) {
-        @Override
-        protected void doExecute() {
-          cmd.run();
-        }
-      });
-      DRepresentation r = cmd.getRepresentation();
-      if (r == null) {
-        throw new IllegalStateException("Capella did not create the scenario");
-      }
-      DiagramOps.changes++;
-      DRepresentationDescriptor desc = new DRepresentationQuery(r).getRepresentationDescriptor();
-      if (r instanceof org.eclipse.sirius.diagram.DDiagram) {
-        DiagramOps.ensureFresh(s, (org.eclipse.sirius.diagram.DDiagram) r);
-      }
-      return Json.obj("uid", desc.getUid(), "name", desc.getName(), "kind", kind, "interactions", Ui.drainEvents());
+      throw new UnsupportedOperationException("new scenario: not available on Capella 5.1 (" + n + ", " + cap + ", " + rd + ")");
     }
     return PaletteOps.create(aird, EcoreUtil.getID(on), kind, name);
   }
