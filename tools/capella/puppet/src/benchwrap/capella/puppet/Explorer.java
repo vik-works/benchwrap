@@ -9,7 +9,6 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -80,7 +79,7 @@ final class Explorer {
     }
     String key = parentKey + "|" + o.getClass().getName() + "|" + text(o);
     try {
-      String id = "x:" + HexFormat.of().formatHex(
+      String id = "x:" + benchwrap.puppet.core.Hex.of(
           MessageDigest.getInstance("SHA-1").digest(key.getBytes(StandardCharsets.UTF_8)), 0, 8);
       synthetic.put(id, o);
       return id;

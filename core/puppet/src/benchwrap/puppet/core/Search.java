@@ -47,7 +47,28 @@ public final class Search {
   private Search() {
   }
 
-  private record Hit(int rank, int depth, EObject o) {
+  private static final class Hit { // a class, not a record: Capella 5.1 runs Java 14
+    private final int rank;
+    private final int depth;
+    private final EObject o;
+
+    Hit(int rank, int depth, EObject o) {
+      this.rank = rank;
+      this.depth = depth;
+      this.o = o;
+    }
+
+    int rank() {
+      return rank;
+    }
+
+    int depth() {
+      return depth;
+    }
+
+    EObject o() {
+      return o;
+    }
   }
 
   /** {@code GET /search}: {query, type, total, scanned, results}. UI thread. */

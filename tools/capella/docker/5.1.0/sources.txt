@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# What the puppet image installs for Capella 5.1.0 (to render and read 5.1 models without migrating them).
+# Capella only: no add-ons. Build with
+#   TAG=capella-puppet:capella-5.1 tools/capella/scripts/image.sh --build-arg CAPELLA_VERSION=5.1.0 \
+#     --build-arg JAVA_RELEASE=14 --build-arg BREE=JavaSE-11
+# Capella 5.1 bundles a JRE 14 without javac: the build stage compiles with Ubuntu's OpenJDK 17 (--release 14).
+# Puppet features that need Sirius 7 / Capella 7 APIs answer "not available on Capella 5.1" (new scenario, semantic
+# browser, table cell editing; reconnect preconditions are not checked).
+#
+# kind | name | version | licence | holder | url | checksum | install
+
+capella | Capella | 5.1.0.202106150755 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://archive.eclipse.org/capella/core/products/releases/5.1.0-R20210615-075512/capella-5.1.0.202106150755-linux-gtk-x86_64.tar.gz | sha512:665dca9e8f6dc3bd599b097f5ffa41da12b3fd910e1cce766a4b7d826ee0ad6c1955393db5e1444d8f41b02be4af447369955f13c3cfbe81599fb3dabed705a1 |
