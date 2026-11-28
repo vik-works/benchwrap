@@ -46,11 +46,16 @@ final class PropertyOps {
     if (f == null) {
       throw new IllegalArgumentException(o.eClass().getName() + " has no feature " + featureName);
     }
-    if (!editable(s, o, f)) {
+    // a many-valued string attribute (e.g. an OpaqueExpression's bodies: guards, constraints) takes a JSON list
+    boolean strings = f instanceof EAttribute && f.isMany() && f.isChangeable() && !f.isDerived()
+        && f.getEType().getInstanceClass() == String.class && in.get("value") instanceof java.util.List
+        && (o.eResource() == null || !ResourceOps.readOnly(s, o));
+    if (!strings && !editable(s, o, f)) {
       throw new IllegalArgumentException(featureName + " is not editable here (derived, unchangeable, containment, many-valued or read-only resource)");
     }
     Properties.checkVersion(id, featureName, base, force, () -> display(o.eGet(f)));
-    Object value = convert(s, f, in.get("value"));
+    Object value = strings ? new java.util.ArrayList<Object>((java.util.List<Object>) in.get("value"))
+        : convert(s, f, in.get("value"));
     TransactionalEditingDomain domain = s.getTransactionalEditingDomain();
     Command cmd = SetCommand.create(domain, o, f, value);
     if (!cmd.canExecute()) {
