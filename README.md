@@ -91,10 +91,7 @@ it, and an idle session is stopped and its copy discarded.
 
 ## Try it
 
-**Online:** a public sandbox with Capella's sample model runs at <https://sandbox.vik.works/benchwrap/>. It may be
-offline or reset at any time.
-
-**On your machine:** Linux x86_64, podman or Docker (the scripts call `docker`; podman's `docker` alias works),
+On your machine: Linux x86_64, podman or Docker (the scripts call `docker`; podman's `docker` alias works),
 Python 3.13 with [uv](https://docs.astral.sh/uv/), Node.js 20 or later, git.
 
 ```sh
