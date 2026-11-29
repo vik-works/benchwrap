@@ -179,7 +179,16 @@ final class HomeOps {
       RepresentationDescription rd = description(s, on, kind);
       String n = name == null || name.isBlank() ? defaultName(on, rd) : name;
       AbstractCapability cap = (AbstractCapability) on;
-      throw new UnsupportedOperationException("new scenario: not available on Capella 5.1 (" + n + ", " + cap + ", " + rd + ")");
+      DRepresentation r = Compat.newScenario(s, n, cap, rd, "New " + kind);
+      if (r == null) {
+        throw new IllegalStateException("Capella did not create the scenario");
+      }
+      DiagramOps.changes++;
+      DRepresentationDescriptor desc = new DRepresentationQuery(r).getRepresentationDescriptor();
+      if (r instanceof org.eclipse.sirius.diagram.DDiagram) {
+        DiagramOps.ensureFresh(s, (org.eclipse.sirius.diagram.DDiagram) r);
+      }
+      return Json.obj("uid", desc.getUid(), "name", desc.getName(), "kind", kind, "interactions", Ui.drainEvents());
     }
     return PaletteOps.create(aird, EcoreUtil.getID(on), kind, name);
   }

@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiPredicate;
 
 import org.eclipse.core.runtime.NullProgressMonitor;
 import org.eclipse.emf.common.command.Command;
@@ -38,7 +39,6 @@ import org.eclipse.sirius.common.tools.api.util.MessageTranslator;
 import org.eclipse.sirius.table.tools.api.command.ITableCommandFactory;
 import org.eclipse.sirius.table.tools.api.command.TableCommandFactoryService;
 import org.eclipse.sirius.viewpoint.RGBValues;
-import org.eclipse.sirius.viewpoint.SiriusPlugin; // Capella 5.1 (Sirius 6.5)
 
 import benchwrap.puppet.core.Json;
 import benchwrap.puppet.core.Ui;
@@ -84,8 +84,7 @@ final class TableOps {
     DTable t = table(s, uid);
     ensureFresh(s, t);
     boolean cross = t.getDescription() instanceof CrossTableDescription;
-    ModelAccessor accessor = SiriusPlugin.getDefault().getModelAccessorRegistry().getModelAccessor(t);
-    TableToolHelper tools = new TableToolHelper(accessor);
+    BiPredicate<DLine, DTargetColumn> tools = Compat.cellEditable(Compat.modelAccessor(t));
 
     List<DColumn> cols = new ArrayList<>();
     List<Object> columns = new ArrayList<>();
@@ -176,7 +175,7 @@ final class TableOps {
   }
 
   private static void walk(LineContainer c, String parent, int depth, List<DColumn> cols, boolean cross,
-      TableToolHelper tools, List<Object> out, int[] edits, boolean checkEdits) {
+      BiPredicate<DLine, DTargetColumn> tools, List<Object> out, int[] edits, boolean checkEdits) {
     for (DLine l : c.getLines()) {
       if (!l.isVisible()) {
         continue;
@@ -190,7 +189,7 @@ final class TableOps {
         boolean editable = false;
         if (checkEdits && cross && col instanceof DTargetColumn) {
           try {
-            editable = tools.canEdit(l, (DTargetColumn) col);
+            editable = tools.test(l, (DTargetColumn) col);
           } catch (RuntimeException e) {
             editable = false;
           }
@@ -242,8 +241,8 @@ final class TableOps {
     if (line == null || col == null) {
       throw new IllegalArgumentException("no such cell");
     }
-    ModelAccessor accessor = SiriusPlugin.getDefault().getModelAccessorRegistry().getModelAccessor(t);
-    if (!new TableToolHelper(accessor).canEdit(line, col)) {
+    ModelAccessor accessor = Compat.modelAccessor(t);
+    if (!Compat.cellEditable(accessor).test(line, col)) {
       throw new IllegalStateException("this cell is not editable");
     }
     TransactionalEditingDomain domain = s.getTransactionalEditingDomain();
@@ -285,15 +284,5 @@ final class TableOps {
       }
     }
     return null;
-  }
-
-  /** Capella 5.1 (Sirius 6.5) has no TableToolHelper: cells are reported read-only. */
-  static final class TableToolHelper {
-    TableToolHelper(ModelAccessor a) {
-    }
-
-    boolean canEdit(DLine l, DTargetColumn c) {
-      return false;
-    }
   }
 }

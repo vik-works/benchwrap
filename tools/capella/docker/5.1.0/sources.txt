@@ -4,11 +4,10 @@
 
 # What the puppet image installs for Capella 5.1.0 (to render and read 5.1 models without migrating them).
 # Capella only: no add-ons. Build with
-#   TAG=capella-puppet:capella-5.1 tools/capella/scripts/image.sh --build-arg CAPELLA_VERSION=5.1.0 \
-#     --build-arg JAVA_RELEASE=14 --build-arg BREE=JavaSE-11
-# Capella 5.1 bundles a JRE 14 without javac: the build stage compiles with Ubuntu's OpenJDK 17 (--release 14).
-# Puppet features that need Sirius 7 / Capella 7 APIs answer "not available on Capella 5.1" (new scenario, semantic
-# browser, table cell editing; reconnect preconditions are not checked).
+#   TAG=capella-puppet:capella-5.1 tools/capella/scripts/image.sh --build-arg CAPELLA_VERSION=5.1.0
+# build.sh sees Capella 5 and compiles the shared sources with tools/capella/puppet/src-5 (Sirius 6.5 APIs) for Java 14
+# with Capella's bundled JDK 14. Without a 5.1 API: creating a scenario answers 501, and reconnect preconditions are not
+# evaluated (see src-5/.../Compat.java).
 #
 # kind | name | version | licence | holder | url | checksum | install
 

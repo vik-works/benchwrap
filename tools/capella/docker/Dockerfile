@@ -42,13 +42,8 @@ COPY core/puppet /src/core/puppet
 COPY core/scripts/build-core.sh /src/core/scripts/
 COPY tools/capella/puppet /src/tools/capella/puppet
 COPY tools/capella/scripts/build.sh /src/tools/capella/scripts/
-# JAVA_RELEASE/BREE: an older Capella (5.1: JRE 14, no javac) is compiled for with Ubuntu's JDK 17 (--release 14)
-ARG JAVA_RELEASE=17
-ARG BREE=
-RUN if [ ! -x /opt/capella/jre/bin/javac ]; then \
-      apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk-headless && rm -rf /var/lib/apt/lists/*; \
-      export JDK_BIN=/usr/lib/jvm/java-17-openjdk-amd64/bin; fi \
- && CAPELLA_HOME=/opt/capella JAVA_RELEASE="$JAVA_RELEASE" BREE="$BREE" bash /src/tools/capella/scripts/build.sh
+# (build.sh picks the version-specific sources and the Java level from the Capella it finds: 7.x or 5.1)
+RUN CAPELLA_HOME=/opt/capella bash /src/tools/capella/scripts/build.sh
 
 FROM runtime
 ARG CAPELLA_VERSION

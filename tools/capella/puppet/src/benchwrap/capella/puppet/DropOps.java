@@ -15,7 +15,6 @@ import org.eclipse.emf.common.command.Command;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.transaction.RecordingCommand;
 import org.eclipse.emf.transaction.TransactionalEditingDomain;
-import org.eclipse.sirius.business.api.helper.task.TaskHelper;
 import org.eclipse.sirius.business.api.session.Session;
 import org.eclipse.sirius.common.tools.api.interpreter.IInterpreterSiriusVariables;
 import org.eclipse.sirius.diagram.DDiagram;
@@ -227,10 +226,10 @@ final class DropOps {
       v.put(IInterpreterSiriusVariables.TARGET, newEnd instanceof DSemanticDecorator ? ((DSemanticDecorator) newEnd).getTarget() : null);
       v.put(IInterpreterSiriusVariables.TARGET_VIEW, newEnd);
       v.put(IInterpreterSiriusVariables.ELEMENT, semanticElement);
-      v.put("edgeView", edge);
-      v.put("otherEnd", otherEnd);
+      v.put("edgeView", edge); // IInterpreterSiriusDiagramVariables.EDGE_VIEW_VARIABLE_NAME (Sirius 7; not in 6.5)
+      v.put("otherEnd", otherEnd); // IInterpreterSiriusDiagramVariables.OTHER_END_VARIABLE_NAME
       try {
-        if (true /* Capella 5.1: precondition not checked */
+        if (Compat.checkPrecondition(semanticElement, tool, v)
             && new ReconnectEdgeDescriptionQuery(tool).isEndAuthorized(source, newEnd)) {
           return tool;
         }
