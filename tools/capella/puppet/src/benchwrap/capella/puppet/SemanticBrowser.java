@@ -13,6 +13,7 @@ import org.eclipse.jface.viewers.ITreeContentProvider;
 import org.eclipse.sirius.business.api.session.Session;
 import org.eclipse.sirius.viewpoint.DRepresentationDescriptor;
 import org.polarsys.capella.common.ui.toolkit.browser.category.ICategory;
+import org.polarsys.capella.common.ui.toolkit.browser.content.provider.factory.AbstractContentProviderFactory;
 import org.polarsys.capella.common.ui.toolkit.browser.content.provider.wrapper.BrowserElementWrapper;
 import org.polarsys.capella.common.ui.toolkit.browser.content.provider.wrapper.CategoryWrapper;
 import org.polarsys.capella.core.ui.semantic.browser.model.SemanticBrowserModel;
@@ -34,7 +35,19 @@ final class SemanticBrowser {
   }
 
   static Object browse(String aird, String id) {
-    throw new UnsupportedOperationException("semantic browser: not available on Capella 5.1");
+    Session s = ModelService.session(aird);
+    EObject o = ModelTree.find(s, id);
+    AbstractContentProviderFactory f = Compat.semanticBrowser();
+    SemanticBrowserModel model = new SemanticBrowserModel();
+    model.setShowDiagrams(true);
+    f.setModel(model);
+    long t = System.nanoTime();
+    Map<String, Object> out = Json.obj("id", id, "element", ModelTree.ref(o), //
+        "referencing", column(f.getReferencingContentProvider(), o, false), //
+        "current", column(f.getCurrentContentProvider(), o, true), //
+        "referenced", column(f.getReferencedContentProvider(), o, false));
+    out.put("ms", (System.nanoTime() - t) / 1_000_000);
+    return out;
   }
 
   private static List<Object> column(ITreeContentProvider cp, EObject o, boolean current) {

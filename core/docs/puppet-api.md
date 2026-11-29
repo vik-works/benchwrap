@@ -308,7 +308,9 @@ matching `/scenario|sequence/i` as a sequence diagram (App.tsx:390,568).
 ### 2.6 Errors and side-channel
 - Puppet errors return `{error: String(e), trace, interactions}`. The status is **400** for
   `IllegalArgumentException` (missing parameter, `no object <id>`, a refused tool), **504** for a UI timeout,
-  **500** otherwise, and **404** `{error:"no route …"}` for an unknown path (PuppetServer.java:334-351).
+  **500** otherwise, and **404** `{error:"no route …"}` for an unknown path (PuppetServer.java:334-351). A route
+  the tool version has no API for answers **501** `{error, notAvailable:true}` (NotAvailable.java; Capella 5.1:
+  creating a scenario, src-5/.../Compat.java).
 - The agent relies on "unknown id ⇒ any 4xx" to validate ids (agent.py:250-255).
 - The backend re-raises errors as FastAPI `{detail}` with the same status (main.py:57-62). The frontend reads
   `.detail` (api.ts:255-266). A puppet that is down gives **502** (main.py:895-897).

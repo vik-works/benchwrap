@@ -31,7 +31,6 @@ import org.eclipse.sirius.diagram.description.tool.DirectEditLabel;
 import org.eclipse.sirius.diagram.description.tool.EdgeCreationDescription;
 import org.eclipse.sirius.diagram.description.tool.NodeCreationDescription;
 import org.eclipse.sirius.diagram.description.tool.ToolSection;
-import org.eclipse.sirius.diagram.DiagramPlugin; // Capella 5.1 (Sirius 6.5)
 import org.eclipse.sirius.diagram.tools.api.command.IDiagramCommandFactory;
 import org.eclipse.sirius.diagram.ui.provider.DiagramUIPlugin;
 import org.eclipse.sirius.diagram.ui.tools.internal.palette.PaletteImageProvider;
@@ -74,7 +73,7 @@ final class PaletteOps {
     domain.getCommandStack().execute(new RecordingCommand(domain, "puppet: palette") {
       @Override
       protected void doExecute() {
-        DiagramPlugin.getPlugin().getToolManagement(d).updateTools(true);
+        Compat.updateTools(d);
       }
     });
     List<Object> sections = new ArrayList<>();
