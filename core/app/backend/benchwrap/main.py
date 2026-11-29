@@ -1773,6 +1773,11 @@ class PublicGuard:
         return await self.inner(scope, replay, send)
 
 
+# The built web UI from this backend itself (the one-container image); a catch-all, so after every route above.
+if os.environ.get("BENCHWRAP_DIST"):
+    from . import webui
+    webui.mount(app, os.environ["BENCHWRAP_DIST"])
+
 app.add_middleware(PublicGuard)
 # outermost (added last): it sees the public guard's refusals too
 app.add_middleware(requestlog.RequestLog)

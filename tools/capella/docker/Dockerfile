@@ -50,6 +50,8 @@ ARG CAPELLA_VERSION
 ARG REVISION=unknown
 ARG VERSION=dev
 COPY --from=capella /opt/capella /opt/capella
+# Capella's sample models (zips, EPL-2.0 as Capella): the one-container image opens one when no model is mounted
+COPY --from=capella /opt/capella-samples /opt/capella-samples
 # Register the bundles directly in the simpleconfigurator (deterministic; avoids dropins reconciliation at startup).
 # (symbolic name and version from each jar's name: benchwrap.<name>_<Bundle-Version>.jar)
 COPY --from=capella /src/build/benchwrap.*.jar /opt/capella/plugins/

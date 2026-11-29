@@ -91,36 +91,54 @@ it, and an idle session is stopped and its copy discarded.
 
 ## Try it
 
-On your machine: Linux x86_64, podman or Docker (the scripts call `docker`; podman's `docker` alias works),
-Python 3.13 with [uv](https://docs.astral.sh/uv/), Node.js 20 or later, git.
+With podman (or Docker), in one line: Capella's own sample model, on <http://localhost:8080>.
+
+```sh
+podman run --rm -p 8080:8080 ghcr.io/vik-works/benchwrap
+```
+
+Open it in a second browser window under another name to see the multiplayer side. Your own model, a Capella
+project folder (the one with `.project` and the `.aird`):
+
+```sh
+podman run --rm -p 8080:8080 -v "$PWD/My Model:/models/My Model:ro" ghcr.io/vik-works/benchwrap
+```
+
+BenchWrap works on a copy inside the container, in a git repository of its own with one commit per change; your
+files stay as they are. Options:
+
+| | |
+|---|---|
+| `-v ~/capella-models:/models:ro -e BENCHWRAP_MODEL="My Model"` | a folder of projects: which one to open (default: the first) |
+| `-v benchwrap-work:/work` | keep the copy and its history between runs |
+| `-v "$PWD/My Model:/models/My Model" -e BENCHWRAP_IN_PLACE=1` | edit your project itself; in a git repository the history goes on a branch `benchwrap` (which stays checked out), and the working tree must be clean |
+| `-e AGENT_BASE_URL=… -e AGENT_MODEL=… [-e AGENT_API_KEY=…]` | the assistant, with any OpenAI-compatible endpoint; off without |
+
+One container serves one model. The image contains Eclipse Capella 7.0.1 with its common add-ons; see "Licence"
+below.
+
+### From source
+
+Linux x86_64, podman or Docker (the development scripts call `docker`; podman's `docker` alias works), Python 3.13
+with [uv](https://docs.astral.sh/uv/), Node.js 20 or later, git.
 
 ```sh
 git clone https://github.com/vik-works/benchwrap && cd benchwrap
 
-# 1. The puppet image. The build downloads Capella 7.0.1 and its common add-ons from where their
-#    authors publish them, checks each download against its pinned checksum, and builds the puppet.
-tools/capella/scripts/image.sh                     # -> capella-puppet:latest
+# the images: the build downloads Capella 7.0.1 and its common add-ons from where their authors publish them and
+# checks each download against its pinned checksum
+tools/capella/scripts/image.sh                     # the puppet: capella-puppet:latest
+tools/capella/scripts/image-app.sh                 # BenchWrap in one container: benchwrap:latest
 
-# 2. A model: Capella's own sample, from the samples/ folder of the Capella archive.
-curl -LO https://download.eclipse.org/capella/core/products/releases/7.0.1/capella-7.0.1.202503211540-linux-gtk-x86_64.tar.gz
-tar -xzf capella-7.0.1.202503211540-linux-gtk-x86_64.tar.gz samples/IFE_samplemodel.zip
-mkdir -p models && unzip -q samples/IFE_samplemodel.zip -d models/
-
-# 3. A puppet on a fresh copy of it (a git repository with an "Import" commit), on port 8642.
+# or for development: a puppet on a fresh copy of the sample (models/In-Flight Entertainment System, from
+# samples/IFE_samplemodel.zip in the Capella archive), then the backend (:8710) and the web UI (:5173)
 tools/capella/scripts/fresh.sh pm-app 8642 workbench
-
-# 4. Backend (:8710) and web UI (:5173).
 core/app/dev.sh
 ```
 
-Open <http://localhost:5173>, then open it in a second browser window under another name to see the multiplayer
-side.
-
-The assistant stays off until it has an endpoint: copy `core/app/backend/benchwrap.env.example` to
-`core/app/backend/benchwrap.env` and set `AGENT_BASE_URL` and `AGENT_MODEL` (and `AGENT_API_KEY` if the endpoint
-needs one).
-
-To run the public sandbox yourself: [the lobby](core/docs/lobby.md) and [deploying a public demo](core/docs/deploy.md).
+For development, the assistant's endpoint goes into `core/app/backend/benchwrap.env` (from
+`core/app/backend/benchwrap.env.example`). To run a sandbox with several models for visitors: [the lobby](core/docs/lobby.md)
+and [deploying a public demo](core/docs/deploy.md).
 
 ## Repository
 

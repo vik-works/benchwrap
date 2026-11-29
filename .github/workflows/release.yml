@@ -25,6 +25,8 @@ permissions:
 env:
   CAPELLA_VERSION: "7.0.1"
   IMAGE: ghcr.io/${{ github.repository }}/puppet-capella
+  # BenchWrap in one container (tools/capella/docker/Dockerfile.app), built on the puppet image above
+  APP_IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
   release:
@@ -80,6 +82,23 @@ jobs:
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:${{ steps.v.outputs.tag }}")
           echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
 
+      # --- the one-container image -----------------------------------------
+      - name: Build the one-container image
+        env:
+          ENGINE: docker
+          BASE: ${{ env.IMAGE }}:${{ steps.v.outputs.tag }}
+          VERSION: ${{ steps.v.outputs.version }}
+          TAG: ${{ env.APP_IMAGE }}:${{ steps.v.outputs.version }}
+        run: tools/capella/scripts/image-app.sh
+      - name: Push the one-container image (and as latest)
+        id: push_app
+        run: |
+          docker push "$APP_IMAGE:${{ steps.v.outputs.version }}"
+          docker tag "$APP_IMAGE:${{ steps.v.outputs.version }}" "$APP_IMAGE:latest"
+          docker push "$APP_IMAGE:latest"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$APP_IMAGE:${{ steps.v.outputs.version }}")
+          echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
+
       # --- bills of materials ----------------------------------------------
       - name: SBOM (repository files and what benchwrap needs)
         run: python3 core/scripts/sbom.py "${{ steps.v.outputs.version }}"
@@ -89,6 +108,14 @@ jobs:
           image: ${{ env.IMAGE }}:${{ steps.v.outputs.tag }}
           format: cyclonedx-json
           output-file: dist/sbom/${{ steps.v.outputs.version }}/puppet-capella-${{ steps.v.outputs.tag }}.image.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - name: SBOM (everything in the one-container image)
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.APP_IMAGE }}:${{ steps.v.outputs.version }}
+          format: cyclonedx-json
+          output-file: dist/sbom/${{ steps.v.outputs.version }}/benchwrap-${{ steps.v.outputs.version }}.image.cdx.json
           upload-artifact: false
           upload-release-assets: false
       - name: Capella's own SBOM
@@ -113,7 +140,8 @@ jobs:
         run: |
           v="${{ steps.v.outputs.version }}"
           cp capella-contents.txt "dist/sbom/$v/"
-          notes="Puppet image: \`$IMAGE:${{ steps.v.outputs.tag }}\` (\`${{ steps.push.outputs.digest }}\`).
+          notes="BenchWrap in one container: \`podman run --rm -p 8080:8080 $APP_IMAGE:$v\` (\`${{ steps.push_app.outputs.digest }}\`).
+          Puppet image: \`$IMAGE:${{ steps.v.outputs.tag }}\` (\`${{ steps.push.outputs.digest }}\`).
           It contains Eclipse Capella ${CAPELLA_VERSION} and add-ons under their own licences (capella-contents.txt);
           the SBOMs list every file of this repository and everything benchwrap and the image contain."
           if [ "${{ github.event_name }}" = push ]; then
