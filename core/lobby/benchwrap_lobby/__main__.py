@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 
-"""uv run benchwrap-lobby  (settings: environment variables, see "Demo lobby" in README.md)."""
+"""uv run benchwrap-lobby  (settings: environment variables, see core/docs/lobby.md)."""
 
 from __future__ import annotations
 

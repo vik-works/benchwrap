@@ -29,7 +29,8 @@ repos:
       - id: check-toml
       - id: check-merge-conflict
       - id: check-added-large-files
-        exclude: (^|/)(uv\.lock|package-lock\.json)$
+        # lock files, and the README's recording (core/docs/media/: a deliberate, reviewed exception)
+        exclude: (^|/)(uv\.lock|package-lock\.json)$|^core/docs/media/[^/]+\.gif$
       - id: detect-private-key
 
   # REUSE compliance: every file carries an SPDX copyright + licence, ours or theirs.
