@@ -47,14 +47,14 @@ final class PropertyOps {
       throw new IllegalArgumentException(o.eClass().getName() + " has no feature " + featureName);
     }
     // a many-valued string attribute (e.g. an OpaqueExpression's bodies: guards, constraints) takes a JSON list
-    boolean strings = f instanceof EAttribute && f.isMany() && f.isChangeable() && !f.isDerived()
+    boolean strings = f instanceof EAttribute && f.isMany() && f.isChangeable() && !f.isDerived() && !f.isTransient()
         && f.getEType().getInstanceClass() == String.class && in.get("value") instanceof java.util.List
         && (o.eResource() == null || !ResourceOps.readOnly(s, o));
     if (!strings && !editable(s, o, f)) {
       throw new IllegalArgumentException(featureName + " is not editable here (derived, unchangeable, containment, many-valued or read-only resource)");
     }
     Properties.checkVersion(id, featureName, base, force, () -> display(o.eGet(f)));
-    Object value = strings ? new java.util.ArrayList<Object>((java.util.List<Object>) in.get("value"))
+    Object value = strings ? stringList(featureName, (java.util.List<Object>) in.get("value"))
         : convert(s, f, in.get("value"));
     TransactionalEditingDomain domain = s.getTransactionalEditingDomain();
     Command cmd = SetCommand.create(domain, o, f, value);
@@ -65,6 +65,18 @@ final class PropertyOps {
     domain.getCommandStack().execute(cmd);
     DiagramOps.changes++; // names etc. are shown on diagrams: refresh them lazily
     return Properties.published(id, featureName, display(o.eGet(f)), t);
+  }
+
+  /** The value for a many-valued string attribute: strings only (a 400, not a 500 from EMF's typed list). */
+  private static java.util.List<String> stringList(String featureName, java.util.List<Object> in) {
+    java.util.List<String> out = new java.util.ArrayList<>();
+    for (Object v : in) {
+      if (!(v instanceof String)) {
+        throw new IllegalArgumentException(featureName + " takes a list of strings, not " + v);
+      }
+      out.add((String) v);
+    }
+    return out;
   }
 
   static boolean editable(Session s, EObject o, EStructuralFeature f) {
