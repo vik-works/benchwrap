@@ -1,0 +1,50 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The demo lobby on a public host, as the service account "benchwrap" (nologin, no sudo, linger, its own rootless podman).
+# Code and venvs live in /srv/benchwrap, catalog and pristine models in /srv/benchwrap-demo: owned by the deploying
+# admin and read-only for benchwrap. benchwrap owns only its state (~/state) and its container storage.
+#   install: ~benchwrap/.config/systemd/user/benchwrap-lobby.service (core/docs/deploy.md)
+#   manage:  sudo systemctl --user -M benchwrap@ status|restart benchwrap-lobby
+#   switch:  sudo -u benchwrap BENCHWRAP_STATE=/home/benchwrap/state /srv/benchwrap/core/lobby/benchwrap-demo on|off
+# Stopping the unit stops every instance it started (puppet containers, backends); their working copies are kept for
+# a resume (BENCHWRAP_RETAIN).
+
+[Unit]
+Description=benchwrap demo lobby
+After=network-online.target
+
+[Service]
+WorkingDirectory=/srv/benchwrap/core/lobby
+Environment=BENCHWRAP_CATALOG=/srv/benchwrap-demo/catalog.toml
+Environment=BENCHWRAP_STATE=%h/state
+Environment=BENCHWRAP_DIST=/srv/benchwrap/core/app/frontend/dist
+Environment=BENCHWRAP_LOBBY_PORT=8791
+Environment=BENCHWRAP_PUPPET_PORTS=8900-8949
+Environment=BENCHWRAP_BACKEND_PORTS=8950-8999
+Environment=BENCHWRAP_MAX_INSTANCES=4
+# the local proxy and, when it forwards from another host (a front proxy that terminates TLS), that host's address:
+# their X-Forwarded-For carries the visitor
+Environment=BENCHWRAP_TRUSTED_PROXIES=127.0.0.1,::1
+# backends straight from their venv (no uv at run time; benchwrap has no network beyond loopback)
+Environment=BENCHWRAP_BACKEND_CWD=/srv/benchwrap/core/app/backend
+# no per-request access log in the backends (the proxy's access log has the requests already)
+Environment="BENCHWRAP_BACKEND_CMD=/srv/benchwrap/core/app/backend/.venv/bin/uvicorn benchwrap.main:app --host 127.0.0.1 --port {port} --no-access-log"
+# a copy in continuous use still resets once a day (a resumed copy included)
+Environment=BENCHWRAP_MAX_AGE=24h
+# idle stop after 30 min without activity (warned 2 min before); the work is kept 6 h for a resume, 5 copies at most
+Environment=BENCHWRAP_IDLE=30m
+Environment=BENCHWRAP_RETAIN=6h
+Environment=BENCHWRAP_RETAIN_MAX=5
+# backend logs, request logs (assistant prompts) and change-log archives: 14 days
+Environment=BENCHWRAP_LOG_RETAIN=14d
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+ExecStart=/srv/benchwrap/core/lobby/.venv/bin/benchwrap-lobby
+KillMode=mixed
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

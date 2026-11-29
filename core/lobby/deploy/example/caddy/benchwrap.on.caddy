@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# Demo open: the benchwrap lobby on this host (systemd user unit benchwrap-lobby of the service account benchwrap,
+# 127.0.0.1:8791). It serves at its root with relative URLs, so the prefix is stripped.
+# The lobby has its own switch too (see benchwrap-lobby.service): benchwrap-demo on|off
+redir /benchwrap /benchwrap/ 308
+# "Report an issue": the reporter relay (system unit benchwrap-reporter, 127.0.0.1:8793; core/reporter), which posts
+# defanged reports to one Matrix room. Its own path, so reports never pass the lobby. Caddy sorts
+# handle blocks by path specificity, so this one wins over /benchwrap/* wherever it stands; it stands first anyway.
+# Without the relay running Caddy answers 502 (not JSON), and the page hides the button.
+handle_path /benchwrap/report/* {
+	request_body {
+		max_size 8KB
+	}
+	reverse_proxy 127.0.0.1:8793
+}
+handle_path /benchwrap/* {
+	reverse_proxy 127.0.0.1:8791
+}

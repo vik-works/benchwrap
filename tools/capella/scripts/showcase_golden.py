@@ -1,0 +1,456 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""The agentic showcase, done mechanically: no language model, every step an ordinary backend call.
+
+  tools/capella/scripts/showcase_golden.py [http://localhost:8719] [--out DIR] [--no-save] [--until N]
+
+Runs against a backend on a fresh copy of the IFE sample (System Analysis), e.g. a puppet from
+tools/capella/scripts/fresh.sh <name> <port> workbench and a backend on its own port. It changes the model: never
+point it at a live stack.
+
+Capability "Stream Video from a Cloud Provider" (Starlink retrofit: the aircraft streams video from a cloud streaming
+provider over a satellite link), in the order an assistant would go, with the checkpoints where a person would look:
+capability, actors (found or created) involved in it, actor and system functions, their allocation, functional
+exchanges, a mode machine (Connected / Degraded / Offline) with the capability available in modes, a sunny-day and a
+rainy-day exchange scenario (the rainy one with an ALT fragment: link lost -> onboard content), a capability SAB, ELK
+layout, SVG export.
+
+Each step prints what it did, how long it took and how many HTTP calls it needed, and is classified:
+  ok          possible with the existing routes, as the agent would call them
+  workaround  possible, but only through a detour (a diagram tool or matrix for what is a plain model relation)
+  missing     not possible with the routes; what operation is missing is recorded
+The report (step, status, mechanism, calls, ms, missing) goes to <out>/showcase_report.json; diagrams as SVG.
+
+The scenarios (steps 11, 12) are core/docs/scenarios/stream-cloud-video-*.scn, built by the backend's
+/api/scenario/build (Capella's ordered scenario tools through the puppet's SequenceOps, /scenarioCondition for guards
+and conditions) and verified by the round trip; --until 10 stops before them.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+BACKEND = next((a for a in sys.argv[1:] if a.startswith("http")), "http://localhost:8719").rstrip("/")
+OUT = Path(sys.argv[sys.argv.index("--out") + 1]) if "--out" in sys.argv else Path("out/showcase")
+SAVE = "--no-save" not in sys.argv
+# --until N: stop after step N (e.g. 10: capability, actors, functions, exchanges, modes; no scenarios, no save)
+UNTIL = int(sys.argv[sys.argv.index("--until") + 1]) if "--until" in sys.argv else None
+SCENARIOS = Path(__file__).resolve().parents[3] / "core" / "docs" / "scenarios"
+HEADERS = {"Content-Type": "application/json", "X-Client-Id": "showcase-golden", "X-User": "showcase%20(golden)"}
+
+CAPABILITY = "Stream Video from a Cloud Provider"
+ACTORS = {  # key: name (found by name among SA actors, else created)
+    "passenger": "Passenger",
+    "cloud": "Cloud Streaming Provider",
+    "starlink": "Satellite Link Provider",
+}
+FUNCTIONS = {  # key: (name, allocated to: "system" or an actor key)
+    "watch": ("Watch Streamed Video", "passenger"),
+    "provide_stream": ("Provide Video Stream", "cloud"),
+    "provide_link": ("Provide Satellite Link", "starlink"),
+    "stream": ("Stream Video Content", "system"),
+    "monitor": ("Monitor Satellite Link", "system"),
+    "onboard": ("Play Onboard Content", "system"),
+}
+EXCHANGES = {  # key: (name, source function, target function)
+    "select": ("Title Selection", "watch", "stream"),
+    "request": ("Content Request", "stream", "provide_stream"),
+    "video": ("Video Stream", "provide_stream", "stream"),
+    "display": ("Video Display", "stream", "watch"),
+    "link": ("Link Status", "provide_link", "monitor"),
+    "onboard": ("Onboard Video Display", "onboard", "watch"),
+}
+MODES = ["Connected", "Degraded", "Offline"]
+TRANSITIONS = [("initial", "Connected", None), ("Connected", "Degraded", "link degraded"),
+               ("Degraded", "Connected", "link restored"), ("Degraded", "Offline", "link lost"),
+               ("Offline", "Connected", "link restored"), ("Connected", "Offline", "link lost")]
+AVAILABLE_IN = ["Connected", "Degraded"]  # streaming from the cloud needs the link
+
+
+# ------------------------------------------------------------------------------------------------ HTTP + recording
+
+class Step:
+    """One step of the showcase: its calls, time, status, mechanism and (if any) the missing operation."""
+
+    current: "Step | None" = None
+    all: list["Step"] = []
+
+    def __init__(self, n: str, title: str):
+        self.n, self.title = n, title
+        self.calls = 0
+        self.status = "ok"
+        self.mechanism: list[str] = []
+        self.missing: str | None = None
+        self.notes: list[str] = []
+        self.ms = 0
+
+    def __enter__(self):
+        Step.current = self
+        self.t0 = time.perf_counter()
+        print(f"\n== {self.n} {self.title}")
+        return self
+
+    def __exit__(self, et, ev, tb):
+        self.ms = round((time.perf_counter() - self.t0) * 1000)
+        if et is not None:
+            self.status = "failed"
+            self.notes.append(f"{et.__name__}: {str(ev)[:300]}")
+        print(f"   -> {self.status.upper()} · {self.calls} calls · {self.ms} ms"
+              + (f" · missing: {self.missing}" if self.missing else ""))
+        Step.all.append(self)
+        Step.current = None
+        return et is not None and et is not KeyboardInterrupt  # report and go on with the next step
+
+    def via(self, mech: str):
+        if mech not in self.mechanism:
+            self.mechanism.append(mech)
+
+    def note(self, text: str):
+        self.notes.append(text)
+        print("   " + text)
+
+
+class HttpError(Exception):
+    def __init__(self, status: int, body: str):
+        super().__init__(f"HTTP {status}: {body[:400]}")
+        self.status, self.body = status, body
+
+
+def call(method: str, path: str, body: dict | None = None, raw: bool = False, **params):
+    if Step.current:
+        Step.current.calls += 1
+    q = {k: v for k, v in params.items() if v is not None}
+    url = BACKEND + path + ("?" + urllib.parse.urlencode(q) if q else "")
+    data = json.dumps(body).encode() if body is not None else (b"" if method == "POST" else None)
+    req = urllib.request.Request(url, data=data, method=method, headers=HEADERS)
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            b = r.read()
+            return b if raw else json.loads(b or b"null")
+    except urllib.error.HTTPError as e:
+        raise HttpError(e.code, e.read().decode(errors="replace")) from None
+
+
+def get(path, **p):
+    return call("GET", path, **p)
+
+
+def post(path, body=None, **p):
+    return call("POST", path, body, **p)
+
+
+# ------------------------------------------------------------------------------------------------ helpers (all routes)
+
+def find(name: str, type: str, under: str | None = None) -> dict | None:
+    """Exact-name element of a metaclass in System Analysis (optionally with a path fragment)."""
+    r = get("/api/search", q=name, type=type, limit=50)
+    for x in r["results"]:
+        if x["name"] == name and x.get("layer") == "SystemAnalysis" and (under is None or under in (x.get("path") or "")):
+            return x
+    return None
+
+
+def create(parent: str, label: str, name: str | None = None, prefer: str | None = None) -> str:
+    """Capella's "Add Capella Element ▸ <label>" on a tree element (the assistant's create), then the name."""
+    r = post("/api/menu/run", {"where": "tree", "target": parent, "path": ["Add Capella Element", label]})
+    if not r.get("created"):
+        raise RuntimeError(f"Capella created no {label} under {parent}")
+    new = r["created"][0]
+    if prefer:  # "System Actor" creates a Part and its SystemComponent, in no fixed order: take the one meant
+        new = next((i for i in r["created"] if obj(i)["type"] == prefer), new)
+    if name:
+        rename(new, name)
+    return new
+
+
+def rename(id: str, name: str):
+    post("/api/set", {"id": id, "feature": "name", "value": name, "force": True})
+
+
+def obj(id: str) -> dict:
+    return get(f"/api/object/{id}")
+
+
+def refs(id: str, name: str) -> list[dict]:
+    for r in obj(id)["references"]:
+        if r["name"] == name:
+            return r["targets"]
+    return []
+
+
+def views(uid: str) -> list[dict]:
+    return get(f"/api/diagram/{uid}/map")["elements"]
+
+
+def tool(uid: str, name: str, **kw) -> dict:
+    body = {"tool": name, **kw}
+    r = post(f"/api/diagram/{uid}/tool", body)
+    if not r.get("executed"):
+        raise RuntimeError(f"tool {name} did not execute: {json.dumps(r.get('interactions'))[:300]}")
+    return r
+
+
+def link(relation: str, source: str, target: str) -> dict:
+    return post("/api/link", {"relation": relation, "source": source, "target": target})
+
+
+def connect(kind: str, source: str, target: str, name: str | None = None, trigger: str | None = None) -> dict:
+    return post("/api/connect", {"kind": kind, "source": source, "target": target, "name": name, "trigger": trigger})
+
+
+def compose(**body) -> str:
+    """A new diagram (or the one of that name) showing the given elements: POST /api/diagrams/compose."""
+    for d in get("/api/diagrams"):
+        if d["name"] == body.get("name"):
+            body = {"uid": d["uid"], **{k: v for k, v in body.items() if k in ("elements", "layout")}}
+            break
+    r = post("/api/diagrams/compose", body)
+    if r.get("notShown") and Step.current:
+        Step.current.note(f"not shown: {r['notShown']}")
+    return r["uid"]
+
+
+def new_diagram(target: str, kind: str, name: str) -> str:
+    for d in get("/api/diagrams"):
+        if d["name"] == name:
+            return d["uid"]
+    return post("/api/diagrams", {"id": target, "kind": kind, "name": name})["uid"]
+
+
+def save_svg(uid: str, name: str) -> Path:
+    OUT.mkdir(parents=True, exist_ok=True)
+    p = OUT / f"{name}.svg"
+    p.write_bytes(call("GET", f"/api/diagram/{uid}/svg", raw=True))
+    return p
+
+
+# ------------------------------------------------------------------------------------------------ the showcase
+
+ids: dict[str, str] = {}
+diagrams: dict[str, str] = {}
+exports: list[Path] = []
+
+
+def main() -> int:
+    OUT.mkdir(parents=True, exist_ok=True)
+    st = get("/api/status")
+    print(f"backend {BACKEND} · puppet {st.get('puppet')} · {st.get('tool')} · model {st.get('model')}")
+    t_all = time.perf_counter()
+
+    with Step("0", "Analyse: where things go in System Analysis") as s:
+        s.via("GET /api/search (exact name + metaclass)")
+        ids["cap_pkg"] = find("Capabilities", "CapabilityPkg")["id"]
+        ids["structure"] = find("Structure", "SystemComponentPkg")["id"]
+        ids["root_fn"] = find("Root System Function", "SystemFunction")["id"]
+        sysc = [x for x in get("/api/search", q="", type="SystemComponent", limit=50)["results"]
+                if x.get("layer") == "SystemAnalysis"]
+        actors = {}
+        for x in sysc:
+            a = {v["name"]: v["value"] for v in obj(x["id"])["attributes"]}
+            if a.get("actor") == "true":
+                actors[x["name"]] = x["id"]
+            elif "system" not in ids:  # the one non-actor component of System Analysis
+                ids["system"] = x["id"]
+        s.note(f"system {ids['system']}; actors in SA: {', '.join(sorted(actors))}")
+        similar = [x["name"] for x in get("/api/search", q="Video", type="Capability")["results"]]
+        s.note(f"capabilities about video (reuse candidates): {similar}")
+        ids["_actors"] = json.dumps(actors)
+
+    with Step("1", f"Capability “{CAPABILITY}” under SA Capabilities") as s:
+        found = find(CAPABILITY, "Capability")
+        if found:
+            ids["cap"] = found["id"]
+            s.note("exists already: reused")
+        else:
+            s.via("POST /api/menu/run Add Capella Element ▸ Capability + POST /api/set name")
+            ids["cap"] = create(ids["cap_pkg"], "Capability", CAPABILITY)
+        post("/api/set", {"id": ids["cap"], "feature": "description", "force": True,
+                          "value": "<p>Starlink retrofit: the aircraft streams video from a cloud streaming provider "
+                                   "over a satellite link; when the link is lost or degraded the IFE falls back to "
+                                   "onboard content.</p>"})
+        s.via("POST /api/set description")
+        inv = [t["name"] for t in refs(ids["cap"], "involvedSystemComponents")]
+        s.note(f"{ids['cap']}; involved on creation (Capella does it): {inv}")
+
+    with Step("2", "Actors: find or create (Passenger, Cloud Streaming Provider, Satellite Link Provider)") as s:
+        actors = json.loads(ids.pop("_actors"))
+        for key, name in ACTORS.items():
+            if name in actors:
+                ids[key] = actors[name]
+                s.note(f"{name}: found {ids[key]}")
+            else:
+                s.via("POST /api/menu/run Add Capella Element ▸ System Actor (on Structure) + /api/set name")
+                ids[key] = create(ids["structure"], "System Actor", name, prefer="SystemComponent")
+                s.note(f"{name}: created {ids[key]} (and its Part)")
+        s.note("the menu creates Part + SystemComponent and reports both in 'created' (Part first on the IFE): "
+               "this script and the assistant's create (adapter: meant()) take the SystemComponent")
+
+    with Step("3", "Involve the actors in the capability (CapabilityInvolvement)") as s:
+        already = {t["id"] for t in refs(ids["cap"], "involvedSystemComponents")}
+        for k in ACTORS:
+            if ids[k] not in already:
+                link("involves", ids["cap"], ids[k])
+        s.via("POST /api/link relation=involves source=capability target=actor, per actor")
+        inv = sorted(t["name"] for t in refs(ids["cap"], "involvedSystemComponents"))
+        s.note(f"involved now: {inv}")
+        cc = diagrams["cc"] = new_diagram(ids["cap"], "Contextual Capability", f"[CC] {CAPABILITY}")
+        s.via("POST /api/diagrams kind=Contextual Capability (shows the involved actors by itself)")
+        s.note(f"CC {cc}: {sorted(e['name'] for e in views(cc) if e.get('kind') == 'node')}")
+
+    with Step("4", "Actor and system functions under Root System Function") as s:
+        s.via("POST /api/menu/run Add Capella Element ▸ System Function + /api/set name")
+        for key, (name, _) in FUNCTIONS.items():
+            f = find(name, "SystemFunction")
+            ids["fn_" + key] = f["id"] if f else create(ids["root_fn"], "System Function", name)
+        s.note("SA keeps actor functions with the system's, under Root System Function; 'actor function' is only "
+               "their allocation")
+
+    with Step("5", "Allocate functions to actors and the system") as s:
+        for key, (name, owner) in FUNCTIONS.items():
+            comp = ids["system"] if owner == "system" else ids[owner]
+            if not any(t["id"] == comp for t in refs(ids["fn_" + key], "allocatingSystemComponents")):
+                link("allocates", comp, ids["fn_" + key])
+        s.via("POST /api/link relation=allocates source=component target=function")
+        for key, (name, owner) in FUNCTIONS.items():
+            al = [t["name"] for t in refs(ids["fn_" + key], "allocatingSystemComponents")]
+            s.note(f"{name} -> {al}")
+
+    with Step("6", "Capability SAB with system, actors and their functions") as s:
+        sab = diagrams["sab"] = compose(target=ids["system"], kind="System Architecture Blank",
+                                        name=f"[SAB] {CAPABILITY}",
+                                        elements=[ids[k] for k in ACTORS] + [ids["fn_" + k] for k in FUNCTIONS],
+                                        layout=False)
+        s.via("POST /api/diagrams/compose target=system kind=System Architecture Blank elements=actors+functions "
+              "(drops: actors on the background, functions on their component's box)")
+        shown = [e["name"] for e in views(sab) if e.get("kind") == "node"]
+        s.note(f"{sab}: boxes {shown}")
+
+    with Step("7", "Functional exchanges between the functions") as s:
+        for key, (name, src, tgt) in EXCHANGES.items():
+            f = find(name, "FunctionalExchange")
+            ids["fe_" + key] = f["id"] if f else connect("functional_exchange", ids["fn_" + src], ids["fn_" + tgt],
+                                                         name=name)["id"]
+        s.via("POST /api/connect kind=functional_exchange source/target=functions name (ports by Capella's helper)")
+        s.note(f"{len(EXCHANGES)} exchanges; on the SAB: "
+               f"{sorted(e['name'] for e in views(diagrams['sab']) if e.get('kind') == 'edge' and e.get('name'))}")
+
+    with Step("8", "Modes: a mode machine on the system (Connected / Degraded / Offline) with transitions") as s:
+        old = [x["name"] for x in get("/api/search", q="Degraded", type="Mode")["results"]]
+        s.note(f"existing modes named like ours (reuse candidates, other machine): {old}")
+        sm = find("Connectivity Modes", "StateMachine")
+        ids["sm"] = sm["id"] if sm else create(ids["system"], "State Machine", "Connectivity Modes")
+        s.via("POST /api/menu/run Add Capella Element ▸ State Machine (on the system) + /api/set name")
+        region = get("/api/tree", id=ids["sm"])["items"][0]["id"]
+        s.via("GET /api/tree (the default region Capella creates)")
+        ids["initial"] = create(region, "Initial Pseudo State")
+        for m in MODES:
+            ids["mode_" + m] = create(region, "Mode", m)
+        s.via("POST /api/menu/run Add Capella Element ▸ Mode / Initial Pseudo State (on the region)")
+        key = {"initial": ids["initial"], **{m: ids["mode_" + m] for m in MODES}}
+        for a, b, trig in TRANSITIONS:
+            connect("transition", key[a], key[b], trigger=trig)
+        s.via("POST /api/connect kind=transition source/target=states trigger (StateTransition.triggerDescription)")
+        msm = diagrams["msm"] = new_diagram(region, "Mode State Machine", "[MSM] Connectivity Modes")
+        s.via("POST /api/diagrams kind=Mode State Machine on the region (shows modes and transitions by itself)")
+        edges = [e for e in views(msm) if e.get("kind") == "edge"]
+        s.note(f"{len(MODES)} modes, {len(TRANSITIONS)} transitions ({len(edges)} on the MSM); triggers as "
+               "triggerDescription (no fitting events in the IFE)")
+
+    with Step("9", "Capability available in modes Connected, Degraded") as s:
+        for m in AVAILABLE_IN:
+            if not any(t["id"] == ids["mode_" + m] for t in refs(ids["cap"], "availableInStates")):
+                link("available_in", ids["cap"], ids["mode_" + m])
+        s.via("POST /api/link relation=available_in source=capability target=mode")
+        s.note(f"availableInStates: {[x['name'] for x in refs(ids['cap'], 'availableInStates')]}")
+
+    with Step("10", "Involve the functions in the capability") as s:
+        have = {t["id"] for t in refs(ids["cap"], "involvedAbstractFunctions")}
+        for key in FUNCTIONS:
+            if ids["fn_" + key] not in have:
+                link("involves", ids["cap"], ids["fn_" + key])
+        s.via("POST /api/link relation=involves source=capability target=function "
+              "(AbstractFunctionAbstractCapabilityInvolvement)")
+        s.note(f"involved functions: {sorted(t['name'] for t in refs(ids['cap'], 'involvedAbstractFunctions'))}")
+
+    if UNTIL is not None and UNTIL <= 10:
+        return report(t_all)
+
+    def build(key: str, file: str) -> None:
+        """A scenario from its text (core/docs/scenarios/*.scn): POST /api/scenario/build validates it against the
+        model, builds it with Capella's own scenario tools and compares it, exported again, with the text."""
+        text = (SCENARIOS / file).read_text(encoding="utf-8")
+        r = post("/api/scenario/build", {"text": text})
+        if not r.get("ok"):
+            raise RuntimeError(r.get("error"))
+        diagrams[key], ids["sc_" + key.split("_")[-1]] = r["uid"], r["scenario"]
+        v = r.get("verified") or {}
+        Step.current.note(f"{r['steps']} steps, {r['group']['changes']} changes, {r['ms']} ms; round trip "
+                          + ("identical" if v.get("ok") else f"DIFFERS: {v.get('diffs')} {v.get('event_diffs')}"))
+        if not v.get("ok"):
+            Step.current.status = "failed"
+        Step.current.via("POST /api/scenario/build {text} (validate, compile to Capella's scenario tools, build, "
+                         "export again and compare)")
+        rows = get(f"/api/diagram/{r['uid']}/scenario")["rows"]
+        Step.current.note("outline: " + " | ".join(("  " * x.get("depth", 0)) + (x.get("name") or x.get("op") or
+                                                   (x.get("what") or {}).get("name") or x["k"])
+                                                   for x in rows if x["k"] in ("message", "open", "operand", "state")))
+
+    with Step("11", "Sunny-day exchange scenario (ES) from its text") as s:
+        build("es_sunny", "stream-cloud-video-sunny.scn")
+
+    with Step("12", "Rainy-day exchange scenario with ALT (link degraded / link lost -> onboard content), modes, guards") as s:
+        build("es_rainy", "stream-cloud-video-rainy.scn")
+
+    with Step("13", "Capability SAB: insert what the scenarios use (accelerator), ELK layout, SVG") as s:
+        sab2 = diagrams["sab_ctx"] = new_diagram(ids["system"], "System Architecture Blank",
+                                                 f"[SAB] {CAPABILITY} (from scenarios)")
+        tool(sab2, "elements.from.scenario", pick=[ids["sc_sunny"], ids["sc_rainy"]])
+        s.via("POST /api/diagrams + /tool elements.from.scenario pick=scenarios (Capella accelerator)")
+        # the CC and the MSM too: what tools create lands at (0, 0) when no position is given
+        for uid in (diagrams["sab"], sab2, diagrams["cc"], diagrams["msm"]):
+            pinned = [e["uid"] for e in views(uid) if e.get("pinned")]
+            if pinned:
+                post(f"/api/diagram/{uid}/pin", {"elements": pinned, "pinned": False})
+            r = post(f"/api/diagram/{uid}/elk")
+            s.note(f"ELK {uid}: {r.get('nodes')} boxes, {r.get('edges')} edges, timings {r.get('timings')}")
+        s.via("POST /api/diagram/{sab}/pin pinned=false (dropped boxes are pinned) + POST /api/diagram/{sab}/elk")
+        for key, uid in diagrams.items():
+            if key == "matrix":
+                continue
+            exports.append(save_svg(uid, key))
+        s.via("GET /api/diagram/{uid}/svg")
+        s.note("exported: " + ", ".join(str(p) for p in exports))
+
+    if SAVE:
+        with Step("14", "Save (the historian commits it)") as s:
+            post("/api/save")
+            s.via("POST /api/save")
+
+    return report(t_all)
+
+
+def report(t_all: float) -> int:
+    total = round(time.perf_counter() - t_all, 1)
+    report = {"backend": BACKEND, "seconds": total, "ids": ids, "diagrams": diagrams,
+              "exports": [str(p) for p in exports],
+              "steps": [{"step": x.n, "title": x.title, "status": x.status, "mechanism": x.mechanism,
+                         "calls": x.calls, "ms": x.ms, "missing": x.missing, "notes": x.notes} for x in Step.all]}
+    (OUT / "showcase_report.json").write_text(json.dumps(report, indent=1, ensure_ascii=False))
+    print(f"\n{'step':<5}{'status':<12}{'calls':>6}{'ms':>8}  title")
+    for x in Step.all:
+        print(f"{x.n:<5}{x.status:<12}{x.calls:>6}{x.ms:>8}  {x.title}")
+    print(f"total {total} s, {sum(x.calls for x in Step.all)} calls · report {OUT / 'showcase_report.json'}")
+    return 1 if any(x.status == "failed" for x in Step.all) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

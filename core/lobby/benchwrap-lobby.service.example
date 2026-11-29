@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# systemd user unit for the demo lobby (rootless podman: run as the user that owns the puppet images).
+#   cp core/lobby/benchwrap-lobby.service.example ~/.config/systemd/user/benchwrap-lobby.service   # edit paths
+#   loginctl enable-linger $USER          # keep user services (and their containers) running without a login
+#   systemctl --user daemon-reload && systemctl --user enable --now benchwrap-lobby
+#   core/lobby/benchwrap-demo on          # a fresh state directory starts switched off
+# Stopping the unit stops every instance it started (puppet containers, backends, working copies).
+
+[Unit]
+Description=benchwrap demo lobby
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/benchwrap/core/lobby
+Environment=BENCHWRAP_CATALOG=%h/benchwrap-demo/catalog.toml
+Environment=BENCHWRAP_STATE=%h/benchwrap-demo/state
+Environment=BENCHWRAP_LOBBY_PORT=8790
+# the proxy in front (Caddy) and, if it forwards from another host, that host's address too
+Environment=BENCHWRAP_TRUSTED_PROXIES=127.0.0.1,::1
+# podman and uv must be on PATH
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=%h/.local/bin/uv sync --frozen --project %h/benchwrap/core/app/backend
+ExecStartPre=%h/.local/bin/uv sync --frozen
+ExecStart=%h/.local/bin/uv run --frozen benchwrap-lobby
+KillMode=mixed
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

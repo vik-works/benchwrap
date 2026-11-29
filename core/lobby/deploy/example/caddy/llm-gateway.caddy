@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The demo assistant's way to the language model: an allowlisting gateway, a top-level site of the host's Caddy
+# (imported from the Caddyfile). The service account may send on loopback only (nftables-benchwrap.nft), so its
+# backends reach the model through this, which runs as Caddy: chat completions and the model list (and, for a giq
+# server, GET /instances: whether the model is loaded, for the panel's "warming up" line); nothing else of the
+# inference server's API. The backends' AGENT_BASE_URL is http://127.0.0.1:8085/v1.
+# The server's API key is set here, not in the backends: /etc/caddy/llm-gateway.key.caddy (root:caddy 640, so the
+# service account cannot read it) holds the line
+#   header_up Authorization "Bearer <key>"
+# Not an environment variable: a Caddy started with --environ logs its environment.
+# <inference-host>:<port>: the OpenAI-compatible server (vLLM, llama.cpp, giq, ...).
+http://:8085 {
+	bind 127.0.0.1
+	request_body {
+		max_size 2MB
+	}
+	@chat {
+		method POST
+		path /v1/chat/completions
+	}
+	@reads {
+		method GET
+		path /v1/models /instances
+	}
+	handle @chat {
+		reverse_proxy <inference-host>:<port> {
+			import /etc/caddy/llm-gateway.key.caddy
+		}
+	}
+	handle @reads {
+		reverse_proxy <inference-host>:<port> {
+			import /etc/caddy/llm-gateway.key.caddy
+			transport http {
+				dial_timeout 2s
+			}
+		}
+	}
+	handle {
+		respond "not on this gateway" 403
+	}
+}

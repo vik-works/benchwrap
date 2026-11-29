@@ -1,0 +1,40 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Showcase, rainy day: the satellite link degrades or is lost while a cloud movie plays; the IFE keeps streaming
+# while it can, else falls back to onboard content (Starlink retrofit of the IFE sample, System Analysis). The names
+# are those tools/capella/scripts/showcase_golden.py creates (steps 1-10); built with POST /api/scenario/build.
+
+scenario "[ES] Stream Cloud Video - Link Degraded or Lost" ES
+capability "Stream Video from a Cloud Provider" at SA
+pre "A cloud movie is playing; the satellite link quality drops"
+post "The passenger keeps watching: the cloud title while the link holds, else onboard content"
+
+lifeline Passenger : actor
+lifeline IFE       : system "IFE System"
+lifeline Satellite : actor "Satellite Link Provider"
+lifeline Cloud     : actor "Cloud Streaming Provider"
+
+IFE mode "Connected"
+Cloud does "Provide Video Stream"
+Cloud -> IFE : "Video Stream"
+IFE does "Stream Video Content"
+Satellite does "Provide Satellite Link"
+Satellite -> IFE : "Link Status"
+IFE does "Monitor Satellite Link"
+alt "link degraded"
+  IFE mode "Degraded"
+  IFE does "Stream Video Content"
+  IFE -> Cloud : "Content Request"
+  Cloud does "Provide Video Stream"
+  Cloud -> IFE : "Video Stream"
+  IFE does "Stream Video Content"
+  IFE -> Passenger : "Video Display"
+  Passenger does "Watch Streamed Video"
+else "link lost"
+  IFE mode "Offline"
+  IFE does "Play Onboard Content"
+  IFE -> Passenger : "Onboard Video Display"
+  Passenger does "Watch Streamed Video"
+end

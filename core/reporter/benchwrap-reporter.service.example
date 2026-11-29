@@ -1,0 +1,89 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The demo's "Report an issue" relay (core/reporter): 127.0.0.1:8793 <- the reverse proxy (/benchwrap/report/*),
+# -> the Matrix homeserver's client API on 127.0.0.1:8008, one room. A system unit with a throwaway user (DynamicUser), no file system of its
+# own, loopback-only networking enforced by systemd's per-unit IP firewall. See core/reporter/SETUP.md.
+#   install:  the binary to /usr/local/lib/benchwrap-reporter/, this file to /etc/systemd/system/benchwrap-reporter.service
+#   secrets:  /etc/benchwrap-reporter/matrix-token (root:root 600, the bot's access token; created by the operator)
+#   config:   /etc/benchwrap-reporter/env (REPORTER_ROOM=!xxxx:example.org, optional overrides; root:root 644)
+#   manage:   sudo systemctl status|restart|stop benchwrap-reporter; logs: journalctl -u benchwrap-reporter
+
+[Unit]
+Description=benchwrap demo issue reporter (relay to Matrix)
+After=network.target
+# no config, no start (the unit may be installed before the operator has created both files)
+ConditionPathExists=/etc/benchwrap-reporter/env
+ConditionPathExists=/etc/benchwrap-reporter/matrix-token
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/benchwrap-reporter/benchwrap-reporter
+EnvironmentFile=/etc/benchwrap-reporter/env
+Environment=REPORTER_LISTEN=127.0.0.1:8793
+Environment=REPORTER_HOMESERVER=http://127.0.0.1:8008
+# the local proxy and, when it forwards from another host (a front proxy that terminates TLS), that host's address:
+# their X-Forwarded-For carries the visitor (as the lobby's)
+Environment=REPORTER_TRUSTED_PROXIES=127.0.0.1,::1
+# the token arrives as a credential: readable by this unit only, under $CREDENTIALS_DIRECTORY/matrix-token
+LoadCredential=matrix-token:/etc/benchwrap-reporter/matrix-token
+Restart=on-failure
+RestartSec=5
+
+# --- identity and privileges
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+SecureBits=noroot-locked
+UMask=0077
+
+# --- network: loopback only (in: Caddy; out: Synapse). IPv4/IPv6 sockets, nothing else (no netlink, no packet).
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_INET AF_INET6
+SocketBindDeny=any
+SocketBindAllow=tcp:8793
+
+# --- file system: read-only everything, no home, private /tmp and /dev, nothing it may write
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RemoveIPC=yes
+PrivateIPC=yes
+PrivateUsers=yes
+KeyringMode=private
+
+# --- kernel interfaces
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @debug @cpu-emulation @obsolete @raw-io @reboot @swap @module @clock
+SystemCallErrorNumber=EPERM
+DevicePolicy=closed
+DeviceAllow=
+
+# --- resources (it holds a few hundred small entries in memory)
+MemoryMax=64M
+MemorySwapMax=0
+TasksMax=32
+CPUQuota=25%
+LimitNOFILE=256
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,30 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+# The proxy half of a demo's switch: demo-switch <demo> on|off, demo-switch [<demo>] status
+# Flips /etc/caddy/demos/<demo>.caddy (a symlink the site imports) between the <demo>.on/.off snippets and reloads
+# Caddy. The lobby has its own switch too (core/lobby/benchwrap-demo; off also stops the instances).
+set -eu
+DIR=${DEMO_SWITCH_DIR:-/etc/caddy/demos}
+state() { echo "$1: $(readlink "$DIR/$1.caddy" | sed "s/^$1\.\(.*\)\.caddy$/\1/")"; }
+NAME=
+if [ $# -ge 2 ]; then NAME=$1; shift; fi
+case "$NAME" in *[!a-z0-9-]*) echo "bad demo name: $NAME" >&2; exit 2;; esac
+case "${1:-status}" in
+    on|off)
+        [ -n "$NAME" ] || { echo "usage: demo-switch <demo> on|off" >&2; exit 2; }
+        [ -f "$DIR/$NAME.$1.caddy" ] || { echo "no such demo: $NAME" >&2; exit 2; }
+        ln -sfn "$NAME.$1.caddy" "$DIR/$NAME.caddy"
+        systemctl reload caddy
+        echo "$NAME: $1"
+        ;;
+    status)
+        if [ -n "$NAME" ]; then state "$NAME"; exit 0; fi
+        for f in "$DIR"/*.caddy; do [ -L "$f" ] && state "$(basename "$f" .caddy)"; done; exit 0
+        ;;
+    *)
+        echo "usage: demo-switch [<demo>] on|off|status" >&2
+        exit 2
+        ;;
+esac
