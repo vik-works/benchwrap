@@ -62,3 +62,10 @@ path = ["core/app/frontend/index.html", "core/app/frontend/vite.config.ts"]
 precedence = "override"
 SPDX-FileCopyrightText = ["2019-present VoidZero Inc. and Vite contributors", "2026 vikworks UG (haftungsbeschränkt)"]
 SPDX-License-Identifier = "MIT"
+
+# The demo recording: our UI, showing Capella's In-Flight Entertainment System sample model and Capella's icons
+# (both EPL-2.0) as the puppet renders them.
+[[annotations]]
+path = "core/docs/media/benchwrap-demo.gif"
+SPDX-FileCopyrightText = ["2026 vikworks UG (haftungsbeschränkt)", "Eclipse Capella contributors (the sample model and icons shown)"]
+SPDX-License-Identifier = "Apache-2.0 AND EPL-2.0"
