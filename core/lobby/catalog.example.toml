@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The lobby's model catalog. Copy to catalog.toml (or point BENCHWRAP_CATALOG at it); edits are picked up while the
+# lobby runs (a running instance keeps the definition it was started with).
+#
+# Per model:
+#   id           URL id (/m/<id>/): lowercase letters, digits, '-'
+#   title, description, tool (capella | papyrus)
+#   image        puppet image (podman)
+#   source       pristine project directory on the host (relative = to this file). Copied fresh on every start to
+#                $BENCHWRAP_STATE/instances/<id>/<project>/ and mounted as /models; deleted again on stop.
+#   project      the copy's directory name, i.e. /models/<project> in the container (default: basename of source).
+#                The Eclipse project name (first segment of `model`) comes from the copy's .project file, not from this.
+#   model        puppet model handle: workspace path of the .aird (Capella) or .di (Papyrus)
+#   mode         PUPPET_MODE (Capella: workbench = all tools work; nowindow = faster, read-mostly). Omit for Papyrus.
+#   memory       podman --memory (a puppet needs ~1.2 GB)
+#   cpus         podman --cpus (optional)
+#   history      git-init the copy when the source has no repository, so the backend's historian commits (default true)
+#   env          extra environment for this model's backend
+#   podman_args  extra podman run arguments (list)
+
+# environment for every backend the lobby starts (the lobby sets PUPPET_URL, PUPPET_MODEL, PUPPET_PROJECT,
+# PUPPET_MODEL_DIR and BENCHWRAP_PUBLIC=1 itself)
+[backend.env]
+# AGENT_BASE_URL = "http://localhost:8084/v1"
+
+# Who runs this deployment, and its notices: the web UI's Legal section (<root>/#legal, linked from the lobby's and the
+# workbench's footer; GET lobby/api/legal) shows what is set here and leaves out the rest. All optional.
+[legal]
+# operator = "Example GmbH"                         # who runs it (the controller, for the privacy notice)
+# contact = "privacy@example.com"                   # for questions and data protection requests
+# imprint = "https://example.com/imprint"
+# privacy = "https://example.com/privacy#sandbox"   # the privacy notice for this deployment
+# terms = "https://example.com/sandbox-terms"       # terms of use
+# source = "https://github.com/example/benchwrap"   # where visitors get the source you run (else "on request")
+# log_retention = "14 days"                         # how long your proxy's access logs keep IP addresses
+# assistant_host = "on our own server in Germany"   # where the assistant's language model runs ("… is processed …")
+
+[[model]]
+id = "ife"
+title = "In-Flight Entertainment System"
+tool = "capella"
+description = "Capella's sample model: operational analysis to physical architecture, 119 diagrams."
+image = "capella-puppet:latest"
+source = "/srv/benchwrap/pristine/IFE"
+project = "IFE"
+model = "/In-Flight Entertainment System/In-Flight Entertainment System.aird"
+mode = "workbench"
+memory = "2g"
+
+[[model]]
+id = "sysml-demo"
+title = "SysML demo (Papyrus)"
+tool = "papyrus"
+description = "A small SysML 1.6 fleet model in Papyrus: block definition and internal block diagrams, an imported model."
+image = "papyrus-puppet:latest"
+source = "/srv/benchwrap/pristine/papyrus/SysMLDemo"
+model = "/SysMLDemo/SysMLDemo.di"
+memory = "2g"

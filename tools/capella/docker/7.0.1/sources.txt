@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# What the puppet image installs for Capella 7.0.1, each download pinned by its checksum.
+# None of it is in this repository; the image build fetches it from where its authors publish it.
+#
+# kind | name | version | licence (as the artefact declares it) | holder | url | checksum | install
+#   kind capella:    the product archive (.tar.gz), unpacked to /opt/capella
+#   kind updatesite: a zipped p2 repository, installed with the p2 director; install = feature IUs (comma-separated)
+#   kind dropin:     a single bundle jar, copied to /opt/capella/dropins; install = file name
+#
+# The add-on selection follows what is in use in most Capella installations (the XHTML documentation generator is
+# left out, and so are importer add-ons of collaboration platforms: the puppet imports models itself).
+# DROPINS (build argument) narrows it: a comma-separated list of names, or "none".
+#
+# bom: https://download.eclipse.org/capella/core/products/releases/7.0.1/bom.json
+#   (core/scripts/sbom.py: Capella's own CycloneDX BOM of all its bundles, referenced from the capella component)
+
+capella | Capella | 7.0.1.202503211540 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://download.eclipse.org/capella/core/products/releases/7.0.1/capella-7.0.1.202503211540-linux-gtk-x86_64.tar.gz | sha512:e7e1cc32639da6e4132176b36864037a0d7762d84d8db76a64329162fb9381d5075c50a3f626dd227af81352f05ac48c81b623177302b27532e4ed1ca4abde7d |
+
+updatesite | PVMT | 70.7.0 | EPL-1.0 | Thales | https://github.com/labs4capella/pvmt-releases/releases/download/70.7.0-70.3.1/com.thalesgroup.vpd.property.repository-70.7.0.zip | sha256:c62b121d01a7b42d06de7a20e2c74f13c738a366b8c6d4008c21663b202082a3 | com.thalesgroup.vpd.property.feature.feature.group
+updatesite | DiagramStyler | 70.3.1 | EPL-1.0 | Thales | https://github.com/labs4capella/pvmt-releases/releases/download/70.7.0-70.3.1/com.thalesgroup.mde.capella.diagramstyler.repository-70.3.1.zip | sha256:67cbfb4563a93096402799cce00d9d98830df78f0600e18bab1cb21e9a6e3d70 | com.thalesgroup.mde.capella.diagramstyler.feature.feature.group
+updatesite | Filtering | 1.7.0.202407161126 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://download.eclipse.org/capella/addons/filtering/updates/releases/1.7.0/Filtering-updateSite-1.7.0.202407161126.zip | sha256:1f469adcf157fac09d7d3a14bc123fcff6ff4f9411a0dbc360b1ab370d34368f | org.polarsys.capella.filtering.feature.feature.group
+updatesite | Requirements | 0.14.0.202407170938 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://download.eclipse.org/capella/addons/requirements/updates/stable/0.14.0-S20240717/Requirements-updateSite-0.14.0.202407170938.zip | sha256:8b15befca17f9446fc6ad3fcd05398dd6962ebb856396f331d0e9f07e1e6992b | org.polarsys.capella.vp.requirements.feature.feature.group
+updatesite | SubsystemTransition | 1.7.0.202407161110 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://download.eclipse.org/capella/addons/subsystemtransition/updates/releases/1.7.0/SubsystemTransition-updateSite-1.7.0.202407161110.zip | sha256:f14d5882ca63e0b23b7109d85463e48317bbf421245abbbf907b743fdea10f4a | org.polarsys.capella.transition.system2subsystem.feature.feature.group

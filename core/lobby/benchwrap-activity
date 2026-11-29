@@ -1,0 +1,793 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""The public demo's activity over a period, for the operator: who came (people, not bots), what instances did, what
+people changed and asked the assistant, what failed, and the security signals. A compact text report on stdout and,
+with --html, one self-contained page (inline CSS, light/dark, no scripts).
+
+    sudo benchwrap-activity                        today (local midnight) until now
+    sudo benchwrap-activity --since 2026-11-23 --html /tmp/activity.html
+    benchwrap-activity --caddy-log access.jsonl --journal-file journal.txt --state ./state   (files instead of the host's)
+
+Sources (each optional; a missing one is reported as "not available"): Caddy's access log (root/caddy only; JSON
+lines, rotated .gz included), the lobby's journal (journalctl _UID=benchwrap, -o short-iso; also the puppets' lines),
+the lobby state (logs/<id>/requests-*.jsonl, changes-*.txt, <id>-backend.log*, sessions.json), the egress firewall's
+drop counter, the reporter relay's journal and giq's usage for the app. IP addresses appear only cut to /24 or /48.
+Python 3.13 standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
+import glob
+import gzip
+import html
+import ipaddress
+import json
+import os
+from pathlib import Path
+import pwd
+import re
+import statistics
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+
+NA = "not available"
+QUIET = ("cursor", "presence", "lock", "unlock")
+BOT_RE = re.compile(
+    r"bot\b|bot/|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|telegram|discord|slack|embedly|skype|"
+    r"google-|googleother|microsoft office|ms-office|msoffice|teams/|outlook|curl/|wget/|python|go-http|httpx|"
+    r"aiohttp|okhttp|java/|libwww|zgrab|masscan|nmap|nuclei|censys|scanner|headless|phantomjs|expanse|axios/|"
+    r"node-fetch|ahrefs|semrush|bytespider|gptbot|claudebot|ccbot|yandex|baidu", re.I)
+SUSPICIOUS_RE = re.compile(r"\.php|\.env|wp-|/\.git|\.\./|%2e%2e|cgi-bin|/admin|passwd|\.aws|actuator|/vendor/|"
+                           r"\.asp|\.jsp|/shell|/boaform|/HNAP|/owa/|xmlrpc|/\.ssh|/config\.", re.I)
+OP_KINDS = {"set": "set", "undo": "undo", "menu": "menu run", "element": "delete element", "diagrams": "new diagram",
+            "table": "table cell", "link": "link", "unlink": "unlink", "connect": "connect", "save": "save",
+            "import": "import", "scenario": "scenario", "model": "open model"}
+DIAGRAM_KINDS = {"note": "notes", "elk": "ELK", "delete": "delete (diagram)"}
+DEFAULT_CADDY_LOG = "/var/log/caddy/access*.log*"
+
+# --- helpers
+
+def local(ts: float) -> datetime:
+    return datetime.fromtimestamp(ts).astimezone()
+
+
+def when(ts: float | None, day: bool = True) -> str:
+    return "-" if ts is None else local(ts).strftime("%m-%d %H:%M" if day else "%H:%M")
+
+
+def parse_time(s: str) -> float:
+    """A journal/ISO timestamp (naive = local time) as epoch seconds."""
+    dt = datetime.fromisoformat(s.replace(",", "."))
+    return (dt if dt.tzinfo else dt.astimezone()).timestamp()
+
+
+def trunc_ip(ip: str | None) -> str:
+    """An address cut to its /24 (IPv4) or /48 (IPv6) network: the only form an address takes in the report."""
+    try:
+        a = ipaddress.ip_address((ip or "").strip("[]"))
+    except ValueError:
+        return "?"
+    if a.version == 6 and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return str(ipaddress.ip_network(f"{a}/{24 if a.version == 4 else 48}", strict=False))
+
+
+def device(ua: str, mobile: str = "") -> str:
+    if mobile == "?1" or re.search(r"iPhone|iPod|Android.*Mobile|Mobile|Windows Phone", ua):
+        return "phone"
+    return "tablet" if re.search(r"iPad|Android|Tablet", ua) else "desktop"
+
+
+def norm_path(p: str) -> str:
+    return re.sub(r"/[0-9A-Za-z_~-]{16,}|/[0-9a-f]{8}-[0-9a-f-]{27,}", "/…", p)[:90]
+
+
+def cut(s, n: int = 60) -> str:
+    s = " ".join(str("" if s is None else s).split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def ms_stats(values: list[float]) -> str:
+    v = [x for x in values if x is not None]
+    return f"median {statistics.median(v) / 1000:.1f}s, max {max(v) / 1000:.1f}s" if v else "-"
+
+
+def open_text(path: Path):
+    return gzip.open(path, "rt", errors="replace") if path.suffix == ".gz" else open(path, errors="replace")
+
+
+class Sources(dict):
+    def ok(self, name: str, what: str) -> None:
+        self[name] = what
+
+    def missing(self, name: str, why: str) -> None:
+        self[name] = f"{NA} ({cut(why, 120)})"
+
+
+# --- reading
+
+def read_caddy(paths: list[Path], lo: float, hi: float, src: Sources, skip: tuple[str, ...] = ()) -> list[dict]:
+    """The access log's requests in [lo, hi). Paths under a prefix of `skip` (other apps the proxy serves under the
+    demo's public path, not benchwrap's visitors) are counted apart and left out of everything else."""
+    reqs, n_files, other = [], 0, Counter()
+    for p in paths:
+        try:
+            with open_text(p) as f:
+                n_files += 1
+                for line in f:
+                    try:
+                        d = json.loads(line)
+                        ts = float(d["ts"])
+                    except (ValueError, KeyError, TypeError):
+                        continue
+                    if not lo <= ts < hi:
+                        continue
+                    r = d.get("request") or {}
+                    h = r.get("headers") or {}
+
+                    def g(k):
+                        return str((h.get(k) or [""])[0])
+                    uri = r.get("uri") or ""
+                    path, _, query = uri.partition("?")
+                    if app := next((a for a in skip if path == a or path.startswith(a + "/")), None):
+                        other[app.rsplit("/", 1)[-1]] += 1
+                        continue
+                    reqs.append({"ts": ts, "ip": r.get("client_ip") or r.get("remote_ip") or "", "method": r.get("method", ""),
+                                 "host": r.get("host", ""), "path": path, "query": query,
+                                 "status": int(d.get("status") or 0), "ms": float(d.get("duration") or 0) * 1000,
+                                 "ua": g("User-Agent"), "cid": g("X-Client-Id")[:64],
+                                 "user": urllib.parse.unquote(g("X-User"))[:80], "mobile": g("Sec-Ch-Ua-Mobile"),
+                                 "mscv": bool(g("Ms-Cv")), "hints": bool(g("Sec-Ch-Ua-Full-Version-List"))})
+        except OSError as e:
+            src.missing(f"caddy {p.name}", str(e))
+    if n_files:
+        apart = "".join(f"; {n} of {app} left out" for app, n in other.items())
+        src.ok("caddy access log", f"{len(reqs)} requests from {n_files} file(s){apart}")
+    elif "caddy access log" not in src:
+        src.missing("caddy access log", "no readable file (run with sudo)")
+    reqs.sort(key=lambda r: r["ts"])
+    return reqs
+
+
+def journal_lines(file: str | None, cmd: list[str], name: str, src: Sources):
+    """Lines from a file, or from journalctl when no file is given; yields nothing (and notes why) when neither works."""
+    try:
+        if file:
+            with open_text(Path(file)) as f:
+                src.ok(name, file)
+                yield from f
+            return
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, errors="replace")
+        src.ok(name, " ".join(cmd[:2]))
+        yield from p.stdout
+        p.wait()
+    except (OSError, KeyError) as e:
+        src.missing(name, str(e))
+
+
+def line_time(line: str) -> float | None:
+    try:
+        return parse_time(line.split(" ", 1)[0])
+    except ValueError:
+        return None
+
+
+LOBBY_RE = re.compile(r"(INFO|WARNING|ERROR|CRITICAL) benchwrap\.lobby: (.*)$")
+UNIT_RE = re.compile(r"^\S+ \S+ ([\w.@-]+)\[\d+\]: (.*)$")
+
+
+def read_journal(lines, lo: float, hi: float) -> dict:
+    """The lobby's events, the puppets' errors and the lobby's tracebacks from journal text."""
+    out = {"events": [], "puppet": [], "exceptions": Counter(), "crashes": 0}
+    in_tb: dict[str, bool] = {}
+    for line in lines:
+        line = line.rstrip("\n")
+        m = LOBBY_RE.search(line)
+        interesting = m or "[puppet] error on" in line or "benchwrap-lobby" in line
+        if not interesting:
+            continue
+        ts = line_time(line)
+        if ts is None or not lo <= ts < hi:
+            continue
+        if m:
+            out["events"].append((ts, m.group(1), m.group(2)))
+            continue
+        u = UNIT_RE.match(line)
+        unit, msg = (u.group(1), u.group(2)) if u else ("", line)
+        if "[puppet] error on" in msg:
+            pm = re.search(r"\[puppet\] error on (\S+?):? (.*)$", msg)
+            mid = unit[3:] if unit.startswith("bw-") else unit or "?"
+            if pm:
+                out["puppet"].append((ts, mid, pm.group(1), pm.group(2)))
+        elif unit == "benchwrap-lobby":
+            if msg.startswith("Traceback"):
+                in_tb[unit] = True
+            elif in_tb.get(unit) and msg and not msg[0].isspace() and not msg.startswith("During handling"):
+                out["exceptions"][cut(msg, 120)] += 1
+                in_tb[unit] = False
+        elif "benchwrap-lobby.service: Failed with result" in msg:
+            out["crashes"] += 1
+    return out
+
+
+def read_request_logs(state: Path, lo: float, hi: float, src: Sources) -> list[dict]:
+    files = sorted((state / "logs").glob("*/requests-*.jsonl")) if state else []
+    d0, d1 = (datetime.fromtimestamp(t, timezone.utc).date() for t in (lo, hi))
+    days = {d0 + timedelta(days=i) for i in range((d1 - d0).days + 1)}  # the files are per UTC day
+    out = []
+    for f in files:
+        try:
+            if datetime.strptime(f.stem[9:], "%Y-%m-%d").date() not in days:
+                continue
+            with f.open(errors="replace") as fh:
+                lines = fh.readlines()
+            for line in lines:
+                try:
+                    e = json.loads(line)
+                    ts = parse_time(e["t"])
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if lo <= ts < hi:
+                    out.append({**e, "ts": ts, "model": f.parent.name})
+        except (OSError, ValueError) as e:
+            src.missing(f"request log {f.name}", str(e))
+    if out or files:
+        src.ok("request logs", f"{len(out)} entries from {len(files)} file(s)")
+    else:
+        src.missing("request logs", f"none under {state}/logs" if state else "no state dir")
+    return sorted(out, key=lambda e: e["ts"])
+
+
+def read_changes(state: Path, lo: float, hi: float) -> list[list]:
+    rows = []
+    for f in sorted((state / "logs").glob("*/changes-*.txt")) if state else []:
+        m = re.match(r"changes-(\d{8}T\d{6}Z)-(\w+)", f.stem)
+        if not m:
+            continue
+        ts = datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
+        if not lo <= ts < hi:
+            continue
+        try:
+            text = f.read_text(errors="replace")
+        except OSError:
+            continue
+        subjects = re.findall(r"^commit \S+\n(?:\S.*\n)*\n    (.+)$", text, re.M)
+        ins = sum(int(x) for x in re.findall(r"(\d+) insertions?\(\+\)", text))
+        dels = sum(int(x) for x in re.findall(r"(\d+) deletions?\(-\)", text))
+        rows.append([f.parent.name, when(ts), m.group(2), len(re.findall(r"^commit ", text, re.M)), f"+{ins} -{dels}",
+                     cut("; ".join(subjects[:4]), 140)])
+    return rows
+
+
+def read_backend_logs(state: Path, lo: float) -> tuple[Counter, int]:
+    exc, n = Counter(), 0
+    for f in sorted((state / "logs").glob("*-backend.log*")) if state else []:
+        try:
+            if f.stat().st_mtime < lo:
+                continue
+            n += 1
+            in_tb = False
+            with open_text(f) as fh:
+                lines = fh.readlines()
+            for line in lines:
+                line = line.rstrip("\n")
+                if line.startswith("Traceback"):
+                    in_tb = True
+                elif in_tb and line and not line[0].isspace() and not line.startswith("During handling"):
+                    exc[(f.name.split("-backend")[0], cut(line, 120))] += 1
+                    in_tb = False
+        except OSError:
+            continue
+    return exc, n
+
+
+def read_nft(file: str | None, src: Sources) -> list[list]:
+    try:
+        text = Path(file).read_text() if file else subprocess.run(
+            ["nft", "list", "table", "inet", "benchwrap_egress"], capture_output=True, text=True, timeout=10,
+            check=True).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        src.missing("nftables counter", str(e))
+        return []
+    src.ok("nftables counter", "table inet benchwrap_egress")
+    return [[cut(re.sub(r"\s*counter.*", "", line.strip()), 60) or "drop", int(p), int(b)]
+            for line in text.splitlines() if (m := re.search(r"counter packets (\d+) bytes (\d+)", line))
+            for p, b in [m.groups()]]
+
+
+def read_reporter(lines) -> dict:
+    out = {"counts": Counter(), "failures": Counter(), "exits": 0, "other": Counter()}
+    for line in lines:
+        msg = line.rstrip("\n").split(": ", 1)[-1]
+        if m := re.match(r"last \S+: (.*)", msg):
+            for k, v in re.findall(r"([\w-]+)=(\d+)", m.group(1)):
+                out["counts"][k] += int(v)
+        elif m := re.match(r"relay failed: (.*)", msg):
+            out["failures"][cut(m.group(1), 80)] += 1
+        elif "Main process exited" in msg:
+            out["exits"] += 1
+        elif "benchwrap-reporter[" in line and not msg.startswith("benchwrap-reporter on"):
+            out["other"][cut(msg, 100)] += 1
+    return out
+
+
+def read_giq(url: str, lo: float, hi: float, src: Sources) -> dict | None:
+    q = urllib.parse.urlencode({"period": "day" if hi - lo <= 86400 * 1.5 else "week", "app": "benchwrap-assistant",
+                                "since": int(lo), "until": int(hi)})
+    try:
+        with urllib.request.urlopen(f"{url.rstrip('/')}/stats/usage?{q}", timeout=4) as r:
+            d = json.load(r)
+        src.ok("giq usage", url)
+        return d
+    except Exception as e:  # noqa: BLE001 - best effort
+        src.missing("giq usage", str(e))
+        return None
+
+
+# --- analysis
+
+def classify(reqs: list[dict]) -> str | None:
+    """Why a (address, user agent) group is a bot, scanner or link previewer; None for a person."""
+    ua = reqs[0]["ua"]
+    if not ua.strip():
+        return "empty user agent"
+    if m := BOT_RE.search(ua):
+        return f"user agent: {m.group(0)}"
+    if any(r["mscv"] for r in reqs):
+        return "Microsoft scanner (MS-CV header)"
+    posts = any(r["method"] == "POST" for r in reqs)
+    if not posts and any(r["hints"] for r in reqs):  # high-entropy hints nobody asked for (no Accept-CH)
+        return "automated Chrome: unsolicited full client hints, no POST (link scanner)"
+    if not any(r["path"].startswith("/benchwrap/") for r in reqs):
+        return "only outside /benchwrap/"
+    if not posts and not any("/api/" in r["path"] for r in reqs):
+        return "page only: no POST, no script ran"
+    return None
+
+
+def group_people(reqs: list[dict]) -> tuple[list[list[dict]], list[tuple[str, list[dict]]]]:
+    """People: (address, user agent) groups joined through the client ids they sent; bots apart."""
+    groups: dict[tuple, list[dict]] = defaultdict(list)
+    for r in reqs:
+        groups[(r["ip"], r["ua"])].append(r)
+    parent: dict = {}
+
+    def find(x):
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    bots = []
+    for key, rs in groups.items():
+        why = classify(rs)
+        if why:
+            bots.append((why, rs))
+            continue
+        find(("g", key))
+        for c in {r["cid"] for r in rs if r["cid"]}:
+            parent[find(("g", key))] = find(("c", c))
+    people: dict = defaultdict(list)
+    for key, rs in groups.items():
+        if ("g", key) in parent:
+            people[find(("g", key))].extend(rs)
+    return [sorted(rs, key=lambda r: r["ts"]) for rs in people.values()], bots
+
+
+def op_kind(api: str) -> str | None:
+    p = api.strip("/").split("/")
+    if not p or not p[0] or p[0] in QUIET or p[0] == "agent":
+        return None
+    if p[0] == "diagram" and len(p) >= 3:
+        return DIAGRAM_KINDS.get(p[2], p[2])
+    return OP_KINDS.get(p[0], p[0])
+
+
+def agent_endpoint(api: str, method: str) -> str | None:
+    p = api.strip("/").split("/")
+    if len(p) < 2 or p[0] != "agent" or method == "GET":
+        return None
+    if p[1] == "workflow":
+        return "advance" if p[-1] == "advance" else "workflow start" if len(p) == 2 else None
+    return p[1]
+
+
+def lifecycle(events: list[tuple]) -> dict:
+    L = {"joins": Counter(), "join_models": Counter(), "refused": Counter(), "spawns": Counter(), "copies": Counter(),
+         "stops": Counter(), "durations": defaultdict(list), "ready": [], "failures": [], "peak": (0, None),
+         "lobby_up": 0, "join_ips": [], "warnings": Counter()}
+    running: dict[str, float] = {}
+    pending_join: dict[str, tuple] = {}
+    for ts, level, msg in events:
+        if m := re.match(r"join id=(\S+) ip=(\S+) email=\S+( fresh)? (?:-> (.+)|refused: (.+))$", msg):
+            mid, ip, fresh, res, refused = m.groups()
+            L["joins"]["refused: " + refused if refused else res] += 1
+            L["join_models"][mid] += 1
+            if refused:
+                L["refused"][refused] += 1
+            elif res in ("spawning", "restarting from a fresh copy"):
+                pending_join[mid] = (ts, ip)
+        elif m := re.match(r"spawn id=(\S+)", msg):
+            L["spawns"][m.group(1)] += 1
+        elif m := re.match(r"copy id=(\S+) (\w+)", msg):
+            L["copies"][m.group(2)] += 1
+            if m.group(1) in pending_join:
+                jt, ip = pending_join.pop(m.group(1))
+                L["join_ips"].append((jt, ip, m.group(1), m.group(2)))
+        elif m := re.match(r"running id=(\S+) .*?in (\d+)s", msg):
+            running[m.group(1)] = ts
+            L["ready"].append(int(m.group(2)) * 1000)
+            if len(running) > L["peak"][0]:
+                L["peak"] = (len(running), ts)
+        elif m := re.match(r"stop id=(\S+) reason=(.*?) \(was (\w+)\)", msg):
+            L["stops"][re.sub(r"\s*\d+s$", "", m.group(2))] += 1
+            if m.group(1) in running:
+                L["durations"][m.group(1)].append(ts - running.pop(m.group(1)))
+        elif m := re.match(r"(?:start )?failed id=(\S+): (.*)", msg):
+            L["failures"].append([when(ts), m.group(1), cut(m.group(2), 100)])
+            running.pop(m.group(1), None)
+        elif msg.startswith("lobby up"):
+            L["lobby_up"] += 1
+            running.clear()
+        elif level != "INFO":
+            L["warnings"][f"{level} {cut(re.sub(r'id=\S+', 'id=…', msg), 100)}"] += 1
+    return L
+
+
+def fmt_dur(s: float) -> str:
+    return f"{s / 3600:.1f} h" if s >= 3600 else f"{s / 60:.0f} min"
+
+
+# --- the report
+
+def build(a: argparse.Namespace, lo: float, hi: float) -> tuple[list, Sources]:
+    src = Sources()
+    state = Path(a.state) if a.state else None
+    caddy_paths = sorted(Path(f) for p in (a.caddy_log or [DEFAULT_CADDY_LOG]) for f in (glob.glob(p) or [p]))
+    reqs = read_caddy(caddy_paths, lo, hi, src, tuple(p.rstrip("/") for p in a.skip_path or ()))
+    since, until = f"@{int(lo)}", f"@{int(hi)}"
+    try:
+        uid = str(pwd.getpwnam(a.user).pw_uid)
+    except KeyError:
+        uid = None
+    jcmd = ["journalctl", f"_UID={uid}", "--since", since, "--until", until, "-o", "short-iso", "--no-pager", "-q"]
+    if a.journal_file or uid:
+        J = read_journal(journal_lines(a.journal_file, jcmd, "lobby journal", src), lo, hi)
+    else:
+        src.missing("lobby journal", f"no user {a.user}")
+        J = read_journal([], lo, hi)
+    rcmd = ["journalctl", "-u", "benchwrap-reporter", "--since", since, "--until", until, "-o", "short-iso",
+            "--no-pager", "-q"]
+    R = read_reporter(journal_lines(a.reporter_file, rcmd, "reporter journal", src))
+    rlog = read_request_logs(state, lo, hi, src) if state and state.is_dir() else []
+    if not (state and state.is_dir()):
+        src.missing("lobby state", f"{state} not found")
+    L = lifecycle(J["events"])
+    people, bots = group_people(reqs)
+
+    # people: labels, the client id -> person map
+    persons, by_cid, anon = [], {}, 0
+    for rs in sorted(people, key=lambda rs: rs[0]["ts"]):
+        names = Counter(r["user"] for r in rs if r["user"])
+        if names:
+            label = names.most_common(1)[0][0]
+        else:
+            anon += 1
+            label = f"anonymous {anon}"
+        P = {"label": label, "reqs": rs, "cids": {r["cid"] for r in rs if r["cid"]}, "ips": {r["ip"] for r in rs},
+             "first": rs[0]["ts"], "last": rs[-1]["ts"], "ops": 0, "agent": 0, "resumed": 0, "fresh": 0}
+        for c in P["cids"]:
+            by_cid[c] = P
+        persons.append(P)
+    for jt, ip, mid, copy in L["join_ips"]:  # resumed vs fresh copies, matched by the joining address (kept internal)
+        for P in persons:
+            if ip in P["ips"] and P["first"] - 120 <= jt <= P["last"] + 120:
+                P["resumed" if copy == "resumed" else "fresh"] += 1
+                break
+
+    def person_of(cid, user) -> str:
+        P = by_cid.get(cid or "")
+        return P["label"] if P else (user or "?")
+
+    # operations and assistant calls: the request logs where they exist, the caddy log before them. Per model, the
+    # request log covers everything from its first entry on (it logs every mutating and assistant route); the caddy
+    # log fills in what came before (older deploys had no request log: no texts, plans or refusal reasons there)
+    ops, calls = [], []
+    since_rlog: dict[str, float] = {}
+    for e in rlog:
+        since_rlog[e["model"]] = min(since_rlog.get(e["model"], e["ts"]), e["ts"])
+        api = e.get("path", "")[len("/api/"):]
+        who = person_of(e.get("client"), e.get("user"))
+        if ep := agent_endpoint(api, e.get("method", "")):
+            calls.append({**e, "ep": ep, "who": who})
+        elif e.get("method") != "GET" and (k := op_kind(api)):
+            ops.append((e["ts"], e["model"], who, k, e.get("status", 0)))
+    from_caddy = 0
+    for r in reqs:
+        m = re.match(r"/benchwrap/m/([^/]+)/api/(.*)", r["path"])
+        if not m or r["method"] in ("GET", "HEAD", "OPTIONS") or r["ts"] >= since_rlog.get(m.group(1), float("inf")):
+            continue
+        who = person_of(r["cid"], r["user"])
+        if ep := agent_endpoint(m.group(2), r["method"]):
+            calls.append({"ts": r["ts"], "model": m.group(1), "ep": ep, "who": who, "status": r["status"],
+                          "ms": r["ms"]})
+            from_caddy += 1
+        elif k := op_kind(m.group(2)):
+            ops.append((r["ts"], m.group(1), who, k, r["status"]))
+            from_caddy += 1
+    ops.sort(key=lambda o: o[0])
+    calls.sort(key=lambda c: c["ts"])
+    op_src = ("request logs" if not from_caddy else
+              "caddy log (no request logs: no texts, plans or refusal reasons)" if not rlog else
+              f"request logs, and the caddy log before them ({from_caddy} entries without texts, plans or refusal "
+              f"reasons)")
+    plabels = {P["label"]: P for P in persons}
+    for o in ops:
+        if o[2] in plabels:
+            plabels[o[2]]["ops"] += 1
+    for c in calls:
+        if c["who"] in plabels:
+            plabels[c["who"]]["agent"] += 1
+
+    S = []  # sections: (title, [blocks]); a block: ("kv", pairs) | ("table", headers, rows) | ("text", str)
+
+    # summary
+    devs = Counter(device(P["reqs"][0]["ua"], P["reqs"][0]["mobile"]) for P in persons)
+    opened = sum(1 for P in persons if any(r["path"].startswith("/benchwrap/m/") for r in P["reqs"]))
+    errors5 = sum(1 for r in reqs if r["status"] >= 500)
+    S.append(("Summary", [("kv", [
+        ("period", f"{local(lo):%Y-%m-%d %H:%M} – {local(hi):%Y-%m-%d %H:%M %Z}"),
+        ("people", f"{len(persons)} ({', '.join(f'{n} {d}' for d, n in devs.most_common()) or '-'}); "
+                   f"{opened} opened a model"),
+        ("bots, scanners, previewers", f"{len(bots)} groups, {sum(len(rs) for _, rs in bots)} requests"),
+        ("joins / spawns", f"{sum(L['joins'].values())} / {sum(L['spawns'].values())}; "
+                           f"peak {L['peak'][0]} running at {when(L['peak'][1])}"),
+        ("changes", f"{len(ops)} operations; assistant: {len(calls)} calls"),
+        ("errors", f"{errors5} HTTP 5xx, {len(J['puppet'])} puppet errors, "
+                   f"{sum(J['exceptions'].values())} lobby exceptions")])]))
+
+    # visitors
+    rows = []
+    for P in persons:
+        rs = P["reqs"]
+        models = sorted({m.group(1) for r in rs if (m := re.match(r"/benchwrap/(?:m/|lobby/api/models/)([^/]+)/",
+                                                                   r["path"]))})
+        joins = [r for r in rs if r["method"] == "POST" and r["path"].endswith("/join")]
+        rows.append([P["label"], " ".join(sorted(c[:8] for c in P["cids"])) or "-",
+                     " ".join(sorted({trunc_ip(i) for i in P["ips"]})),
+                     "/".join(sorted({device(r["ua"], r["mobile"]) for r in rs})), when(P["first"]),
+                     when(P["last"]), ", ".join(models) or "lobby only", len(joins),
+                     sum(1 for r in joins if "fresh=1" in r["query"]),
+                     sum(1 for r in rs if r["status"] == 503 and r["path"].startswith("/benchwrap/m/")),
+                     f"{P['resumed']}/{P['fresh']}", P["ops"], P["agent"], len(rs)])
+    S.append(("Visitors", [("table", ["who", "client ids", "network", "device", "first", "last", "models", "joins",
+                                      "fresh joins", "503 (stopped)", "resumed/fresh", "ops", "assistant",
+                                      "requests"], rows),
+                           ("text", "people = (address, user agent) groups joined through their client ids; "
+                                    "resumed/fresh = copies started by their joins (lobby journal)")]))
+    merged = defaultdict(list)  # one row per reason, network and user agent
+    for why, rs in bots:
+        merged[(why, trunc_ip(rs[0]["ip"]), rs[0]["ua"])].extend(rs)
+    S.append(("Bots, scanners, link previewers", [("table", ["why", "network", "user agent", "requests", "first",
+                                                             "last", "paths"],
+        [[why, net, cut(ua, 50) or "(empty)", len(rs), when(min(r["ts"] for r in rs)),
+          when(max(r["ts"] for r in rs)), cut(", ".join(sorted({norm_path(r["path"]) for r in rs})), 80)]
+         for (why, net, ua), rs in sorted(merged.items(), key=lambda b: -len(b[1]))])]))
+
+    # instance lifecycle
+    if J["events"]:
+        dur_rows = [[mid, len(d), fmt_dur(sum(d)), fmt_dur(max(d))] for mid, d in sorted(L["durations"].items())]
+        S.append(("Instances", [
+            ("kv", [("joins", ", ".join(f"{k} {n}" for k, n in L["joins"].most_common()) or "-"),
+                    ("spawns", ", ".join(f"{k} {n}" for k, n in L["spawns"].most_common()) or "-"),
+                    ("copies", ", ".join(f"{k} {n}" for k, n in L["copies"].most_common()) or "- (no copy= lines)"),
+                    ("stops by reason", ", ".join(f"{k} {n}" for k, n in L["stops"].most_common()) or "-"),
+                    ("ready after", ms_stats(L["ready"])),
+                    ("capacity peak", f"{L['peak'][0]} running at {when(L['peak'][1])}"),
+                    ("lobby starts / failed service starts", f"{L['lobby_up']} / {J['crashes']}")]),
+            ("table", ["model", "runs", "total", "longest"], dur_rows),
+            ("table", ["time", "model", "start failure"], L["failures"])]))
+    else:
+        S.append(("Instances", [("text", f"lobby journal: {src.get('lobby journal', NA)}; no lobby events")]))
+    ch = read_changes(state, lo, hi) if state and state.is_dir() else []
+    S[-1][1].append(("table", ["model", "archived", "why", "commits", "lines", "first commits"], ch))
+
+    # what people did
+    by_kind = Counter(o[3] for o in ops)
+    per = Counter((o[1], o[2]) for o in ops)
+    kinds_of = defaultdict(Counter)
+    for o in ops:
+        kinds_of[(o[1], o[2])][o[3]] += 1
+    blocks = [("kv", [("source", op_src), ("by kind", ", ".join(f"{k} {n}" for k, n in by_kind.most_common()) or "-"),
+                      ("refused", sum(1 for o in ops if o[4] >= 400))]),
+              ("table", ["model", "who", "ops", "kinds"],
+               [[m, w, n, ", ".join(f"{k} {c}" for k, c in kinds_of[(m, w)].most_common())]
+                for (m, w), n in per.most_common()])]
+    S.append(("What people did", blocks))
+    eps = Counter(c["ep"] for c in calls)
+    ab = [("kv", [("calls", ", ".join(f"{k} {n}" for k, n in eps.most_common()) or "-"),
+                  ("plan latency", ms_stats([c.get("ms") for c in calls if c["ep"] == "plan"])),
+                  ("apply", f"{sum(1 for c in calls if c['ep'] == 'apply' and c.get('status', 0) < 400)} ok, "
+                            f"{sum(1 for c in calls if c['ep'] == 'apply' and c.get('done') is False)} not done"),
+                  ("verify", ", ".join(f"{k} {n}" for k, n in Counter(
+                      "ok" if c.get("status", 0) < 400 else f"HTTP {c.get('status')}"
+                      for c in calls if c["ep"] == "verify").most_common()) or "-"),
+                  ("refusals / guard hits", sum(1 for c in calls if c.get("guard") or c.get("status", 0) >= 400))])]
+    ab.append(("table", ["time", "model", "who", "call", "status", "s", "request / steps / guard"],
+               [[when(c["ts"]), c["model"], c["who"], c["ep"] + (f" {c['workflow']}" if c.get("workflow") else ""),
+                 c.get("status"), f"{(c.get('ms') or 0) / 1000:.1f}",
+                 cut(" | ".join(x for x in [c.get("request"), c.get("preset"),
+                                            f"{len(c['steps'])} steps: " + ", ".join(c["steps"][:6])
+                                            if c.get("steps") else "", c.get("kind"),
+                                            "; ".join(c.get("guard") or []), c.get("error")] if x), 160)]
+                for c in calls]))
+    S.append(("Assistant and workflows", ab))
+
+    # errors
+    err = defaultdict(list)
+    for r in reqs:
+        if r["status"] >= 400 or r["status"] == 0:
+            err[(r["status"], r["method"], norm_path(r["path"]))].append(r["ts"])
+    hours = Counter(local(t).strftime("%H:00") for ts in err.values() for t in ts)
+    pup = defaultdict(list)
+    for ts, mid, path, exc in J["puppet"]:
+        exc = re.sub(r"\b[0-9a-f]{8,}\b|\"[^\"]*\"|“[^”]*”|'[^']*'", "…", exc)
+        pup[(mid, norm_path(path), cut(exc, 90))].append(ts)
+    bexc, nback = read_backend_logs(state, lo) if state and state.is_dir() else (Counter(), 0)
+    S.append(("Errors", [
+        ("table", ["status", "method", "path", "count", "first", "last"],
+         [[s, m, p, len(t), when(t[0]), when(t[-1])] for (s, m, p), t in sorted(err.items(), key=lambda x: -len(x[1]))]),
+        ("kv", [("by hour", ", ".join(f"{h} {n}" for h, n in sorted(hours.items())) or "-")]),
+        ("table", ["model", "puppet error on", "exception", "count", "first", "last"],
+         [[*k, len(t), when(t[0]), when(t[-1])] for k, t in sorted(pup.items(), key=lambda x: -len(x[1]))]),
+        ("table", ["lobby exception / warning", "count"],
+         [[k, n] for k, n in (J["exceptions"] + L["warnings"]).most_common()]),
+        ("table", [f"backend exception ({nback} log files touched in the period)", "model", "count"],
+         [[k[1], k[0], n] for k, n in bexc.most_common()])]))
+
+    # security
+    outside = Counter(norm_path(r["path"]) for r in reqs if not r["path"].startswith("/benchwrap/"))
+    odd = Counter(f"{r['method']} {norm_path(r['path'])}" for r in reqs
+                  if r["method"] not in ("GET", "POST", "HEAD", "OPTIONS") or SUSPICIOUS_RE.search(r["path"]))
+    limited = Counter(norm_path(r["path"]) for r in reqs if r["status"] == 429)
+    guard = [[when(e["ts"]), e["model"], person_of(e.get("client"), e.get("user")),
+              cut("; ".join(e.get("guard") or []) or e.get("refused"), 140)]
+             for e in rlog if e.get("guard") or e.get("refused")]
+    nft = read_nft(a.nft_file, src)
+    rep = [("relay counts", ", ".join(f"{k} {n}" for k, n in R["counts"].items()) or "-"),
+           ("relay failures", ", ".join(f"{k} ({n})" for k, n in R["failures"].most_common()) or "-"),
+           ("reporter exits", R["exits"]),
+           ("other reporter lines", "; ".join(f"{k} ({n})" for k, n in R["other"].most_common(5)) or "-")]
+    S.append(("Security signals", [
+        ("kv", [("outside /benchwrap/", f"{sum(outside.values())} requests from "
+                                        f"{len({trunc_ip(r['ip']) for r in reqs if not r['path'].startswith('/benchwrap/')})} networks"),
+                ("other hosts", ", ".join(f"{h} {n}" for h, n in Counter(r["host"] for r in reqs).most_common()[1:])
+                 or "-"),
+                ("rate limited (429)", sum(limited.values())),
+                ("joins refused", ", ".join(f"{k} {n}" for k, n in L["refused"].most_common()) or "-"),
+                ("egress drops (benchwrap uid, since the counter's load)",
+                 ", ".join(f"{p} packets / {b} bytes" for _, p, b in nft) or "-"), *rep]),
+        ("table", ["path outside /benchwrap/", "count"], [[k, n] for k, n in outside.most_common(30)]),
+        ("table", ["unusual method or path", "count"], [[k, n] for k, n in odd.most_common(30)]),
+        ("table", ["429 on", "count"], [[k, n] for k, n in limited.most_common()]),
+        ("table", ["time", "model", "who", "guard / refusal"], guard)]))
+
+    giq = read_giq(a.giq, lo, hi, src) if a.giq else None
+    if giq:
+        t = giq.get("totals") or {}
+        S.append(("giq usage (benchwrap-assistant)", [
+            ("kv", [(k, v) for k, v in t.items()]),
+            ("table", ["recipe", "jobs", "failed", "tokens in", "tokens out"],
+             [[r.get("recipe"), r.get("jobs"), r.get("failed"), r.get("tokens_in"), r.get("tokens_out")]
+              for r in giq.get("recipes") or []])]))
+    if state and (state / "sessions.json").is_file():
+        try:
+            d = json.loads((state / "sessions.json").read_text())
+            S.append(("Now (sessions.json)", [("table", ["id", "state", "users", "names", "idle s"],
+                [[i.get("id"), i.get("state"), i.get("users"), ", ".join(i.get("names") or []), i.get("idleSeconds")]
+                 for i in d.get("instances", [])]), ("text", f"as of {d.get('at')}")]))
+        except (OSError, ValueError) as e:
+            src.missing("sessions.json", str(e))
+    S.insert(0, ("Sources", [("kv", sorted(src.items()))]))
+    return S, src
+
+
+# --- rendering
+
+def render_text(S: list, max_rows: int = 25) -> str:
+    out = []
+    for title, blocks in S:
+        out.append(f"\n== {title}")
+        for b in blocks:
+            if b[0] == "kv":
+                out += [f"  {k}: {v}" for k, v in b[1]]
+            elif b[0] == "text":
+                out.append(f"  ({b[1]})")
+            elif b[1] and b[2]:
+                rows = [[cut(c, 60) for c in row] for row in [b[1], *b[2][:max_rows]]]
+                w = [max(len(r[i]) for r in rows) for i in range(len(b[1]))]
+                out += ["  " + "  ".join(c.ljust(w[i]) for i, c in enumerate(r)).rstrip() for r in rows]
+                if len(b[2]) > max_rows:
+                    out.append(f"  … {len(b[2]) - max_rows} more (see --html)")
+    return "\n".join(out).lstrip() + "\n"
+
+
+CSS = """
+:root{--bg:#fbfbf9;--fg:#1d1f21;--mute:#6b6f76;--line:#e3e3de;--head:#f1f1ec;--accent:#2a6f97}
+@media (prefers-color-scheme:dark){:root{--bg:#16181b;--fg:#e4e4e0;--mute:#9a9ea5;--line:#2c3036;--head:#1f2226;
+--accent:#7fb8dc}}
+body{background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,sans-serif;margin:0 auto;max-width:1400px;
+padding:16px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 8px;color:var(--accent);
+border-bottom:1px solid var(--line);padding-bottom:4px}
+.meta{color:var(--mute)}dl{display:grid;grid-template-columns:max-content 1fr;gap:2px 16px;margin:8px 0}
+dt{color:var(--mute)}dd{margin:0}.wrap{overflow-x:auto}
+table{border-collapse:collapse;margin:8px 0;font-size:13px}th,td{border:1px solid var(--line);padding:3px 7px;
+text-align:left;vertical-align:top}th{background:var(--head);font-weight:600}td.n{text-align:right;
+font-variant-numeric:tabular-nums}p.note{color:var(--mute);font-size:12px;margin:2px 0}
+"""
+
+
+def render_html(S: list, generated: str) -> str:
+    e = html.escape
+    parts = [f"<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport "
+             f"content='width=device-width,initial-scale=1'><title>benchwrap activity</title><style>{CSS}</style>"
+             f"</head><body><h1>benchwrap demo activity</h1><p class=meta>generated {e(generated)}</p>"]
+    for title, blocks in S:
+        parts.append(f"<h2>{e(title)}</h2>")
+        for b in blocks:
+            if b[0] == "kv":
+                parts.append("<dl>" + "".join(f"<dt>{e(str(k))}</dt><dd>{e(str(v))}</dd>" for k, v in b[1]) + "</dl>")
+            elif b[0] == "text":
+                parts.append(f"<p class=note>{e(b[1])}</p>")
+            elif b[2]:
+                head = "".join(f"<th>{e(h)}</th>" for h in b[1])
+                body = "".join("<tr>" + "".join(
+                    f"<td class=n>{c}</td>" if isinstance(c, (int, float)) else f"<td>{e(str(c))}</td>" for c in row)
+                    + "</tr>" for row in b[2][:1000])
+                parts.append(f"<div class=wrap><table><tr>{head}</tr>{body}</table></div>")
+    return "".join(parts) + "</body></html>\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawTextHelpFormatter)
+    ap.add_argument("--since", help="start: YYYY-MM-DD or ISO time, local (default: today 00:00)")
+    ap.add_argument("--until", help="end (default: now)")
+    ap.add_argument("--html", help="also write the report as one HTML file")
+    ap.add_argument("--caddy-log", action="append", help="Caddy access log file(s) or glob pattern(s) (default: "
+                    f"{DEFAULT_CADDY_LOG})")
+    ap.add_argument("--skip-path", action="append", help="path prefix of another app behind the same proxy: counted "
+                    "apart, not as visitors (repeatable)")
+    ap.add_argument("--journal-file", help="lobby journal as text (default: journalctl _UID=<benchwrap>)")
+    ap.add_argument("--reporter-file", help="reporter journal as text (default: journalctl -u benchwrap-reporter)")
+    ap.add_argument("--nft-file", help="`nft list table inet benchwrap_egress` output (default: run nft)")
+    ap.add_argument("--state", default="/home/benchwrap/state", help="lobby state dir (default: %(default)s)")
+    ap.add_argument("--user", default="benchwrap", help="service account (default: %(default)s)")
+    ap.add_argument("--giq", default="", help="base URL of a giq inference server for the assistant's usage "
+                    "(default: none, skipped)")
+    a = ap.parse_args(argv)
+    now = datetime.now().astimezone()
+    lo = parse_time(a.since) if a.since else now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    hi = parse_time(a.until) if a.until else now.timestamp() + 1
+    if a.until and re.fullmatch(r"\d{4}-\d{2}-\d{2}", a.until):
+        hi = (datetime.fromtimestamp(hi) + timedelta(days=1)).astimezone().timestamp()  # a day includes itself
+    S, _ = build(a, lo, hi)
+    sys.stdout.write(render_text(S))
+    if a.html:
+        Path(a.html).write_text(render_html(S, f"{now:%Y-%m-%d %H:%M %Z}"), encoding="utf-8")
+        if os.geteuid() == 0 and os.environ.get("SUDO_UID"):  # the admin who ran sudo can open it
+            os.chown(a.html, int(os.environ["SUDO_UID"]), int(os.environ.get("SUDO_GID", "-1")))
+        print(f"html: {a.html}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

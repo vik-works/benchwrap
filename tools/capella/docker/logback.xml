@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+
+SPDX-License-Identifier: Apache-2.0
+-->
+<!-- Logging for the slf4j/logback users inside Capella (JGit, EGit, ...). Capella's capella.ini points logback at the
+     relative path configuration/logback.xml, which resolves against the working directory (/ in the container), is not
+     found, and leaves logback on its default: everything at DEBUG to the console. The Dockerfile repoints the property
+     here, by absolute path. -->
+<configuration>
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
+      <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
+    </encoder>
+  </appender>
+  <!-- JGit's FileSnapshot/RefDirectory tracing alone is hundreds of thousands of lines a day. -->
+  <logger name="org.eclipse.jgit" level="WARN"/>
+  <logger name="org.eclipse.egit" level="WARN"/>
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+  </root>
+</configuration>

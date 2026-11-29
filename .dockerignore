@@ -1,0 +1,15 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# The image builds need only these; everything else (vendor/, models/, node_modules, build output) stays out of the
+# context. Local downloads are handed over separately: --build-context downloads=vendor/downloads
+*
+!core/puppet/
+!core/scripts/build-core.sh
+!tools/*/docker/
+!tools/*/puppet/
+!tools/*/scripts/build*.sh
+!LICENSE
+!NOTICE
+!LICENSES/

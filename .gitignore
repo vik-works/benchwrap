@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+vendor/
+build/
+out/
+.venv/
+core/app/frontend/node_modules/
+core/app/frontend/dist/
+core/app/backend/.venv/
+core/app/router/node_modules/
+__pycache__/
+*.pyc
+*.log
+# third-party sample model (ships with Capella): not part of this work; tools/capella/scripts/fresh.sh expects a copy here
+models/
+dist/
+core/app/backend/benchwrap.env
+# the deployment's settings for make (DEPLOY := …), not part of the repository
+local.mk

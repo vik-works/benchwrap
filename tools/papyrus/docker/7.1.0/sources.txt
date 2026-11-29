@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# What the Papyrus puppet image installs for Eclipse Papyrus Desktop 7.1.0, each download pinned by its checksum.
+# None of it is in this repository; the image build fetches it from where its authors publish it.
+#
+# kind | name | version | licence (as the artefact declares it) | holder | url | checksum | install
+#   kind papyrus: the product archive (.tar.gz, unpacks to Papyrus/), moved to /opt/papyrus.
+#                 checksum: the sha256 eclipse.org publishes next to the archive (<archive>.sha256).
+#   kind p2repo:  an unzipped p2 repository (SysML 1.6 is not published as a zip). checksum: two values,
+#                 "sha256:<artifacts.xml.xz> sha256:<content.xml.xz>" (taken from the repository when pinned).
+#                 artifacts.xml carries a sha-512 for every artefact; the installer mirrors the non-source
+#                 artefacts into the download cache, checks each one, and installs from that local copy with
+#                 the p2 director. install = feature IUs (comma-separated).
+#
+# SysML 1.6 2.4.0 requires org.eclipse.papyrus.sdk.feature [7.1.0,8.0.0): it pairs with Papyrus Desktop 7.1.x.
+# Its diagrams (BDD, IBD, parametric, requirement) are Papyrus GMF diagrams (notation model), not the Sirius-based
+# Papyrus diagrams that the desktop product also ships.
+
+papyrus | Papyrus | 7.1.0 (2025-06) | EPL-2.0 | Eclipse Foundation and Papyrus contributors (CEA LIST and others) | https://download.eclipse.org/modeling/mdt/papyrus/papyrus-desktop/rcp/2025-06/7.1.0/papyrus-desktop-2025-06-7.1.0-linux.gtk.x86_64.tar.gz | sha256:7d81a06e884330b529e07b960bba09521c31d3caa2964fdf211808f75ce68707 |
+
+p2repo | SysML16 | 2.4.0 | EPL-2.0 | Eclipse Foundation and Papyrus contributors (CEA LIST and others) | https://download.eclipse.org/modeling/mdt/papyrus/papyrus-desktop/components/sysml16/releases/2.4.0/p2 | sha256:a7fe3505db41ea5928b52e5226eb9c4d6a3cd9a3d27fda75a21aa1413f2c8d1a sha256:dfadd919a937099e1d863ce557d7707b98a9afdd6e46a3ad5d97893baa812208 | org.eclipse.papyrus.sysml16.feature.feature.group
