@@ -65,7 +65,14 @@ while IFS='|' read -r kind name version licence holder url sum install; do
       mkdir -p "$(dirname "$DEST")"
       tar -xzf "$f" -C "$(dirname "$DEST")"
       [ -x "$DEST/capella" ] || { echo "the archive did not unpack to $DEST" >&2; exit 1; }
-      rm -rf "$DEST/samples"
+      # Capella's sample models (EPL-2.0, part of the archive): the zip kept in one place, the rest dropped
+      # (7.x unpacks them next to capella/, 5.1 inside it)
+      mkdir -p "${SAMPLES:-/opt/capella-samples}"
+      for d in "$(dirname "$DEST")/samples" "$DEST/samples"; do
+        [ -d "$d" ] || continue
+        find "$d" -maxdepth 1 -name '*.zip' -exec cp {} "${SAMPLES:-/opt/capella-samples}/" \;
+        rm -rf "$d"
+      done
       seen_capella=1
       ;;
     updatesite)

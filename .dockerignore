@@ -13,3 +13,15 @@
 !LICENSE
 !NOTICE
 !LICENSES/
+# the one-container image (tools/capella/docker/Dockerfile.app): backend, web UI, layout helpers, tool adapters
+!VERSION
+!core/app/
+!core/scripts/
+!tools/*/adapter/
+core/app/**/node_modules
+core/app/**/.venv
+core/app/**/dist
+core/app/**/__pycache__
+core/app/backend/benchwrap.env
+core/app/backend/tests/
+**/__pycache__
