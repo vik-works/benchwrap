@@ -61,7 +61,9 @@ class Review(unittest.TestCase):
 
     def findings(self, **kw) -> dict:
         out = self.ad.review(puppet, kw.get("layer"), kw.get("under"))
-        return {f["check"]: [e["id"] for e in f["elements"]] for f in out["findings"]}
+        self.assertEqual(set(out["_ids"]), {n for f in out["findings"] for n in f["elements"]})
+        names = {o["name"]: o["id"] for o in OBJS.values()}
+        return {f["check"]: [names[n] for n in f["elements"]] for f in out["findings"]} | {c: [] for c in out["passed"]}
 
     def test_layer(self):
         f = self.findings(layer="SA")
@@ -71,12 +73,12 @@ class Review(unittest.TestCase):
         self.assertEqual(f["capabilities involving no function"], ["cap"])
         self.assertEqual(f["capabilities without any scenario"], ["cap"])
         self.assertEqual(f["elements without a description"], ["cap", "lonely"])
-        self.assertNotIn("components and actors with no function allocated", f)  # the root function is no leaf
+        self.assertEqual(f["components and actors with no function allocated"], [])  # passed
 
     def test_layer_from_scope_and_capability_scope(self):
         f = self.findings(under="cap")  # a capability: itself and what it involves; the layer from its path
         self.assertEqual(f["capabilities involving no function"], ["cap"])
-        self.assertNotIn("leaf functions not allocated to any component or actor", f)
+        self.assertEqual(f["leaf functions not allocated to any component or actor"], [])
 
     def test_needs_a_layer(self):
         with self.assertRaises(ValueError):
@@ -87,6 +89,10 @@ class Review(unittest.TestCase):
         self.assertIn("review_model", names)
         out = agent._run_tool(puppet, self.ad, "review_model", {"layer": "SA"}, None)
         self.assertEqual(out["layer"], "System Analysis")
+        self.assertNotIn("_ids", agent._as_data("review_model", out))  # the backend's, not the model's
+        acc: dict[str, str] = {}
+        agent._named(acc, out)
+        self.assertEqual(acc["lonely"], "lonely")
 
 
 class Named(unittest.TestCase):

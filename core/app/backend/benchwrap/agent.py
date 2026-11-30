@@ -138,7 +138,10 @@ def _defuse(text: str) -> str:
 
 
 def _as_data(name: str, result: Any) -> str:
-    """A tool result as the model sees it: marked as data, which may contain other people's text."""
+    """A tool result as the model sees it: marked as data, which may contain other people's text. Keys starting with
+    "_" are the backend's (e.g. a review's name -> id map for the answer's links), not the model's."""
+    if isinstance(result, dict):
+        result = {k: v for k, v in result.items() if not str(k).startswith("_")}
     body = _defuse(json.dumps(result, ensure_ascii=False))
     cut = 10000 if name == "review_model" else 6000  # a review lists many elements, each with its id
     if len(body) > cut:
@@ -1026,6 +1029,10 @@ def _named(acc: dict[str, str], result: Any, depth: int = 0) -> None:
     element names become links in the panel."""
     if depth > 6 or len(acc) >= 400:
         return
+    if isinstance(result, dict) and isinstance(result.get("_ids"), dict):  # name -> id, from the tool itself
+        for n, i in result["_ids"].items():
+            if isinstance(n, str) and isinstance(i, str) and n.strip():
+                acc.setdefault(n.strip(), i)
     if isinstance(result, dict):
         i, n = result.get("id"), result.get("name")
         if isinstance(i, str) and isinstance(n, str) and n.strip() and len(n) <= 200:
