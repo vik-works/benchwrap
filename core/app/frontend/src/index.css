@@ -540,6 +540,18 @@ svg.lucide { flex: none; }
 .plan-verdict { margin-top: 4px; font-size: 12.5px; }
 .assistant button.link { all: unset; cursor: pointer; color: var(--accent); }
 .assistant button.link:hover { text-decoration: underline; }
+.assistant-examples { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.assistant-examples .chip { font-size: 12px; padding: 3px 9px; border-radius: 12px; border: 1px solid var(--line); background: var(--accent-soft); color: inherit; cursor: pointer; text-align: left; }
+.assistant-examples .chip:hover { border-color: var(--accent); }
+.answer-text p { margin: 0 0 6px; }
+.answer-text p:last-child, .answer-text ul:last-child, .answer-text ol:last-child { margin-bottom: 0; }
+.answer-text ul, .answer-text ol { margin: 2px 0 6px; padding-left: 18px; }
+.answer-text li { margin: 1px 0; }
+.answer-text table { border-collapse: collapse; margin: 2px 0 6px; font-size: 12.5px; white-space: normal; }
+.answer-text th, .answer-text td { border: 1px solid var(--line); padding: 2px 6px; text-align: left; vertical-align: top; }
+.answer-text th { background: rgba(0, 0, 0, 0.04); }
+.answer-text code { font-size: 0.92em; background: rgba(0, 0, 0, 0.06); padding: 0 3px; border-radius: 3px; }
+.assistant .answer-text button.link.element { color: var(--accent); border-bottom: 1px dotted currentColor; }
 .trace { margin-top: 4px; }
 .trace > button { color: var(--muted); padding: 0; }
 .trace-turns { margin: 4px 0 0; padding-left: 18px; font-size: 11.5px; color: #445; }
