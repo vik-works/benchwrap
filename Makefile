@@ -87,6 +87,6 @@ release: push
 	@if [ -n "$(DEPLOY)" ]; then echo "== deploy $(VERSION)"; $(DEPLOY); else echo "== no DEPLOY set: not deployed"; fi
 	@echo "== next cycle: $(NEXT)"
 	python3 core/scripts/version.py set $(NEXT)
-	git commit -q -m "Next: $(NEXT)" -- VERSION $$(git diff --name-only)
+	git commit -q -s -m "Next: $(NEXT)" -- VERSION $$(git diff --name-only)
 	git push origin master
 	@echo "released $(VERSION); master is at $(NEXT)"
