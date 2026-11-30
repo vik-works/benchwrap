@@ -92,10 +92,13 @@ jobs:
         run: tools/capella/scripts/image-app.sh
       - name: Push the one-container image (and as latest)
         id: push_app
+        # The image shares its layers with the puppet image in another package; GHCR sometimes answers a push that
+        # links those layers with "unknown blob" (seen on the first push of v0.3.0): a retry goes through.
         run: |
-          docker push "$APP_IMAGE:${{ steps.v.outputs.version }}"
+          push() { for i in 1 2 3 4 5; do docker push "$1" && return 0; echo "push failed ($i), retrying"; sleep $((i * 10)); done; return 1; }
+          push "$APP_IMAGE:${{ steps.v.outputs.version }}"
           docker tag "$APP_IMAGE:${{ steps.v.outputs.version }}" "$APP_IMAGE:latest"
-          docker push "$APP_IMAGE:latest"
+          push "$APP_IMAGE:latest"
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$APP_IMAGE:${{ steps.v.outputs.version }}")
           echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
 
