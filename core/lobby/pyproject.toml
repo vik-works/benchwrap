@@ -4,7 +4,7 @@
 
 [project]
 name = "benchwrap-lobby"
-version = "0.3.0"
+version = "0.4.0"
 description = "benchwrap demo lobby: model selector, spawns one puppet + backend per model on demand, reverse-proxies to it, reaps idle instances"
 license = "Apache-2.0"
 requires-python = ">=3.11"
