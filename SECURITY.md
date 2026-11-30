@@ -20,7 +20,8 @@ disclose it.
 
 ## Supported versions
 
-benchwrap is pre-1.0. Security fixes go into the latest release; there are no maintenance branches yet.
+benchwrap is a proof of concept (0.x), not production-grade software: it has no authentication of its own (see the
+README's status note). Security fixes go into the latest release; there are no maintenance branches yet.
 
 ## Scope
 

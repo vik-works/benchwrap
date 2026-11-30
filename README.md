@@ -11,6 +11,13 @@ Papyrus) headless on a server and puts its models in the web browser: several pe
 time, every change becomes a commit in the model's git history, and an assistant proposes changes that a person
 approves.
 
+> **Status: proof of concept.** BenchWrap 0.x is not a production-grade application. It has no user accounts or
+> authentication of its own: the name typed in the browser is the identity, and anyone who can reach a running
+> instance can read and change its model. Run it on your own machine or behind your own access control, with models
+> everyone who can reach it may see. The public-demo setup ([core/docs/deploy.md](core/docs/deploy.md)) is a
+> hardened sandbox for sample models, not a way to share confidential work. Interfaces and formats may change
+> between versions.
+
 ![Two people editing one Capella model in their browsers: Ann renames an actor and Bob's diagram follows live; Bob's history shows her commit; Bob asks the assistant to rename two actors, approves its plan, and both diagrams and Ann's history show the result.](core/docs/media/benchwrap-demo.gif)
 
 *Two browsers, one model: a live rename, the shared history, and an assistant plan that is applied only after
@@ -30,8 +37,7 @@ metamodel, its commands and checks, its diagram engine) and adds what a team nee
 - **An assistant that asks first.** It reads the model, proposes a plan of concrete steps, and changes nothing until
   someone approves. Every applied plan is checked against the request and can be undone.
 
-BenchWrap is pre-1.0 and under active development. It works on Capella 7.0.1 (with the common add-ons) and, at an
-earlier stage, on Papyrus 7.1 with SysML 1.6.
+It works on Capella 7.0.1 (with the common add-ons) and, at an earlier stage, on Papyrus 7.1 with SysML 1.6.
 
 ## How it works
 
