@@ -151,8 +151,10 @@ class CapellaAdapter(Adapter):
     review_hint = ("Review one Arcadia layer (OA, SA, LA, PA) of the model, or only what is under or involved in one "
                    "element (a capability, a function, a component): functions not allocated or without exchanges, "
                    "traceability gaps to the layers above and below, capabilities without actors, functions or "
-                   "scenarios, components without functions, exchanges not allocated, missing descriptions. For "
-                   "\"review\", \"what is missing\", \"is it complete\", \"what is not allocated\".")
+                   "scenarios, components without functions, exchanges not allocated, missing descriptions. One call "
+                   "answers \"review\", \"what is missing\", \"is it complete\" and every \"which ... have no / are "
+                   "not ...\" question about these (e.g. capabilities without a scenario, functions not allocated): use "
+                   "it instead of walking the tree.")
 
     def review(self, puppet: Puppet, layer: str | None, under: str | None) -> dict:
         return review(puppet, layer, under)
@@ -174,7 +176,7 @@ ALLOCATING = ("allocationBlocks", "allocatorEntities", "allocatingSystemComponen
               "allocatingPhysicalComponents", "componentFunctionalAllocations")
 INVOLVED_ACTORS = ("involvedEntities", "involvedSystemComponents", "involvedComponents")
 INVOLVED_FUNCTIONS = ("involvedAbstractFunctions", "involvedActivities", "involvedFunctions")
-EXAMPLES = 8
+EXAMPLES = 40
 
 
 def _has(o: dict, *names: str) -> bool:
@@ -231,13 +233,18 @@ def review(puppet: Puppet, layer: str | None, under: str | None) -> dict:
     i = ORDER.index(key)
     above, below = (ORDER[i - 1] if i else None), (ORDER[i + 1] if i < 3 else None)
     findings: list[dict] = []
+    passed: list[str] = []
+    ids: dict[str, str] = {}
 
     def finding(check: str, items: list[dict], hint: str = "") -> None:
-        if items:
-            findings.append({"check": check, "count": len(items),
-                             "elements": [{"id": o["id"], "name": o.get("name")} for o in items[:EXAMPLES]],
-                             **({"more": len(items) - EXAMPLES} if len(items) > EXAMPLES else {}),
-                             **({"note": hint} if hint else {})})
+        if not items:
+            passed.append(check)
+            return
+        for o in items[:EXAMPLES]:
+            ids.setdefault(str(o.get("name")), o["id"])
+        findings.append({"check": check, "count": len(items), "elements": [o.get("name") for o in items[:EXAMPLES]],
+                         **({"not_listed": len(items) - EXAMPLES} if len(items) > EXAMPLES else {}),
+                         **({"note": hint} if hint else {})})
 
     fns = [o for o in objects(FUNCTION[key]) if in_scope(o)]
     roots = [o for o in fns if not any(p.get("type") == FUNCTION[key] for p in o.get("path") or [])]
@@ -302,8 +309,10 @@ def review(puppet: Puppet, layer: str | None, under: str | None) -> dict:
     return {"layer": LAYER_NAMES[key], **({"scope": scope.get("name")} if scope else {}),
             "checked": {word: len(fns), "capabilities": len(caps), "components": len(comps), "exchanges": len(exs)},
             "findings": findings or "no findings",
-            "how": "each finding lists up to 8 elements (id, name); a plan can fix them (allocate, involve, connect, "
-                   "set description)"}
+            "passed": passed,
+            "how": "findings list the elements by name (up to 40 each; find_elements gives an id for a plan); "
+                   "'passed': checks with no finding, i.e. none of those in this scope",
+            "_ids": ids}
 
 
 ADAPTER = CapellaAdapter
