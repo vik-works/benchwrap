@@ -148,5 +148,162 @@ class CapellaAdapter(Adapter):
         # Sirius puts a 10px border node 2px outside its parent's border
         return {"edge_label_suffix": f":{edge}", "sirius_ports": True}
 
+    review_hint = ("Review one Arcadia layer (OA, SA, LA, PA) of the model, or only what is under or involved in one "
+                   "element (a capability, a function, a component): functions not allocated or without exchanges, "
+                   "traceability gaps to the layers above and below, capabilities without actors, functions or "
+                   "scenarios, components without functions, exchanges not allocated, missing descriptions. For "
+                   "\"review\", \"what is missing\", \"is it complete\", \"what is not allocated\".")
+
+    def review(self, puppet: Puppet, layer: str | None, under: str | None) -> dict:
+        return review(puppet, layer, under)
+
+
+# ------------------------------------------------------------------------------------------------ model review
+# Facts, not opinions: each check is an Arcadia rule that /object's (derived) references answer directly. /object leaves
+# out references without targets, so a missing name means "none".
+
+LAYERS = {"OA": "OperationalAnalysis", "SA": "SystemAnalysis", "LA": "LogicalArchitecture", "PA": "PhysicalArchitecture"}
+LAYER_NAMES = {"OA": "Operational Analysis", "SA": "System Analysis", "LA": "Logical Architecture",
+               "PA": "Physical Architecture"}
+ORDER = ["OA", "SA", "LA", "PA"]
+FUNCTION = {"OA": "OperationalActivity", "SA": "SystemFunction", "LA": "LogicalFunction", "PA": "PhysicalFunction"}
+COMPONENT = {"OA": "Entity", "SA": "SystemComponent", "LA": "LogicalComponent", "PA": "PhysicalComponent"}
+CAPABILITY = {"OA": "OperationalCapability", "SA": "Capability", "LA": "CapabilityRealization",
+              "PA": "CapabilityRealization"}
+ALLOCATING = ("allocationBlocks", "allocatorEntities", "allocatingSystemComponents", "allocatingLogicalComponents",
+              "allocatingPhysicalComponents", "componentFunctionalAllocations")
+INVOLVED_ACTORS = ("involvedEntities", "involvedSystemComponents", "involvedComponents")
+INVOLVED_FUNCTIONS = ("involvedAbstractFunctions", "involvedActivities", "involvedFunctions")
+EXAMPLES = 8
+
+
+def _has(o: dict, *names: str) -> bool:
+    return any(r.get("count") for r in o.get("references") or [] if r.get("name") in names)
+
+
+def _refs(o: dict, *names: str) -> list[dict]:
+    return [t for r in o.get("references") or [] if r.get("name") in names for t in r.get("targets") or []]
+
+
+def _described(o: dict) -> bool:
+    return any(a.get("name") == "description" and str(a.get("value") or "").strip() for a in o.get("attributes") or [])
+
+
+def _layer_key(v: str | None) -> str | None:
+    if not v:
+        return None
+    v = str(v).strip()
+    for k, full in LAYERS.items():
+        if v.upper() == k or v.replace(" ", "").lower() == full.lower():
+            return k
+    return None
+
+
+def review(puppet: Puppet, layer: str | None, under: str | None) -> dict:
+    """The checks of one layer, or of what is under one element (its path) or involved in it (a capability)."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    scope = puppet("GET", "/object", id=under) if under else None
+    key = _layer_key(layer)
+    if scope and not key:
+        key = next((k for k, full in LAYERS.items() if any(p.get("type") == full for p in scope.get("path") or [])),
+                   None)
+    if not key:
+        raise ValueError("give layer: OA, SA, LA or PA (or under: an element's id)")
+    pool = ThreadPoolExecutor(6)
+
+    def objects(type: str) -> list[dict]:
+        hits = puppet("GET", "/search", q="", type=type, limit=1000).get("results") or []
+        hits = [h for h in hits if h.get("layer") == LAYERS[key] and h.get("type") == type]
+        return [o for o in pool.map(lambda h: puppet("GET", "/object", id=h["id"]), hits) if o.get("id")]
+
+    involved: set[str] | None = None
+    if scope and scope.get("type") in CAPABILITY.values():  # a capability: what it involves, and itself
+        involved = {scope["id"]} | {t["id"] for t in _refs(scope, *INVOLVED_ACTORS, *INVOLVED_FUNCTIONS)}
+
+    def in_scope(o: dict) -> bool:
+        if not scope:
+            return True
+        if involved is not None:
+            return o["id"] in involved
+        return o["id"] == scope["id"] or any(p.get("id") == scope["id"] for p in o.get("path") or [])
+
+    i = ORDER.index(key)
+    above, below = (ORDER[i - 1] if i else None), (ORDER[i + 1] if i < 3 else None)
+    findings: list[dict] = []
+
+    def finding(check: str, items: list[dict], hint: str = "") -> None:
+        if items:
+            findings.append({"check": check, "count": len(items),
+                             "elements": [{"id": o["id"], "name": o.get("name")} for o in items[:EXAMPLES]],
+                             **({"more": len(items) - EXAMPLES} if len(items) > EXAMPLES else {}),
+                             **({"note": hint} if hint else {})})
+
+    fns = [o for o in objects(FUNCTION[key]) if in_scope(o)]
+    roots = [o for o in fns if not any(p.get("type") == FUNCTION[key] for p in o.get("path") or [])]
+    leaves = [o for o in fns if o not in roots and not _has(o, "subFunctions", "ownedFunctions", "containedSystemFunctions",
+                                                                "containedLogicalFunctions", "containedPhysicalFunctions",
+                                                                "childrenSystemFunctions", "childrenLogicalFunctions",
+                                                                "childrenPhysicalFunctions")]
+    word = "activities" if key == "OA" else "functions"
+    finding(f"leaf {word} not allocated to any {'entity' if key == 'OA' else 'component or actor'}",
+            [o for o in leaves if not _has(o, *ALLOCATING)])
+    finding(f"leaf {word} without any exchange (no incoming, no outgoing)",
+            [o for o in leaves if not _has(o, "incoming", "outgoing")])
+    if below:
+        finding(f"leaf {word} not realized by any function of {LAYER_NAMES[below]}",
+                [o for o in leaves if not _has(o, "inFunctionRealizations", "realizingSystemFunctions",
+                                               "realizingLogicalFunctions", "realizingPhysicalFunctions")],
+                "fine where the lower layer is not modelled yet")
+    if above:
+        finding(f"leaf functions realizing nothing in {LAYER_NAMES[above]}",
+                [o for o in leaves if not _has(o, "outFunctionRealizations", "realizedOperationalActivities",
+                                               "realizedSystemFunctions", "realizedLogicalFunctions")],
+                "fine for functions this layer adds")
+
+    caps = [o for o in objects(CAPABILITY[key]) if in_scope(o)]
+    finding("capabilities involving no actor, entity or component", [o for o in caps if not _has(o, *INVOLVED_ACTORS)])
+    finding(f"capabilities involving no {word[:-1] if key != 'OA' else 'activity'}",
+            [o for o in caps if not _has(o, *INVOLVED_FUNCTIONS)])
+    if key == "SA":
+        finding("capabilities not realized by a capability realization of Logical Architecture",
+                [o for o in caps if not _has(o, "realizingCapabilityRealizations")])
+    if caps:
+        def scenarios(o: dict) -> int:
+            items = puppet("GET", "/tree", id=o["id"], limit=200).get("items") or []
+            return sum(1 for c in items if c.get("type") == "Scenario")
+        counts = list(pool.map(scenarios, caps))
+        finding("capabilities without any scenario", [o for o, n in zip(caps, counts) if not n])
+
+    comps = [o for o in objects(COMPONENT[key]) if in_scope(o)] if key != "OA" else []
+    idle = [o for o in comps if not _has(o, "allocatedFunctions")
+            and not any(a.get("name") == "nature" and a.get("value") == "NODE" for a in o.get("attributes") or [])]
+
+    def parent_of_components(o: dict) -> bool:  # a container: its parts do the work
+        items = puppet("GET", "/tree", id=o["id"], limit=200).get("items") or []
+        return any(str(c.get("type", "")).endswith("Component") for c in items)
+    finding("components and actors with no function allocated",
+            [o for o, p in zip(idle, pool.map(parent_of_components, idle)) if not p],
+            "node components (hardware) host behaviour components instead")
+    if key == "SA":
+        finding("actors not involved in any capability",
+                [o for o in comps if not _has(o, "involvingCapabilities")
+                 and any(a.get("name") == "actor" and str(a.get("value")) == "true" for a in o.get("attributes") or [])])
+
+    if key != "OA" and (not scope or involved is None):
+        exs = [o for o in objects("FunctionalExchange") if in_scope(o)]
+        finding("functional exchanges not allocated to a component exchange",
+                [o for o in exs if not _has(o, "allocatingComponentExchanges")])
+    else:
+        exs = []
+
+    finding("elements without a description", [o for o in caps + leaves + comps if not _described(o)])
+    pool.shutdown(wait=False)
+    return {"layer": LAYER_NAMES[key], **({"scope": scope.get("name")} if scope else {}),
+            "checked": {word: len(fns), "capabilities": len(caps), "components": len(comps), "exchanges": len(exs)},
+            "findings": findings or "no findings",
+            "how": "each finding lists up to 8 elements (id, name); a plan can fix them (allocate, involve, connect, "
+                   "set description)"}
+
 
 ADAPTER = CapellaAdapter

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, ListChecks, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
 import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified, type ScenarioItem, type WorkflowOffer, type WorkflowView } from './api'
 import { nextStage, OfferCard, WorkflowPanel } from './Workflow'
+import { useTool } from './tool'
 
 type Props = {
   diagram: string | null
@@ -22,6 +23,13 @@ const RELATION: Record<string, string> = { involves: 'involves', allocates: 'all
 const CONNECTION: Record<string, string> = { functional_exchange: 'functional exchange', component_exchange: 'component exchange', transition: 'transition' }
 
 /** A step as a line, when the backend sent no label (older backends, steps from the history). */
+/** Starting points shown while the conversation is empty (Capella): a click puts one into the input box. */
+const EXAMPLES = [
+  'Review the System Analysis: what is missing?',
+  'Which capabilities have no scenario yet?',
+  'Explain the selected element and how it is traced across the layers.',
+]
+
 function stepLabel(s: AgentStep): string {
   if (s.label) return s.label
   switch (s.op) {
@@ -92,6 +100,7 @@ function useElapsed(since: number | null): number {
  * asked only when a check fails).
  */
 export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiagram }: Props) {
+  const tool = useTool()
   const [entries, setEntries] = useState<Entry[]>([])
   const [text, setText] = useState('')
   /** what the assistant is doing right now (null: waiting for you), and since when */
@@ -419,8 +428,15 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
       <div className="assistant-log">
         {entries.length === 0 && (
           <div className="muted small assistant-hint">
-            Say what to change, e.g. “Add a system function ‘Stream Podcast’ under ‘Entertain with IFE System’”. The assistant looks things up, proposes a plan, and
+            Ask about the model or say what to change, e.g. “Add a system function ‘Stream Podcast’ under ‘Entertain with IFE System’”. The assistant looks things up, proposes a plan, and
             changes nothing until you approve it. A bigger job (a new capability with its actors, functions and scenarios) it offers to do as a guided workflow, step by step.
+            {tool.tool === 'capella' && (
+              <div className="assistant-examples">
+                {EXAMPLES.map((x) => (
+                  <button key={x} className="chip" onClick={() => { setText(x); input.current?.focus() }}>{x}</button>
+                ))}
+              </div>
+            )}
           </div>
         )}
         {entries.map((e, i) =>
@@ -446,8 +462,8 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
               )}
             </div>
           ) : e.kind === 'answer' ? (
-            <div key={i} className="msg bot">
-              {e.text}
+            <div key={i} className="msg bot answer">
+              <AnswerText text={e.text} elements={e.res.kind === 'answer' ? e.res.elements : undefined} onSelect={onSelect} />
               <Trace res={e.res} />
             </div>
           ) : e.kind === 'error' ? (
@@ -713,6 +729,59 @@ function ScenarioProposal({ dsl, items }: { dsl: string; items: ScenarioItem[] }
 }
 
 /** What the model did to get there (tool calls, timings, tokens): for tuning prompts, tools and models. */
+/** An answer as the model writes it: paragraphs, "- " and "1. " lists, **bold** and `code`; the names of elements
+ * the assistant looked up are links that select the element (tree, properties, diagram). */
+function AnswerText({ text, elements, onSelect }: { text: string; elements?: Record<string, string>; onSelect: (id: string) => void }) {
+  const names = Object.keys(elements ?? {}).filter((n) => n.length >= 3).sort((a, b) => b.length - a.length)
+  const re = names.length ? new RegExp(names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g') : null
+  const linked = (t: string, key: string) => {
+    if (!re) return [t]
+    const out: React.ReactNode[] = []
+    let last = 0
+    for (const m of t.matchAll(re)) {
+      if (m.index > last) out.push(t.slice(last, m.index))
+      const id = elements![m[0]]
+      out.push(<button key={`${key}-${m.index}`} className="link element" title="Select in the model" onClick={() => onSelect(id)}>{m[0]}</button>)
+      last = m.index + m[0].length
+    }
+    if (last < t.length) out.push(t.slice(last))
+    return out
+  }
+  const inline = (t: string, key: string) =>
+    t.split(/(\*\*[^*]+\*\*|`[^`]+`|(?<![\w*])\*[^*\s][^*]*\*(?![\w*]))/g).map((part, j) =>
+      part.startsWith('**') && part.endsWith('**') && part.length > 4 ? <strong key={j}>{linked(part.slice(2, -2), `${key}-${j}`)}</strong>
+        : part.startsWith('`') && part.endsWith('`') && part.length > 2 ? <code key={j}>{part.slice(1, -1)}</code>
+          : part.startsWith('*') && part.endsWith('*') && part.length > 2 ? <em key={j}>{linked(part.slice(1, -1), `${key}-${j}`)}</em>
+            : <span key={j}>{linked(part, `${key}-${j}`)}</span>)
+  const cells = (line: string) => line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim())
+  const blocks: { list?: 'ul' | 'ol' | 'table'; lines: string[] }[] = []
+  for (const raw of text.split('\n')) {
+    const line = raw.trimEnd()
+    const item = /^\s*(?:[-*•]|\d+[.)])\s+/.exec(line)
+    const kind = /^\s*\|.*\|\s*$/.test(line) ? 'table' : item ? (/^\s*\d/.test(line) ? 'ol' : 'ul') : undefined
+    const cur = blocks[blocks.length - 1]
+    if (!line.trim()) { blocks.push({ lines: [] }); continue }
+    if (kind === 'table' && /^[\s|:-]+$/.test(line)) continue // the header's separator row
+    const body = kind === 'table' ? line : item ? line.slice(item[0].length) : line.replace(/^#+\s+/, '')
+    if (cur && cur.list === kind && (kind || cur.lines.length)) cur.lines.push(body)
+    else blocks.push({ list: kind, lines: [body] })
+  }
+  return (
+    <div className="answer-text">
+      {blocks.filter((b) => b.lines.length).map((b, i) =>
+        b.list === 'ul' ? <ul key={i}>{b.lines.map((l, j) => <li key={j}>{inline(l, `${i}-${j}`)}</li>)}</ul>
+          : b.list === 'ol' ? <ol key={i}>{b.lines.map((l, j) => <li key={j}>{inline(l, `${i}-${j}`)}</li>)}</ol>
+            : b.list === 'table' ? (
+              <table key={i}>
+                <thead><tr>{cells(b.lines[0]).map((c, k) => <th key={k}>{inline(c, `${i}-h${k}`)}</th>)}</tr></thead>
+                <tbody>{b.lines.slice(1).map((l, j) => <tr key={j}>{cells(l).map((c, k) => <td key={k}>{inline(c, `${i}-${j}-${k}`)}</td>)}</tr>)}</tbody>
+              </table>
+            )
+              : <p key={i}>{b.lines.map((l, j) => <span key={j}>{j > 0 && <br />}{inline(l, `${i}-${j}`)}</span>)}</p>)}
+    </div>
+  )
+}
+
 function Trace({ res }: { res: AgentPlanResult }) {
   const [open, setOpen] = useState(false)
   if (!res.trace?.length) return null

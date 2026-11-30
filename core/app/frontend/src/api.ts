@@ -329,7 +329,8 @@ export type AgentPlanResult =
       seconds: number
       model: string
     }
-  | { kind: 'answer'; text: string; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
+  /** elements: names of elements the answer mentions (from what the assistant looked up) -> their ids */
+  | { kind: 'answer'; text: string; elements?: Record<string, string>; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'error'; error: string; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
   /** the request was stopped (the client went away): nothing proposed */
   | { kind: 'cancelled'; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
