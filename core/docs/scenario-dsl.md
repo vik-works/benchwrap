@@ -215,6 +215,35 @@ has changed one of its elements since, the undo stops there and says who.
   the evaluated model (thinking: plan): a valid scenario in 13–19 s (4–5 turns: search, get_scenario_dsl, propose),
   built in 11–14 s (22 events, 32 changes), verified, undone in one go; 5 of 5 in a row, the full set 17/17.
 
+### From functional chains (`chain_to_scenario`, `benchwrap/chain_scenario.py`)
+
+A functional chain (an LFCD, SFCD, PFCD; an OA process) or the part of it between two of its functions becomes scenario
+text, deterministically; the language model explains, asks and proposes it (`propose_scenario`, as above).
+
+| In the chain | In the exchange scenario |
+|---|---|
+| function involvement | `<performer> does "<function>"`, on the lifeline of the component (actor) that performs it |
+| exchange involvement | a message between the two functions' lifelines |
+| sequence link | order only; an exchange next to it (data alongside the control flow) is written right before its target |
+| AND split … AND join | `par` / `and` / `end` |
+| OR split … OR join | `alt "<guard>"` / `else "<guard>"` / `end`, the guards from the sequence links' conditions |
+| ITERATE (a cycle through it, or an IT … IT pair) | `loop "<guard>"` / `end` |
+
+Splits are matched with their joins by post-dominance. What the scenario cannot say faithfully is a **finding** with
+the elements and a suggestion, and the text still covers the rest (a comment marks what was left out): errors (an
+empty chain, a chain falling apart, with exchanges in the model that would connect the parts; a function connected to
+nothing; a function no component performs, with its neighbours' components; a parent function, with its
+sub-functions; an AND/OR split without its join), warnings (an OR branch without a guard, a loop without a condition or
+an exit, a sequence link where an exchange exists, several performers or starts, links crossing branches, a chain
+marked unfinished) and notes (exchanges not allocated to a component exchange, several links leaving a function
+without an AND/OR node, a function involved twice). Names the model has twice are pinned (`@id`) to the element the
+chain means. The backend sends the findings with the assistant's reply (`chain_check`) and the chat lists them,
+linked; the model review (`review_model`) counts the chains with errors.
+
+On IFE: all 25 chains convert (0–1.3 s each); the ones in a capability resolve with no error. Test chains with
+AND/OR/IT and guards: `tools/capella/scripts/chain_fixtures.py` (test stacks only); eval tasks `chain-or` (built,
+verified, undone), `chain-broken` (asks: fix first or build with the gaps), `chain-review`.
+
 ## 6. The same pattern for the other layers
 
 The approach works where an element's identity is its name in a context and the structure is small: a text form

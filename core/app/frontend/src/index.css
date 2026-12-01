@@ -911,3 +911,15 @@ aside.left .tabs { container: sidetabs / inline-size; }
 /* Capella's selection dialog: the picked items */
 .modal.select .transfer-item.on { background: var(--accent-soft); border-color: var(--accent); }
 .modal.select .transfer-list { max-height: 50vh; }
+
+/* the chain check (chain_to_scenario) under the assistant's reply */
+.chain-check { margin: 4px 0 8px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); }
+.chain-check.ok { color: var(--muted); }
+.chain-check-head { all: unset; cursor: pointer; display: flex; align-items: center; gap: 4px; font-weight: 600; }
+.chain-check ul { margin: 6px 0 0; padding-left: 16px; }
+.chain-check li { margin-bottom: 4px; }
+.chain-check li.error::marker { color: #d03a3a; }
+.chain-check li.warning::marker { color: #d08a1a; }
+.chain-check li.info::marker { color: var(--dim); }
+.chain-check button.link.element { all: unset; cursor: pointer; color: var(--accent); }
+.chain-check button.link.element:hover { text-decoration: underline; }

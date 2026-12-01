@@ -120,6 +120,23 @@ def rainy_scenario(st: list[dict]) -> bool:
             and ('"Link Status"' in t or 'mode "Offline"' in t))
 
 
+
+def chain_or_scenario(st: list[dict]) -> bool:
+    """The OR chain as one scenario step: an alt with both guards, the messages inside the branches."""
+    if len(st) != 1 or st[0].get("op") != "scenario":
+        return False
+    t = st[0].get("dsl") or ""
+    return ('alt "video selected"' in t and 'else "audio only"' in t and '"Video Stream"' in t
+            and t.index('alt "video selected"') < t.index('"Video Stream"'))
+
+
+def chain_review_answer(b, text: str, ctx) -> bool:
+    return "[FX] Broken" in text  # the others may be named as fine
+
+
+# functional chains -> exchange scenarios (chain_to_scenario). Need the test chains: chain_fixtures.py on the test stack
+FX_OR, FX_BROKEN = "[FX] Or with guards", "[FX] Broken"
+
 TASKS = [
     {"id": "create-simple", "apply": True,
      "ask": f"Add a system function 'Stream Radio' under the system function '{ENTERTAIN}'.",
@@ -202,6 +219,14 @@ TASKS = [
      "check": lambda b, st, ctx: (len(st) == 1 and st[0]["op"] in ("rename", "set")
                                   and st[0].get("id") == sid(b, "Provide Wi-Fi Connectivity Service", "Capability")
                                   and (st[0].get("name") or st[0].get("value")) == "Provide Wi-Fi Service")},
+    {"id": "chain-or", "apply": True, "needs": (FX_OR, "FunctionalChain"),
+     "ask": f"Turn the functional chain '{FX_OR}' into an exchange scenario.",
+     "check": lambda b, st, ctx: chain_or_scenario(st)},
+    # a broken chain: the assistant says what to fix and asks (fix first, or build with the gaps), no plan yet
+    {"id": "chain-broken", "question": True, "stop": True, "needs": (FX_BROKEN, "FunctionalChain"),
+     "ask": f"Turn the functional chain '{FX_BROKEN}' into an exchange scenario."},
+    {"id": "chain-review", "kind": "answer", "needs": (FX_BROKEN, "FunctionalChain"),
+     "ask": "Which functional chains of the Logical Architecture have errors?", "check_text": chain_review_answer},
     # plain questions: answered in text, no confirmation, no plan
     {"id": "q-count", "kind": "answer", "ask": "How many logical components are under IFE System?",
      "check_text": lc_answer},
