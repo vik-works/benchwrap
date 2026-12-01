@@ -124,6 +124,8 @@ function Workbench() {
   const lastCursor = useRef(0)
   const rerender = useRef<number | undefined>(undefined)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  /** what the user sees of the open diagram (DiagramView), for the assistant */
+  const [seen, setSeen] = useState<{ inView: string[] | null; selected: string[] } | null>(null)
   const [obj, setObj] = useState<ObjectProps | null>(null)
   const [objLoading, setObjLoading] = useState(false)
   const [objError, setObjError] = useState<string | null>(null)
@@ -1027,6 +1029,7 @@ function Workbench() {
             peers={peersHere.map((p) => ({ client: p.client, user: p.user, selection: p.selection }))}
             cursors={peerCursors}
             onCursor={sendCursor}
+            onSeen={setSeen}
             onLoaded={({ ms, elements, ids }) => (diagramIds.current = ids) && setLog((l) => (l && !l.startsWith('rendered') ? l : `rendered in ${ms} ms · ${elements} elements`))}
           />
         ) : !status ? (
@@ -1148,7 +1151,10 @@ function Workbench() {
         <div className="assistant-wrap" style={{ display: assistantShown ? 'contents' : 'none' }}>
           <Assistant
             diagram={diagram}
+            diagramName={current?.name ?? null}
+            seen={diagram ? seen : null}
             selectedId={selectedId}
+            selectedName={obj && obj.id === selectedId ? obj.name : null}
             onSelect={selectAndReveal}
             onOpenDiagram={openDiagram}
             onChanged={(msg) => {

@@ -3,14 +3,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, ListChecks, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, Eye, EyeOff, ListChecks, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
 import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified, type ScenarioItem, type WorkflowOffer, type WorkflowView } from './api'
 import { nextStage, OfferCard, WorkflowPanel } from './Workflow'
 import { useTool } from './tool'
 
 type Props = {
   diagram: string | null
+  diagramName?: string | null
+  /** what the user sees of the open diagram (zoomed in: the elements in the window; a multi-selection) */
+  seen?: { inView: string[] | null; selected: string[] } | null
   selectedId: string | null
+  selectedName?: string | null
   /** select (and reveal) an element the assistant touched */
   onSelect: (id: string) => void
   /** something was applied: status line, re-render */
@@ -99,8 +103,30 @@ function useElapsed(since: number | null): number {
  * undoable operations in your name ("(assistant)"), then each is checked against the model (the language model is
  * asked only when a check fails).
  */
-export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiagram }: Props) {
+export function Assistant({ diagram, diagramName, seen, selectedId, selectedName, onSelect, onChanged, onOpenDiagram }: Props) {
   const tool = useTool()
+  /** "Use what I'm looking at": the open diagram, what is in view of it and the selection go with each request */
+  const [aware, setAwareState] = useState(() => {
+    try {
+      return localStorage.getItem('puppet.assistantContext') !== 'off'
+    } catch {
+      return true
+    }
+  })
+  const setAware = (on: boolean) => {
+    setAwareState(on)
+    try {
+      if (on) localStorage.removeItem('puppet.assistantContext')
+      else localStorage.setItem('puppet.assistantContext', 'off')
+    } catch {
+      /* ignore */
+    }
+  }
+  const multiSel = aware && seen && seen.selected.length > 1 ? seen.selected.length : 0
+  const looking = [
+    diagram && (diagramName ? `“${diagramName}”` : 'the open diagram') + (seen?.inView ? ' (the part in view)' : ''),
+    multiSel ? `${multiSel} selected` : selectedId && (selectedName ? `selected “${selectedName}”` : 'the selection'),
+  ].filter(Boolean).join(' · ')
   const [entries, setEntries] = useState<Entry[]>([])
   const [text, setText] = useState('')
   /** what the assistant is doing right now (null: waiting for you), and since when */
@@ -211,8 +237,9 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
       const res = await api.agentPlan({
         message: msg,
         history: history(flow ? before.slice(stageFrom) : before),
-        diagram,
-        selection: selectedId,
+        diagram: aware ? diagram : null,
+        selection: aware ? selectedId : null,
+        ...(aware && diagram && seen ? { view: { in_view: seen.inView, selected: seen.selected } } : {}),
         phase,
         ...(flow ? { workflow: flow.id } : {}),
         ...(noWorkflow ? { no_workflow: true } : {}),
@@ -502,6 +529,20 @@ export function Assistant({ diagram, selectedId, onSelect, onChanged, onOpenDiag
           elapsed >= 20 && <div className="msg bot muted warming">Still working: a bigger request takes a minute or two · {elapsed}s</div>
         )}
         <div ref={end} />
+      </div>
+      <div className={'assistant-context small' + (aware ? '' : ' off')}>
+        <button
+          className={'ctx-toggle' + (aware ? ' on' : '')}
+          role="switch"
+          aria-checked={aware}
+          onClick={() => setAware(!aware)}
+          title={aware
+            ? 'On: the open diagram, the part of it in view and your selection go with each request. Click to ask without them.'
+            : 'Off: the assistant only knows what you write. Click to let it see the open diagram and your selection.'}
+        >
+          {aware ? <Eye size={13} /> : <EyeOff size={13} />} {aware ? 'Sees' : 'Not using'} what you look at
+        </button>
+        {aware && <span className="muted ctx-what" title={looking}>{looking || 'nothing open or selected'}</span>}
       </div>
       <div className="assistant-input">
         <textarea
