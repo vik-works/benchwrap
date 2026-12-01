@@ -949,6 +949,13 @@ def _workflow(body: dict, x_user: str | None) -> dict | None:
         raise HTTPException(404, "no such workflow (the backend restarted, or it is someone else's)") from None
 
 
+def _view(v: Any) -> dict | None:
+    """What the user sees of the open diagram, from the browser: element ids only (bounded), nothing else."""
+    if not isinstance(v, dict):
+        return None
+    ids = lambda x: [str(i)[:80] for i in x[:200] if isinstance(i, str)] if isinstance(x, list) else None  # noqa: E731
+    return {"in_view": ids(v.get("in_view")), "selected": ids(v.get("selected")) or []}
+
 @app.post("/api/agent/plan")
 async def agent_plan_route(request: Request, body: dict, x_user: str | None = Header(None)):
     """agent_plan in a worker thread, stopped when the client goes away (the assistant's Stop aborts the request):
@@ -998,7 +1005,8 @@ def agent_plan(body: dict, x_user: str | None = None, cancel: threading.Event | 
     r = agent.plan(puppet, tool(), message, history, body.get("diagram"), body.get("selection"),
                    None if PUBLIC else body.get("model"), body.get("phase") or "understand",
                    None if PUBLIC else body.get("thinking"), cancel=cancel,
-                   offer_workflow=wf is None and not body.get("no_workflow"))  # "Just plan it in one go": no offer
+                   offer_workflow=wf is None and not body.get("no_workflow"),  # "Just plan it in one go": no offer
+                   view=_view(body.get("view")))
     if r.get("kind") == "cancelled" or (cancel is not None and cancel.is_set()):
         return {"kind": "cancelled", "trace": r.get("trace", []), "usage": r.get("usage")}
     if r.get("offer") and r["offer"].get("capability_name"):  # the card says the workflow takes it as it is

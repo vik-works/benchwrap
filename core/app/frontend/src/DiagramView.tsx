@@ -61,6 +61,11 @@ type Props = {
   selectSemantic?: { ids: string[]; nonce: number } | null
   /** centre this model element's view once per nonce (a deep link's ?sel=), at a readable zoom */
   focus?: { id: string; nonce: number } | null
+  /**
+   * what the user sees, for the assistant (debounced): the model elements in the window (null = all of the diagram is
+   * in view) and the multi-selection (model element ids)
+   */
+  onSeen?: (s: { inView: string[] | null; selected: string[] }) => void
 }
 
 /** A drag in progress that asks Capella where it may end: moving a view, a tree element, or an edge end. */
@@ -766,6 +771,28 @@ export function DiagramView(props: Props) {
     }
     props.onContextMenu(el, e.clientX, e.clientY)
   }
+
+  // what the user sees (the assistant's context): after panning / zooming / selecting settles
+  const onSeen = props.onSeen
+  useEffect(() => {
+    if (!onSeen || !map || !host.current) return
+    const t = window.setTimeout(() => {
+      const r = host.current?.getBoundingClientRect()
+      if (!r || r.width < 60) return
+      const [x0, y0] = [-view.tx / view.scale, -view.ty / view.scale]
+      const [x1, y1] = [(r.width - (props.padRight ?? 0) - view.tx) / view.scale, (r.height - view.ty) / view.scale]
+      const sem = (e: MapElement) => e.semanticId ?? e.targetId
+      const boxed = map.elements.filter((e) => e.box && e.kind !== 'note' && sem(e))
+      const inside = boxed.filter(({ box: [x, y, w, h] = [0, 0, 0, 0] }) => x < x1 && x + w > x0 && y < y1 && y + h > y0)
+      const ids = (els: MapElement[]) => [...new Set(els.map(sem).filter((x): x is string => !!x))]
+      onSeen({
+        inView: inside.length === boxed.length ? null : ids(inside).slice(0, 150),
+        selected: ids([...multi].map((u) => byUid.get(u)).filter((e): e is MapElement => !!e)),
+      })
+    }, 400)
+    return () => window.clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, map, multi, onSeen, props.padRight])
 
   // views of model elements picked elsewhere (Capella Select ▸ …): a multi-selection here
   useEffect(() => {

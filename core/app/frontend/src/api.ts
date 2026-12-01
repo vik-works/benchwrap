@@ -516,6 +516,8 @@ export const api = {
     history: { role: string; content: string }[]
     diagram: string | null
     selection: string | null
+    /** what the user sees of the open diagram: elements in the window (null = all), the multi-selection */
+    view?: { in_view: string[] | null; selected: string[] }
     phase: 'understand' | 'plan'
     workflow?: string
     /** "Just plan it in one go": no offer of the guided workflow for this request */

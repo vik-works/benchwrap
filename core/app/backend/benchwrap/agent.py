@@ -191,7 +191,9 @@ def _tool_defs(ad: Tool) -> list[dict]:
       if getattr(ad, "review", None) else []),
     {"type": "function", "function": {
         "name": "current_diagram",
-        "description": "What is shown on the diagram the user has open: elements with name, type, id.",
+        "description": "What is shown on the diagram the user has open: its name and kind, elements with name, "
+                       "type, id. When the user has zoomed in, on_screen is what they see now and off_screen the "
+                       "rest of the diagram; selected: the elements they selected on it.",
         "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {
         "name": "confirm_needs",
@@ -564,13 +566,43 @@ def _get(puppet: Puppet, id: str) -> dict:
             "attributes": attrs, "references": refs, "children": o.get("childCount")}
 
 
-def _diagram(puppet: Puppet, ad: Tool, diagram: str | None) -> dict:
+def _diagram(puppet: Puppet, ad: Tool, diagram: str | None, view: dict | None = None) -> dict:
+    """The open diagram (name, kind, elements) and, from the browser (view), what the user sees of it: zoomed in, the
+    elements split into on_screen and off_screen (else all in elements); selected = the elements they selected on it
+    (several: Ctrl+click; one is the selection, sent on its own)."""
     if not diagram:
         return {"diagram": None, "note": "the user has no diagram open"}
-    return ad.current_diagram(puppet, diagram)
+    out = ad.current_diagram(puppet, diagram)
+    try:
+        d = next((x for x in puppet("GET", "/diagrams") if x.get("uid") == diagram), None)
+    except Exception:  # noqa: BLE001 - the elements are what matters
+        d = None
+    if d:
+        of = None
+        if d.get("targetId"):  # what the diagram represents (a chain, a capability, a component): one look-up less
+            try:
+                o = puppet("GET", "/object", id=d["targetId"])
+                of = {"id": o.get("id"), "name": o.get("name"), "type": o.get("type")}
+            except Exception:  # noqa: BLE001
+                of = None
+        out = {"diagram": diagram, "name": d.get("name"), "kind": d.get("kind"), **({"of": of} if of else {}),
+               **{k: v for k, v in out.items() if k != "diagram"}}
+    view = view or {}
+    elements = out.pop("elements", [])
+    els = {e["id"]: e for e in elements if e.get("id")}
+    selected = [els[i] for i in view.get("selected") or [] if i in els]
+    if len(selected) > 1:
+        out["selected"] = selected[:40]
+    if isinstance(view.get("in_view"), list):  # zoomed in: what is on the user's screen, then the rest
+        shown = set(view["in_view"])
+        out["on_screen"] = [e for e in elements if e.get("id") in shown] or "nothing: an empty part of the diagram"
+        out["off_screen"] = [e for e in elements if e.get("id") not in shown]
+    else:
+        out["elements"] = elements
+    return out  # what the user sees first: a cut (_as_data) takes the end of a long diagram
 
 
-def _run_tool(puppet: Puppet, ad: Tool, name: str, args: dict, diagram: str | None) -> Any:
+def _run_tool(puppet: Puppet, ad: Tool, name: str, args: dict, diagram: str | None, view: dict | None = None) -> Any:
     if name == "find_elements":
         return _find(puppet, ad, args.get("query", ""), args.get("type"))
     if name == "get_element":
@@ -584,7 +616,7 @@ def _run_tool(puppet: Puppet, ad: Tool, name: str, args: dict, diagram: str | No
     if name == "what_can_i_create":
         return {"parent_id": args["parent_id"], "types": ad.creatable(puppet, args["parent_id"])}
     if name == "current_diagram":
-        return _diagram(puppet, ad, diagram)
+        return _diagram(puppet, ad, diagram, view)
     if name == "review_model" and getattr(ad, "review", None):
         return ad.review(puppet, args.get("layer"), args.get("under") or None)
     if name == "get_scenario_dsl" and SCENARIO_DSL:
@@ -1061,13 +1093,15 @@ def _seen(acc: dict[str, dict], name: str, args: dict, result: Any) -> None:
 
 def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: str | None, selection: str | None,
          model: str | None = None, phase: str = "understand", thinking: Any = None,
-         cancel: threading.Event | None = None, offer_workflow: bool = False) -> dict:
+         cancel: threading.Event | None = None, offer_workflow: bool = False, view: dict | None = None) -> dict:
     """One phase of the conversation. Returns {"kind": "confirm"|"plan"|"answer"|"offer"|"error"|"cancelled", ...},
     trace and usage. cancel: set when the client has gone away; the loop ends at the next turn or tool call
     ("cancelled"). offer_workflow: a chat request outside a workflow, which may be answered with an offer of the
     staged workflow (propose_workflow: kind "offer", nothing changes; the user decides); a request that looks like
     several steps (workflow.looks_multi_stage) gets a hint with it, and a plan or confirmation for it carries the
-    offer as well (the fallback when the model does not offer it itself)."""
+    offer as well (the fallback when the model does not offer it itself). view: what the user sees of the open
+    diagram ({"in_view": [ids] | None, "selected": [ids]}, see _diagram); with a diagram, its contents come up front
+    like the selection does."""
     model, phases = _choose(model, thinking)
     think = phase in phases
     direct = DIRECT_PLAN
@@ -1077,7 +1111,7 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
     names = [t["function"]["name"] for t in tools]
     context = []
     if diagram:
-        context.append(f"Open diagram: {diagram} (current_diagram lists its elements).")
+        context.append(f"Open diagram: {diagram} (current_diagram below).")
     if selection:
         context.append(f"Selected element id: {selection} (get_element below).")
     context.append(f"Current phase: {phase}.")
@@ -1092,6 +1126,17 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
     rejected: set[str] = set()  # plans the checks refused
     advised = False  # a scenario's capability was a guess and the model was told so (once per request)
     said = "\n".join(str(m.get("content") or "") for m in history if m.get("role") == "user") + "\n" + request
+    if diagram:  # what the user is looking at, up front (as a tool result, like the selection below)
+        try:
+            dg = _diagram(puppet, ad, diagram, view)
+            cache[json.dumps(["current_diagram", {}], sort_keys=True)] = dg
+            _named(known, dg)
+            messages.append({"role": "assistant", "content": "", "tool_calls": [
+                {"id": "diagram", "type": "function", "function": {"name": "current_diagram", "arguments": "{}"}}]})
+            messages.append({"role": "tool", "tool_call_id": "diagram", "name": "current_diagram",
+                             "content": _as_data("current_diagram", dg)})
+        except Exception:  # noqa: BLE001 - the model can still call it
+            pass
     if selection:  # the selected element up front (as a tool result: it is model data), saving a turn
         try:
             sel = _get(puppet, selection)
@@ -1262,7 +1307,7 @@ def plan(puppet: Puppet, ad: Tool, request: str, history: list[dict], diagram: s
                         result = cache[key]
                     else:
                         try:
-                            result = cache[key] = _run_tool(puppet, ad, name, args, diagram)
+                            result = cache[key] = _run_tool(puppet, ad, name, args, diagram, view)
                         except Exception as e:  # noqa: BLE001 - reported to the model, which can try otherwise
                             result = {"error": str(e)[:300]}
                     _seen(seen, name, args, result)
