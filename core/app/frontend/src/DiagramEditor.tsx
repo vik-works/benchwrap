@@ -50,6 +50,8 @@ type Props = {
 const NOTE_TOOL: PaletteTool = { name: '__note', label: 'Note', kind: 'note', group: null, enabled: true, icon: null, doc: 'A free-text note on the diagram (not part of the model)' }
 
 type TransferDialog = { tool: PaletteTool; body: Record<string, unknown>; title: string; available: DialogItem[]; shown: DialogItem[] }
+/** Capella's selection dialog ("which function / exchange?"): answered with pick= ids, not show / hide */
+type SelectDialog = { tool: PaletteTool; body: Record<string, unknown>; title: string; available: DialogItem[] }
 
 /** The diagram plus Capella's palette: every gesture becomes one Sirius tool run (or move / rename / delete). */
 export function DiagramEditor(props: Props) {
@@ -100,6 +102,7 @@ export function DiagramEditor(props: Props) {
   const [source, setSource] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [transfer, setTransfer] = useState<TransferDialog | null>(null)
+  const [choose, setChoose] = useState<SelectDialog | null>(null)
   const [deleting, setDeleting] = useState<MapElement | null>(null)
   const armToken = useRef(0)
 
@@ -150,9 +153,18 @@ export function DiagramEditor(props: Props) {
     try {
       const r = await api.tool(uid, { tool: tool.name, ...body })
       const dlg = r.interactions.find((i): i is Extract<Interaction, { type: 'dialog' }> => i.type === 'dialog' && i.action.startsWith('closed'))
-      if (dlg) {
+      if (dlg && dlg.dialog === 'SelectElementsDialog' && !('pick' in body)) {
+        // Capella asked "which one?" (a selection, e.g. the function a chain involves): ask, then run again with pick=
+        if (!dlg.available.length) {
+          onChanged(`${tool.label}: ${toolInfo.name} offers nothing to choose here`)
+          return
+        }
+        setChoose({ tool, body, title: tool.label, available: dlg.available })
+        return
+      }
+      if (dlg && dlg.dialog !== 'SelectElementsDialog' && !('show' in body)) {
         // Capella asked "which ones?" (insert/remove): ask the person, then run the tool again with the answer
-        setTransfer({ tool, body, title: tool.label, available: dlg.available, shown: dlg.shown })
+        setTransfer({ tool, body, title: tool.label, available: dlg.available, shown: dlg.shown ?? [] })
         return
       }
       onChanged(describe(tool, r, toolInfo.name))
@@ -439,6 +451,18 @@ export function DiagramEditor(props: Props) {
       {paletteShown && <Palette palette={paletteData} error={paletteErr} active={armed?.name ?? null} onArm={arm} />}
       {stepsShown && <ScenarioOutline uid={uid} version={props.version} selectedId={props.selectedId} onSelect={onSelect} />}
 
+      {choose && (
+        <SelectPicker
+          d={choose}
+          onCancel={() => setChoose(null)}
+          onOk={(pick) => {
+            const c = choose
+            setChoose(null)
+            if (pick.length) void run(c.tool, { ...c.body, pick })
+          }}
+        />
+      )}
+
       {transfer && (
         <TransferPicker
           d={transfer}
@@ -562,6 +586,54 @@ function describe(tool: PaletteTool, r: ToolResult & { route?: { edges: number; 
   if (r.removed.length) parts.push(`${r.removed.length} hidden`)
   if (r.semanticDelta) parts.push(`${r.semanticDelta > 0 ? '+' : ''}${r.semanticDelta} model objects`)
   return `${parts.join(', ')} · ${r.ms} ms${routed(r.route)}`
+}
+
+/** Capella's selection dialog ("which one?"), answered in the browser: a click picks one, Ctrl/⌘+click several. */
+function SelectPicker({ d, onOk, onCancel }: { d: SelectDialog; onOk: (pick: string[]) => void; onCancel: () => void }) {
+  const [picked, setPicked] = useState<string[]>([])
+  const [q, setQ] = useState('')
+  const items = d.available.filter((x) => !q || (x.name ?? '').toLowerCase().includes(q.toLowerCase()))
+  const click = (id: string, many: boolean) =>
+    setPicked((cur) => (many ? (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]) : cur.length === 1 && cur[0] === id ? [] : [id]))
+  return (
+    <div className="modal-back" onMouseDown={onCancel}>
+      <div className="modal transfer select" onMouseDown={(e) => e.stopPropagation()}>
+        <h3>{d.title}</h3>
+        <div className="muted small">Capella asks which element to use. Click one (Ctrl/⌘+click for several), double-click to take it at once.</div>
+        <input
+          className="filter"
+          placeholder="Filter…"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && items.length === 1 && onOk([items[0].id])}
+          autoFocus
+        />
+        <div className="transfer-list">
+          {items.map((x) => (
+            <button
+              key={x.id}
+              className={'transfer-item' + (picked.includes(x.id) ? ' on' : '')}
+              aria-pressed={picked.includes(x.id)}
+              onClick={(e) => click(x.id, e.ctrlKey || e.metaKey)}
+              onDoubleClick={() => onOk([x.id])}
+              title={x.type}
+            >
+              <Icon k={x.icon} type={x.type} /> {x.name || '(unnamed)'} <span className="muted small">{x.type}</span>
+            </button>
+          ))}
+          {!items.length && <div className="muted small">nothing matches</div>}
+        </div>
+        <div className="row-buttons">
+          <button className="plain" onClick={onCancel}>
+            <X size={14} /> Cancel
+          </button>
+          <button disabled={!picked.length} onClick={() => onOk(picked)}>
+            <Check size={14} /> OK{picked.length > 1 ? ` (${picked.length})` : ''}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
 }
 
 /** Capella's insert/remove ("transfer") dialog, answered in the browser. */

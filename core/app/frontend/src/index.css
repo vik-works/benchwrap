@@ -900,3 +900,7 @@ aside.left .tabs { container: sidetabs / inline-size; }
   .wf-dossier { grid-template-columns: 1fr; }
   .wf-dossier dt { margin-top: 2px; }
 }
+
+/* Capella's selection dialog: the picked items */
+.modal.select .transfer-item.on { background: var(--accent-soft); border-color: var(--accent); }
+.modal.select .transfer-list { max-height: 50vh; }
