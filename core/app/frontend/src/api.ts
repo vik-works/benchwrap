@@ -318,19 +318,28 @@ export type AgentStep = {
 export type ScenarioItem = { line: number; what: string; text: string; status: 'resolved' | 'create' | 'error' | 'warning'; id?: string; type?: string; detail?: string }
 export type AgentTraceTurn = { turn: number; llm_s: number; out?: number; text: string | null; calls: { name: string; args: string }[]; plan_ok?: boolean; plan_problems?: string[] }
 export type AgentNeeds = { understanding: string; assumptions: string[]; questions: string[]; elements?: { id: string; name?: string; type?: string; layer?: string }[] }
+/** What the assistant's chain check (chain_to_scenario) found in a functional chain: shown with its reply as is */
+export type ChainCheck = {
+  chain: string | null
+  layer: string | null
+  findings: { check: string; severity: 'error' | 'warning' | 'info'; elements: string[]; suggestion?: string }[]
+  /** element names -> ids (links) */
+  ids?: Record<string, string>
+}
 export type AgentPlanResult =
-  | { kind: 'confirm'; needs: AgentNeeds; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
+  | { kind: 'confirm'; needs: AgentNeeds; chain_check?: ChainCheck; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | {
       kind: 'plan'
       /** kind 'scenario': one step that builds scenario text (dsl), with its resolution table (items) */
       plan: { summary: string; steps: AgentStep[]; assumptions?: string[]; kind?: 'scenario'; dsl?: string; items?: ScenarioItem[]; table?: string }
+      chain_check?: ChainCheck
       trace: AgentTraceTurn[]
       usage: Record<string, number>
       seconds: number
       model: string
     }
   /** elements: names of elements the answer mentions (from what the assistant looked up) -> their ids */
-  | { kind: 'answer'; text: string; elements?: Record<string, string>; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
+  | { kind: 'answer'; text: string; elements?: Record<string, string>; chain_check?: ChainCheck; trace: AgentTraceTurn[]; usage: Record<string, number>; seconds: number; model: string }
   | { kind: 'error'; error: string; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }
   /** the request was stopped (the client went away): nothing proposed */
   | { kind: 'cancelled'; trace: AgentTraceTurn[]; usage?: Record<string, number>; model?: string }

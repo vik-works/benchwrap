@@ -151,9 +151,11 @@ class CapellaAdapter(Adapter):
     review_hint = ("Review one Arcadia layer (OA, SA, LA, PA) of the model, or only what is under or involved in one "
                    "element (a capability, a function, a component): functions not allocated or without exchanges, "
                    "traceability gaps to the layers above and below, capabilities without actors, functions or "
-                   "scenarios, components without functions, exchanges not allocated, missing descriptions. One call "
+                   "scenarios, components without functions, exchanges not allocated, missing descriptions, functional "
+                   "chains with errors. One call "
                    "answers \"review\", \"what is missing\", \"is it complete\" and every \"which ... have no / are "
-                   "not ...\" question about these (e.g. capabilities without a scenario, functions not allocated): use "
+                   "not ...\" question about these (e.g. capabilities without a scenario, functions not allocated, "
+                   "which chains are broken): use "
                    "it instead of walking the tree.")
 
     def review(self, puppet: Puppet, layer: str | None, under: str | None) -> dict:
@@ -305,9 +307,29 @@ def review(puppet: Puppet, layer: str | None, under: str | None) -> dict:
         exs = []
 
     finding("elements without a description", [o for o in caps + leaves + comps if not _described(o)])
+
+    # functional chains (and OA processes) a scenario could not be made of faithfully: the converter's findings
+    from benchwrap import chain_scenario
+
+    chains = [h for h in puppet("GET", "/search", q="", type="FunctionalChain", limit=500).get("results") or []
+              if h.get("layer") == LAYERS[key]]
+    chains = [o for o in pool.map(lambda h: puppet("GET", "/object", id=h["id"]), chains) if o.get("id") and in_scope(o)]
+
+    def chain_errors(o: dict) -> list[str]:
+        try:
+            r = chain_scenario.convert(puppet, o["id"], check=False)
+        except Exception:  # noqa: BLE001 - a chain that cannot be read is not this check's finding
+            return []
+        return [f["check"] for f in r["findings"] if f["severity"] == "error"]
+
+    broken = [(o, e) for o, e in zip(chains, pool.map(chain_errors, chains)) if e]
+    finding("functional chains with errors (empty, broken up, a function no component performs, a split without "
+            "its join)", [o for o, _ in broken],
+            "chain_to_scenario on one of them lists what is wrong and how to fix it" if broken else "")
     pool.shutdown(wait=False)
     return {"layer": LAYER_NAMES[key], **({"scope": scope.get("name")} if scope else {}),
-            "checked": {word: len(fns), "capabilities": len(caps), "components": len(comps), "exchanges": len(exs)},
+            "checked": {word: len(fns), "capabilities": len(caps), "components": len(comps), "exchanges": len(exs),
+                        "functional chains": len(chains)},
             "findings": findings or "no findings",
             "passed": passed,
             "how": "findings list the elements by name (up to 40 each; find_elements gives an id for a plan); "

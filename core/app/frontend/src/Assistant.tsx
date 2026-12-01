@@ -2,9 +2,9 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, CircleAlert, CircleStop, Eye, EyeOff, ListChecks, Loader, Pencil, Send, Sparkles, X } from 'lucide-react'
-import { api, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified, type ScenarioItem, type WorkflowOffer, type WorkflowView } from './api'
+import { api, type ChainCheck, type AgentApplied, type AgentNeeds, type AgentPlanResult, type AgentStep, type AgentVerified, type ScenarioItem, type WorkflowOffer, type WorkflowView } from './api'
 import { nextStage, OfferCard, WorkflowPanel } from './Workflow'
 import { useTool } from './tool'
 
@@ -491,6 +491,7 @@ export function Assistant({ diagram, diagramName, seen, selectedId, selectedName
           ) : e.kind === 'answer' ? (
             <div key={i} className="msg bot answer">
               <AnswerText text={e.text} elements={e.res.kind === 'answer' ? e.res.elements : undefined} onSelect={onSelect} />
+              {e.res.kind === 'answer' && e.res.chain_check && <ChainCheckList c={e.res.chain_check} onSelect={onSelect} />}
               <Trace res={e.res} />
             </div>
           ) : e.kind === 'error' ? (
@@ -504,9 +505,17 @@ export function Assistant({ diagram, diagramName, seen, selectedId, selectedName
               {!e.alongside && <Trace res={e.res} />}
             </OfferCard>
           ) : e.kind === 'confirm' ? (
-            <ConfirmCard key={i} e={e} onConfirm={() => confirm(i)} />
+            <Fragment key={i}>
+              <ConfirmCard e={e} onConfirm={() => confirm(i)} />
+              {e.res.kind === 'confirm' && e.res.chain_check && <ChainCheckList c={e.res.chain_check} onSelect={onSelect} />}
+            </Fragment>
           ) : (
-            <PlanCard key={i} e={e} onApprove={() => approve(i)} onReject={(c) => reject(i, c)} onSelect={onSelect} onOpenDiagram={onOpenDiagram} />
+            <Fragment key={i}>
+              {e.res.kind === 'plan' && e.res.chain_check && e.res.chain_check.findings.some((f) => f.severity !== 'info') && (
+                <ChainCheckList c={e.res.chain_check} onSelect={onSelect} />
+              )}
+              <PlanCard e={e} onApprove={() => approve(i)} onReject={(c) => reject(i, c)} onSelect={onSelect} onOpenDiagram={onOpenDiagram} />
+            </Fragment>
           ),
         )}
         {busy && (
@@ -570,6 +579,43 @@ export function Assistant({ diagram, diagramName, seen, selectedId, selectedName
           <Send size={14} />
         </button>
       </div>
+    </div>
+  )
+}
+
+/** The chain check's findings (chain_to_scenario), as the backend found them: errors open, the rest folded. */
+function ChainCheckList({ c, onSelect }: { c: ChainCheck; onSelect: (id: string) => void }) {
+  const [open, setOpen] = useState(() => c.findings.some((f) => f.severity === 'error'))
+  if (!c.findings.length) return <div className="chain-check ok small">Chain “{c.chain}”: nothing to fix.</div>
+  const n = (s: string) => c.findings.filter((f) => f.severity === s).length
+  const counts = [['error', 'to fix'], ['warning', 'to check'], ['info', 'notes']].filter(([s]) => n(s)).map(([s, w]) => `${n(s)} ${w}`)
+  return (
+    <div className="chain-check small">
+      <button className="chain-check-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Chain check “{c.chain}”: {counts.join(' · ')}
+      </button>
+      {open && (
+        <ul>
+          {c.findings.map((f, k) => (
+            <li key={k} className={f.severity}>
+              <b>{f.check}</b>
+              {f.elements.length > 0 && ': '}
+              {f.elements.slice(0, 6).map((name, j) => (
+                <span key={j}>
+                  {j > 0 && ', '}
+                  {c.ids?.[name] ? (
+                    <button className="link element" onClick={() => onSelect(c.ids![name])}>{name}</button>
+                  ) : (
+                    name
+                  )}
+                </span>
+              ))}
+              {f.elements.length > 6 && ` and ${f.elements.length - 6} more`}
+              {f.suggestion && <div className="muted">→ {f.suggestion}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
