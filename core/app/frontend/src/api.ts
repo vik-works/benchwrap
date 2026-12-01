@@ -127,7 +127,7 @@ export type ToolTargets = { tool: string; kind: string; source: string | null; t
 
 export type DialogItem = { id: string; name: string | null; type: string; icon?: string | null }
 export type Interaction =
-  | { type: 'dialog'; dialog: string; title: string; available: DialogItem[]; shown: DialogItem[]; action: string; moved?: string[] }
+  | { type: 'dialog'; dialog: string; title: string; available: DialogItem[]; shown?: DialogItem[]; action: string; moved?: string[]; picked?: string[] }
   | { type: 'callback' | 'capella-confirm'; question: string; detail: string | null; answer: unknown }
 
 export type ToolResult = {
