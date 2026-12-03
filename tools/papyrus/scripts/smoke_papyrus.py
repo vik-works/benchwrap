@@ -262,6 +262,11 @@ seq = call("/changes", {"since": -1})["seq"]
 nd = call("/createDiagram", {**M, "id": rootItem["id"], "kind": next(n for n in names if "Block Definition" in n),
                              "name": "Smoke BDD"}, method="POST")
 keys(nd, ["uid", "name", "kind", "ms", "elements"], "/createDiagram")
+dt = call("/dropTargets", {**M, "uid": nd["uid"], "id": target["id"]})
+check(dt["targets"] == [""], f"/dropTargets: a block onto an empty BDD's background only: {dt['targets']}")
+check(call("/dropTargets", {**M, "uid": nd["uid"], "element": "x"})["targets"] == [],
+      "/dropTargets element= (moving a view into a container): none")
+check(call("/changes", {"since": -1})["seq"] == seq + 1, "/dropTargets changes nothing (only createDiagram's entry)")
 dr = call("/drop", {**M, "uid": nd["uid"], "id": target["id"], "target": "", "x": 120, "y": 90}, method="POST")
 keys(dr, ["op", "executed", "added", "removed"], "/drop")
 mpd = call("/svgmap", {**M, "uid": nd["uid"]})

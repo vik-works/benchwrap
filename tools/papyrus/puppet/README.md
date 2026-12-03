@@ -99,9 +99,12 @@ changes map to their diagram's uid. Read-only routes are not published.
   DiagramEditor.tsx:130.
 - `/move`: no pinning (Papyrus has none), so `pinned` is always `[]`; edges are re-anchored by GMF, not by the request.
 - `/drop`: only model elements (`id`); moving an existing view into another container (`element=`) is refused (400).
+- `/dropTargets`: for a model element (`id`), the background (`""`) and the shapes where Papyrus' drop would show it
+  (its owner's shape, or a part typed by its owner), asked of the edit parts without executing; drops Papyrus accepts
+  that change the model instead (a Block on a part re-types the part) are left out. `element=`: always `[]`.
 - `/tool`: the IBD "Part" tool asks for the part's type in a dialog; headless, the dialog is cancelled and the tool
   does nothing (the response lists the dialog in `interactions`). Create the property with `/create` and drop it.
-- Not implemented: `/notation`, `/layout`, `/route`, `/autoRoute`, `/pin`, `/toolTargets`, `/dropTargets`,
+- Not implemented: `/notation`, `/layout`, `/route`, `/autoRoute`, `/pin`, `/toolTargets`,
   `/reconnect*`, `/directEdit`, notes, `/filters`, `/treeFilters`, `/file`, and the Capella-only routes.
 
 ## Internal or fragile touchpoints
