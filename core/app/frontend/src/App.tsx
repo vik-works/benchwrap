@@ -27,7 +27,7 @@ import { apiUrl, lobbyApi, lobbyRoot, modelId, onInstanceState, parked, setInsta
 import { Lobby } from './Lobby'
 import { Legal, legalHref, useLegalHash } from './Legal'
 import { ReportIssue } from './ReportIssue'
-import { InstanceNotice, keptTime, resumedAt, resumedHint, useKept, useResumedAt } from './InstanceNotice'
+import { InstanceNotice, keptTime, resumedAt, resumedHint, useKept, useNewerBuild, useResumedAt } from './InstanceNotice'
 import { APP_VERSION } from './version'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
@@ -1418,6 +1418,7 @@ function NameDialog({ onDone }: { onDone: (name: string) => void }) {
 function InstanceDown({ state }: { state: string }) {
   const [starting, setStarting] = useState<string | null>(null)
   const kept = useKept(state)
+  const newer = useNewerBuild(state)
   const restart = async () => {
     setStarting('starting…')
     try {
@@ -1457,6 +1458,7 @@ function InstanceDown({ state }: { state: string }) {
         <button onClick={() => void restart()}>Start it again</button>
       )}
       {starting === 'starting…' && <Loader2 size={14} className="spin" />}
+      {newer && <button onClick={() => location.reload()}>Reload (newer version)</button>}
       <a href={lobbyRoot}>Back to the lobby</a>
     </div>
   )
