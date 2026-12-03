@@ -140,7 +140,14 @@ class Activity(unittest.TestCase):
         return out.getvalue(), html_path.read_text()
 
     def full(self):
-        return self.run_tool("--caddy-log", str(self.tmp / "access.jsonl"),
+        (self.tmp / "egress.txt").write_text(
+            "2026-11-23T10:00:00+00:00 host kernel: benchwrap-egress-drop: IN= OUT=eth0 SRC=10.0.0.2 DST=203.0.113.53 "
+            "LEN=60 PROTO=UDP SPT=40000 DPT=53 LEN=40 UID=1003\n"
+            "2026-11-23T10:00:01+00:00 host kernel: benchwrap-egress-drop: IN= OUT=eth0 SRC=10.0.0.2 DST=203.0.113.53 "
+            "LEN=60 PROTO=UDP SPT=40001 DPT=53 LEN=40 UID=1003\n"
+            "2026-11-24T10:00:00+00:00 host kernel: benchwrap-egress-drop: IN= OUT=lo DST=127.0.0.1 PROTO=TCP DPT=22\n")
+        return self.run_tool("--egress-file", str(self.tmp / "egress.txt"),
+                             "--caddy-log", str(self.tmp / "access.jsonl"),
                              "--journal-file", str(self.tmp / "journal.txt"),
                              "--reporter-file", str(self.tmp / "missing-reporter.txt"),
                              "--nft-file", str(self.tmp / "missing-nft.txt"), "--state", str(self.tmp / "state"))
@@ -195,6 +202,8 @@ class Activity(unittest.TestCase):
         self.assertIn("KeyError", text)
         self.assertIn("rate limited (429): 1", text)
         self.assertIn("PROPFIND /.env", text)
+        self.assertIn("egress drops logged in the period (rate-limited): 2", text)  # the third is after the period
+        self.assertRegex(text, r"203\.0\.113\.53\s+UDP\s+53\s+eth0\s+2")
         self.assertIn("Set name of LF", text)
         self.assertIn("2001:db8:1::/48", page)
         for ip in FULL_IPS:  # never a full address, in the text or the page
@@ -207,8 +216,10 @@ class Activity(unittest.TestCase):
         text, page = self.run_tool("--caddy-log", str(self.tmp / "nope.log"),
                                    "--journal-file", str(self.tmp / "nope.txt"),
                                    "--reporter-file", str(self.tmp / "nope2.txt"),
-                                   "--nft-file", str(self.tmp / "nope3.txt"), "--state", str(self.tmp / "nostate"))
-        for name in ("caddy access log", "lobby journal", "lobby state", "nftables counter", "reporter journal"):
+                                   "--nft-file", str(self.tmp / "nope3.txt"), "--state", str(self.tmp / "nostate"),
+                                   "--egress-file", str(self.tmp / "nope4.txt"))
+        for name in ("caddy access log", "lobby journal", "lobby state", "nftables counter", "reporter journal",
+                     "egress drop log"):
             self.assertRegex(text, rf"{name}: not available")
         self.assertIn("people: 0", text)
         self.assertIn("<h2>Visitors</h2>", page)
