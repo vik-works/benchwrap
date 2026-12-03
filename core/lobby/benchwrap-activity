@@ -14,7 +14,8 @@ with --html, one self-contained page (inline CSS, light/dark, no scripts).
 Sources (each optional; a missing one is reported as "not available"): Caddy's access log (root/caddy only; JSON
 lines, rotated .gz included), the lobby's journal (journalctl _UID=benchwrap, -o short-iso; also the puppets' lines),
 the lobby state (logs/<id>/requests-*.jsonl, changes-*.txt, <id>-backend.log*, sessions.json), the egress firewall's
-drop counter, the reporter relay's journal and giq's usage for the app. IP addresses appear only cut to /24 or /48.
+drop counter and its log (kernel lines "benchwrap-egress-drop: ...", rate-limited), the reporter relay's journal
+and giq's usage for the app. IP addresses appear only cut to /24 or /48.
 Python 3.13 standard library only.
 """
 
@@ -301,6 +302,21 @@ def read_nft(file: str | None, src: Sources) -> list[list]:
     return [[cut(re.sub(r"\s*counter.*", "", line.strip()), 60) or "drop", int(p), int(b)]
             for line in text.splitlines() if (m := re.search(r"counter packets (\d+) bytes (\d+)", line))
             for p, b in [m.groups()]]
+
+
+EGRESS_PREFIX = "benchwrap-egress-drop:"
+
+
+def read_egress(lines, lo: float, hi: float) -> Counter:
+    """The egress firewall's logged drops (kernel log, rate-limited) by destination: (DST, PROTO, DPT, OUT) -> count.
+    Where the service account tried to go; these are no visitors' addresses, so they stay whole."""
+    out: Counter = Counter()
+    for line in lines:
+        if EGRESS_PREFIX not in line or (t := line_time(line)) is None or not lo <= t < hi:
+            continue
+        f = dict(re.findall(r"\b([A-Z]+)=(\S*)", line.split(EGRESS_PREFIX, 1)[1]))
+        out[(f.get("DST", "?"), f.get("PROTO", "?"), f.get("DPT", "-"), f.get("OUT") or "-")] += 1
+    return out
 
 
 def read_reporter(lines) -> dict:
@@ -662,6 +678,9 @@ def build(a: argparse.Namespace, lo: float, hi: float) -> tuple[list, Sources]:
               cut("; ".join(e.get("guard") or []) or e.get("refused"), 140)]
              for e in rlog if e.get("guard") or e.get("refused")]
     nft = read_nft(a.nft_file, src)
+    kcmd = ["journalctl", "-k", "--grep", EGRESS_PREFIX, "--since", since, "--until", until, "-o", "short-iso",
+            "--no-pager", "-q"]
+    egress = read_egress(journal_lines(a.egress_file, kcmd, "egress drop log", src), lo, hi)
     rep = [("relay counts", ", ".join(f"{k} {n}" for k, n in R["counts"].items()) or "-"),
            ("relay failures", ", ".join(f"{k} ({n})" for k, n in R["failures"].most_common()) or "-"),
            ("reporter exits", R["exits"]),
@@ -674,7 +693,10 @@ def build(a: argparse.Namespace, lo: float, hi: float) -> tuple[list, Sources]:
                 ("rate limited (429)", sum(limited.values())),
                 ("joins refused", ", ".join(f"{k} {n}" for k, n in L["refused"].most_common()) or "-"),
                 ("egress drops (benchwrap uid, since the counter's load)",
-                 ", ".join(f"{p} packets / {b} bytes" for _, p, b in nft) or "-"), *rep]),
+                 ", ".join(f"{p} packets / {b} bytes" for _, p, b in nft) or "-"),
+                ("egress drops logged in the period (rate-limited)", sum(egress.values()) or "-"), *rep]),
+        ("table", ["egress dropped to", "proto", "port", "via", "count"],
+         [[*k, n] for k, n in egress.most_common(20)]),
         ("table", ["path outside /benchwrap/", "count"], [[k, n] for k, n in outside.most_common(30)]),
         ("table", ["unusual method or path", "count"], [[k, n] for k, n in odd.most_common(30)]),
         ("table", ["429 on", "count"], [[k, n] for k, n in limited.most_common()]),
@@ -769,6 +791,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--journal-file", help="lobby journal as text (default: journalctl _UID=<benchwrap>)")
     ap.add_argument("--reporter-file", help="reporter journal as text (default: journalctl -u benchwrap-reporter)")
     ap.add_argument("--nft-file", help="`nft list table inet benchwrap_egress` output (default: run nft)")
+    ap.add_argument("--egress-file", help="the egress firewall's drop log as text (default: journalctl -k --grep "
+                    f"{EGRESS_PREFIX!r})")
     ap.add_argument("--state", default="/home/benchwrap/state", help="lobby state dir (default: %(default)s)")
     ap.add_argument("--user", default="benchwrap", help="service account (default: %(default)s)")
     ap.add_argument("--giq", default="", help="base URL of a giq inference server for the assistant's usage "
