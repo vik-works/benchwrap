@@ -215,6 +215,55 @@ final class EditOps {
         "interactions", Ui.drainEvents());
   }
 
+  /**
+   * /dropTargets for a model element dragged from the tree ({@code id}): where a /drop of it would work, asked of the
+   * edit parts the drop itself uses (a {@link DropObjectsRequest} per shape's compartment, and the background, whose
+   * command is built and checked but never executed). "" = the diagram background, else the shapes' view uids.
+   * A shape counts only when the drop shows the element in it: the shape is its owner's (or, for a part, the part's
+   * type owns it). Papyrus also accepts drops that change the model instead (a Block dropped on a part re-types the
+   * part and shows nothing), which a drag from the tree must not do unasked.
+   */
+  static Object dropTargetsRoute(String di, String uid, String id) {
+    ModelService.Session s = ModelService.session(di);
+    Diagram d = ModelService.diagram(s, uid);
+    EObject e = ModelService.find(s, id);
+    long t = System.nanoTime();
+    List<String> targets = RenderOps.withEditParts(s, d, (dep, gen) -> {
+      List<String> out = new ArrayList<>();
+      if (accepts(dep, e)) {
+        out.add("");
+      }
+      DiagramOps.primaryViews(d).forEach((u, v) -> {
+        Object ep = dep.getViewer().getEditPartRegistry().get(v);
+        if (ep instanceof ShapeEditPart && shows(v, e) && accepts(compartment((EditPart) ep), e)) {
+          out.add(u);
+        }
+      });
+      return out;
+    });
+    return Json.obj("id", id, "targets", targets, "ms", (System.nanoTime() - t) / 1_000_000);
+  }
+
+  /** Whether shape v stands for what owns e: its own element, or the type of the part it shows. */
+  private static boolean shows(View v, EObject e) {
+    EObject in = v.getElement();
+    EObject owner = e.eContainer();
+    return in != null && owner != null && (in == owner
+        || in instanceof org.eclipse.uml2.uml.TypedElement && ((org.eclipse.uml2.uml.TypedElement) in).getType() == owner);
+  }
+
+  private static boolean accepts(EditPart target, EObject e) {
+    DropObjectsRequest req = new DropObjectsRequest();
+    req.setObjects(List.of(e));
+    req.setLocation(new Point(40, 40));
+    try {
+      Command c = target.getCommand(req);
+      return c != null && c.canExecute();
+    } catch (RuntimeException ex) { // an edit policy that cannot answer for this element: not a target
+      return false;
+    }
+  }
+
   /** What the palette's connection tool does: create the relationship and its edge between two shapes. */
   static void connect(ModelService.Session s, Diagram d, String typeId, EObject from, EObject to) {
     IElementType t = ElementTypeRegistry.getInstance().getType(typeId);

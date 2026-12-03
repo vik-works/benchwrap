@@ -204,6 +204,10 @@ final class PuppetServer implements Tool {
     routes.put("/diagram", createDiagram); // the spike's name
     routes.put("/palette", r -> Ui.call(() -> PaletteOps.palette(r.model(), r.req("uid"))));
     routes.put("/tool", r -> Ui.call(() -> PaletteOps.apply(r.model(), r.req("uid"), r.req("tool"), r.q)));
+    routes.put("/dropTargets", r -> r.q.get("id") == null
+        // moving a view into another container is not supported (/drop refuses element=): nowhere to go
+        ? Json.obj("element", r.req("element"), "targets", List.of(), "ms", 0)
+        : Ui.call(() -> EditOps.dropTargetsRoute(r.model(), r.req("uid"), r.req("id"))));
     routes.put("/drop", r -> {
       if (r.q.get("element") != null && r.q.get("id") == null && r.q.get("elements") == null) {
         throw new IllegalArgumentException("moving a view into another container (element=) is not supported");
