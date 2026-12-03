@@ -196,3 +196,35 @@ export function useKept(down: string | null): Described["kept"] | null {
 }
 
 export { time as keptTime };
+
+const BUILD_CHECK_MS = 5 * 60000;
+/** the bundle this page runs (Vite names it by its content: index-<hash>.js) */
+const bundleOf = (html: string) => html.match(/assets\/index-[\w-]+\.js/)?.[0] ?? null;
+const ownBundle = () =>
+  bundleOf(document.querySelector<HTMLScriptElement>('script[type="module"][src*="assets/index-"]')?.src ?? "");
+
+/**
+ * While the instance is stopped: whether the lobby serves a newer build than this page runs (checked every 5 min).
+ * A tab left open for days otherwise keeps old code, polls included (one opened before polls were parked sent 1,500
+ * requests over five days). A hidden tab reloads by itself, since a stopped instance has nothing to lose; a visible one is told.
+ */
+export function useNewerBuild(down: string | null): boolean {
+  const [newer, setNewer] = useState(false);
+  useEffect(() => {
+    const own = ownBundle();
+    if (!down || !modelId || !own) return;
+    const check = () =>
+      fetch(location.pathname, { cache: "no-store" })
+        .then((r) => (r.ok ? r.text() : ""))
+        .then((html) => {
+          const served = bundleOf(html);
+          if (!served || served === own) return;
+          if (document.hidden) location.reload();
+          else setNewer(true);
+        })
+        .catch(() => {});
+    const t = window.setInterval(check, BUILD_CHECK_MS);
+    return () => window.clearInterval(t);
+  }, [down]);
+  return newer;
+}

@@ -41,8 +41,8 @@ export function setInstanceState(state: string | null) {
   listeners.forEach((f) => f(state))
 }
 
-/** the lobby's background routes (polls, heartbeats, the change feed): what a tab sends on its own */
-const BACKGROUND = ['/api/presence', '/api/lock', '/api/agent', '/api/status', '/api/events']
+/** the lobby's background routes (polls, heartbeats, the change feed, the pointer for others): what a tab sends on its own */
+const BACKGROUND = ['/api/presence', '/api/lock', '/api/agent', '/api/status', '/api/events', '/api/cursor']
 let lastProbe = 0
 
 /**
