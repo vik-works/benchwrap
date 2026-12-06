@@ -33,7 +33,7 @@ final class PuppetServer implements Tool {
   /** What actually works here (the /capabilities contract agreed with the app). */
   static final List<String> FEATURES = List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes",
       "move", "delete", "creatable", "createDiagram", "drop", "palette", "resources", "notation", "layout", "route",
-      "menus", "stmTexts");
+      "menus", "stmTexts", "sequenceViews");
   /** Routes whose transactions are consequences, never published as changes (and folded into the undo step before). */
   static final Set<String> READ_ONLY = Set.of("/palette", "/search", "/svg", "/svgmap", "/notation", "/tree", "/object",
       "/diagrams", "/icon", "/models", "/stats", "/health", "/save", "/changes", "/capabilities", "/creatable",
@@ -219,6 +219,11 @@ final class PuppetServer implements Tool {
         return Ui.call(() -> StmTextOps.post(r.model(), r.req("id"), body));
       }
       return Ui.call(() -> StmTextOps.get(r.model(), r.req("id")));
+    });
+    // sequence diagrams: show an Interaction's existing lifelines, fragments and messages where asked (SequenceOps)
+    routes.put("/sequenceViews", r -> {
+      String body = r.body();
+      return Ui.call(() -> SequenceOps.views(r.model(), r.req("uid"), body));
     });
     routes.put("/palette", r -> Ui.call(() -> PaletteOps.palette(r.model(), r.req("uid"))));
     routes.put("/tool", r -> Ui.call(() -> PaletteOps.apply(r.model(), r.req("uid"), r.req("tool"), r.q)));
