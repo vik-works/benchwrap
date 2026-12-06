@@ -71,12 +71,14 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `POST /tool?uid&tool` + `container?, x, y` or `source, target`; `name?` | ToolResult |
 | `GET /menu?where=tree\|diagram&target[&uid]` | `{ms, items:[{sep?, label, enabled, mode, icon, id?, children?}]}` (Capella's shape; see "Context menu" below); `target` = element or diagram uid (tree) or view uid (diagram) |
 | `POST /menuRun?where&target[&uid]` body `{path:[label,…], value?}` | `{changed, created:[id], selection:[id], text:null, interactions}`; only items of mode `run`, `rename` (`value` = the new name) and `newDiagram` (`value` = optional name) run here |
+| `GET /stmTexts?id` | a state machine Transition's or State's texts with their references, and the names usable in them (feature `stmTexts`, see "State machine texts" below) |
+| `POST /stmTexts?id` body `{trigger?, guard?, effect?, entry?, do?, exit?}` | edits those texts in one undo step; answers like `GET` (without `candidates`) plus `changed:[part]`, `noop`, `ms` |
 | `GET /stack` | debug: the undo history with the route that pushed each operation |
 | `GET /resources` | the model as a federation of files: `{model, resources:[{uri, path, name, kind, readOnly, dirty, roots:[{id,name,type,icon}], rootCount, parent?}]}`; `kind` = `model` (the .di's .uml), `fragment` (a controlled package, `parent` = the file it was controlled from), `import` (another workspace .uml the model references; `parent` = its model for a fragment of an import), `profile`, `library` (pathmap/plugin), `diagrams` (.notation/.di, `parent` = their .uml); `readOnly` = the editing domain's answer (Papyrus' read-only handlers) |
 | `POST /sample?dir[&name][&federation=false]` | builds the SysML demo model (spike route); unless `federation=false`, also (idempotently, also on an existing model) a package `Interfaces`, a package `Subsystems` controlled into `Subsystems.uml/.notation/.di`, and a second root model `Fleet` in the project that imports `Interfaces` and types a part by `Vehicle` |
 
 `features` advertised: `tree, object, search, diagrams, svg, set, undo, changes, move, delete, creatable,
-createDiagram, drop, palette, resources, notation, layout, route, menus`.
+createDiagram, drop, palette, resources, notation, layout, route, menus, stmTexts`.
 
 ### Context menu (`menus`)
 
@@ -222,6 +224,48 @@ figures' fonts, which the SVG export hands to AWT by name (AWT knows no alias an
 - Texts are still centred in States (Papyrus' `CenteredWrappedLabel`) and use Papyrus' composition (`/entry …`, not
   the PDFs' `Entry/…`). A State drawn at the PDF's size can be too small for the monospaced runs (they are wider
   than Arimo): the text is clipped at the State's bottom, as Papyrus clips any overflowing text.
+
+### State machine texts (`stmTexts`, `StmTextOps`)
+
+What the app's "Transition" / "State" section of the properties edits: a Transition's trigger, guard and effect, a
+State's entry, do and exit, as texts with live references (DB InfraGO's TextReferences, see "State machine label
+colours"). One route, by method (the only one here that looks at it): `GET` reads, `POST` writes.
+
+- `GET /stmTexts?id=<Transition>` → `{kind:"transition", id, source, target (refs {id,name,type,icon}), internal,
+  readOnly, trigger:{kind: change|signal|time|call|other|none, text, refs, host, event?, more}, guard:{text, refs,
+  host}, effect:{text, refs, host}, candidates}`; `refs` = `[{start, length, id, name, type}]` (`id` null and `uri`
+  set for a reference that no longer resolves), `host` = the element holding the text (its annotation), `more` = triggers
+  after the first (only the first is shown). A State: `{kind:"state", id, name, readOnly, entry, do, exit, internal:
+  [transition as above without kind], candidates}`; internal transitions = kind internal, source the state, in its
+  region or its own regions.
+- `candidates`: `[{id, name, metaclass, type, scope: block|signal|external}]`, sorted by name: the attributes and
+  operations (inherited too) of the state machine's context (the block whose classifier behaviour or owned behaviour it
+  is), every Signal of the workspace's .uml files, and every named element inside a package named `External` (the
+  EULYNX models' stand-ins for other documents).
+- `POST /stmTexts?id` body: any of `trigger`, `guard`, `effect` (Transition) or `entry`, `do`, `exit` (State), each
+  `{text, refs:[{start, length, id}], kind?}` (trigger `kind`: `change`, `signal`, `none`; default: `signal` when the
+  text is one reference to a Signal, else `change`). The text is trimmed; a reference whose range is not exactly its
+  element's name is dropped (the plugin's rule for stale references); overlaps are dropped. Only parts whose text or
+  references differ are written; none: `noop`. Everything else is one `RecordingCommand` on the model's stack (one
+  change-feed entry, attributed to the request's user, summary "Edit guard of transition A → B"; `/undo`, `/undoMine`
+  revert it). Read-only resources: 403.
+- How the UML is written (as the EULYNX models hold it): change trigger = a `ChangeEvent` in the transition's nearest
+  package, named `when(<expr>)`, whose change expression is an `OpaqueExpression` with body 0 = the expression
+  (language `EULYNX`) and body 1 = `when( <expr> )` (language `Natural Language`); an event of that package with the
+  same expression is reused. Signal trigger = a `SignalEvent` of the signal (reused per package). The transition keeps
+  its first `Trigger` (its event re-pointed), further triggers go; old events nothing references any more are deleted
+  (as the plugin's TransitionContentEditor does). Guard = a `Constraint` owned by the transition (`ownedRule`, set as
+  `guard`) with an `OpaqueExpression` specification (body 0, language `EULYNX`). Effect, entry, do, exit =
+  `OpaqueBehavior`s (body 0, language `EULYNX`; new ones named `entry`, `doActivity`, `exit`). An empty text removes
+  the part (trigger, constraint, behaviour).
+- References: each host (the change expression, the guard's specification, the behaviour) gets the annotation in the
+  plugin's format: source `com.eulynx.papyrus.statemachine.labels.textReferences`, detail `text` (a copy of the text),
+  detail `refs` (lines `start:length:uri`, sorted, the URI as `EcoreUtil.getURI` gives it, e.g.
+  `platform:/resource/LightSignal/LightSignal.uml#_KAZh…`); no references: no annotation. A signal trigger has none
+  (its signal is the reference). The labels re-render coloured from it.
+- Change feed: a change inside a Transition's or State's texts (guard, effect, triggers, entry/do/exit, their
+  annotations) also lists that Transition or State in `objects` (feature: the part's containment, e.g. `ownedRule`),
+  so its version moves and a diagram showing it re-renders.
 
 ### Change feed
 

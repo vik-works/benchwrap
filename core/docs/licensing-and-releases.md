@@ -9,10 +9,10 @@ SPDX-License-Identifier: Apache-2.0
 benchwrap's licence is the Apache License 2.0 (`LICENSE`, `NOTICE`); every file says who holds it and under
 which licence, following [REUSE](https://reuse.software) (`reuse lint`). A handful of the web frontend's build
 configuration files come from the Vite project template and stay under MIT with their own copyright: `REUSE.toml`
-lists them, and they never get our header. One source file of the Papyrus puppet, `WrapGuardLabelEditPart.java` (a
-transition label that wraps to a width stored on its view), is adapted from DB InfraGO's EULYNX Papyrus plugin
-(Apache-2.0): it keeps their copyright line next to ours and says what was changed, `REUSE.toml` names both holders, and
-`NOTICE` reproduces their notice.
+lists them, and they never get our header. Some source files of the Papyrus puppet are adapted from DB InfraGO's EULYNX
+Papyrus plugin (Apache-2.0): `WrapGuardLabelEditPart.java` (a transition label that wraps to a width stored on its view)
+and `TextReferences.java` (reading and writing the text references annotation). Each keeps their copyright line next to
+ours and says what was changed, `REUSE.toml` names both holders, and `NOTICE` reproduces their notice.
 
 Apart from these, the repository contains no third-party software and no models: Eclipse Capella (`vendor/`) and the sample model
 (`models/`) are installed locally and ignored by git. The pre-commit guard (`core/scripts/check_third_party.py`) refuses
