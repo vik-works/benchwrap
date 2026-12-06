@@ -63,7 +63,11 @@ PUBLIC_AGENT = os.environ.get("BENCHWRAP_PUBLIC_AGENT", "").strip().lower() in (
 ASSISTANT = not PUBLIC or PUBLIC_AGENT
 
 app = FastAPI(title="BenchWrap backend", **({"docs_url": None, "redoc_url": None, "openapi_url": None} if PUBLIC else {}))
-client = httpx.Client(base_url=PUPPET, timeout=120)
+# No keep-alive to the puppet: its HTTP server (the JDK's) writes a response in two small writes without TCP_NODELAY,
+# so on a reused connection the second waits for the client's delayed ACK, ~40 ms per request (measured on Linux:
+# 40 ms with keep-alive, under 1 ms with a new connection per request; the importer's 67 diagrams took 98 s instead of
+# 31 s). A localhost connection costs far less than that.
+client = httpx.Client(base_url=PUPPET, timeout=120, limits=httpx.Limits(max_keepalive_connections=0))
 
 # The tool-specific half (adapters/): chosen from the puppet's /capabilities, at startup or, if the puppet is not up
 # yet, on the first request that needs it.
