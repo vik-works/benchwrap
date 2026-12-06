@@ -82,7 +82,7 @@ final class ModelService {
     /** the model explorer's label provider (icons), looked up lazily */
     org.eclipse.jface.viewers.ILabelProvider labels;
     /** headless: stands in for Papyrus' ResourceUpdateService (outside changes of the files) */
-    FileWatch fileWatch;
+    final FileWatch fileWatch;
 
     Session(String di, ServicesRegistry registry, ModelSet modelSet, IEditorPart editor) throws ServiceException {
       this.di = di;
@@ -90,6 +90,7 @@ final class ModelService {
       this.modelSet = modelSet;
       this.domain = registry.getService(TransactionalEditingDomain.class);
       this.editor = editor;
+      this.fileWatch = editor == null ? FileWatch.install(this) : null;
     }
 
     CommandStack stack() {
@@ -250,9 +251,7 @@ final class ModelService {
       PuppetApplication.log("registry started with errors (UI services in headless mode): " + e.getMessage());
     }
     registerNoEditor(reg);
-    Session s = new Session(di, reg, ms, null);
-    s.fileWatch = FileWatch.install(s);
-    return s;
+    return new Session(di, reg, ms, null);
   }
 
   /**
