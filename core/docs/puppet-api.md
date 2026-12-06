@@ -337,7 +337,9 @@ matching `/scenario|sequence/i` as a sequence diagram (App.tsx:390,568).
 - `/svgmap` must be in **the SVG's pixel space**:
   - `width`/`height` equal the exported image.
   - The export uses no scaling (1 diagram unit = 1 px) and is cropped like the GMF export (content bounds + 10 px)
-    (LayoutOps.java:265-278).
+    (LayoutOps.java:265-278). The Papyrus puppet crops a diagram that has a frame (SysML diagram frame, a sequence
+    diagram's Interaction, a StateMachine) to the frame + 6 px, grown to anything visible outside it; svgmap's
+    `width`/`height`/`origin` are that same rectangle (tools/papyrus/puppet/README.md, "Cropping").
   - `origin` = the diagram coordinate of SVG (0,0). Element coordinates are `abs − origin`.
 - Every coordinate the client sends back (`/tool x,y`, `/move`, `/drop`, notes) is **absolute** = map + origin
   (DiagramView.tsx:31,298). When `origin` changes, the client pans to compensate (DiagramView.tsx:155-160).

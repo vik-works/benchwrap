@@ -50,8 +50,8 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `GET /search?q&type&limit` | `{query, type, total, scanned, results:[{id, name, type, path, layer, metaclass, icon}]}`; `type` matches metaclass, UML supertypes, stereotypes and their generals; `layer` = top-level package (or null) |
 | `GET /icon?key` | PNG, `Cache-Control: immutable`; key = first 12 hex of SHA-1 of the PNG, from Papyrus' `LabelProviderService` (SysML stereotype icons) and representation-kind icons |
 | `GET /diagrams` | `[{uid, name, kind, diagram:true, loaded:true, targetId, icon, kindId, shortKind, gmfType, gmf, ownerId, nodes, edges}]`; `kind` = representation kind name ("SysML 1.6 Block Definition Diagram") |
-| `GET /svg?uid` | GMF `DiagramSVGGenerator` export, cropped (figures + 10 px), no scaling; compartment scroll bars hidden |
-| `GET /svgmap?uid` | `{width, height, origin, elements:[MapElement]}` + `diagram`, `context`; MapElement `{uid, name, targetId, semanticId (= targetId), type, icon, depth, parent, kind: node\|port\|edge\|note, box\|points, source?, target?, metaclass, stereotypes, viewType}` |
+| `GET /svg?uid` | GMF `DiagramSVGGenerator` export, no scaling, cropped to the diagram's frame + 6 px if it has one (and grown to anything visible outside it), else to the figures + 10 px (see "Cropping"); compartment scroll bars hidden |
+| `GET /svgmap?uid` | `{width, height, origin, elements:[MapElement]}` + `diagram`, `context`; MapElement `{uid, name, targetId, semanticId (= targetId), type, icon, depth, parent, kind: node\|port\|edge\|note, box\|points, source?, target?, metaclass, stereotypes, viewType}`; `width`, `height`, `origin` = the `/svg` crop exactly; a SysML diagram frame is a `note` (viewType `PapyrusDiagramFrame`, `name` = its title), listed last |
 | `POST /set` body `{id, feature, value, baseVersion?, force?}` | `{id, feature, value, version, ms, interactions}`; 409 `{error:"conflict", conflict:{id, feature, baseVersion, version, value, by, route}}` |
 | `POST /deleteElement?id` | `{executed, interactions}` (Papyrus edit service `DestroyElementRequest`; views go with it) |
 | `POST /delete?uid&element[&fromModel=false]` | ToolResult `{op, commandLabel, undoLabel, executed, noop, ms, added, removed, semanticDelta, dirty, interactions}` |
@@ -74,12 +74,14 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `GET /stmTexts?id` | a state machine Transition's or State's texts with their references, and the names usable in them (feature `stmTexts`, see "State machine texts" below) |
 | `POST /stmTexts?id` body `{trigger?, guard?, effect?, entry?, do?, exit?}` | edits those texts in one undo step; answers like `GET` (without `candidates`) plus `changed:[part]`, `noop`, `ms` |
 | `POST /sequenceViews?uid` body `{elements:[id…], classes?:{id:[cssClass…]}, nodes?, edges?, labels?}` | shows an Interaction's existing lifelines, fragments, operands, interaction uses, comments, constraints and messages on its sequence diagram, then places them like `/layout` (keys: element ids, `"<id>:<viewType>"` for a child view or label); `{views:{id: viewUid}, shown, refused:{id: reason}, layout, ms, interactions}` (feature `sequenceViews`, see "Sequence diagrams" below) |
+| `GET /diagramFrame?uid` | the diagram's SysML frame: `{diagram, frame: {uid, title, kind, explicitTitle, bounds:[x,y,w,h]} \| null}` (feature `diagramFrame`, see "Diagram frames" below) |
+| `POST /diagramFrame?uid` body `{title?, kind?, x?, y?, w?, h?, fontName?, fontHeight?, remove?}` | adds the frame (if there is none) and sets what is given, or removes it (`remove: true`); one undo step; `{diagram, frame, created, removed, ms, interactions}` |
 | `GET /stack` | debug: the undo history with the route that pushed each operation |
 | `GET /resources` | the model as a federation of files: `{model, resources:[{uri, path, name, kind, readOnly, dirty, roots:[{id,name,type,icon}], rootCount, parent?}]}`; `kind` = `model` (the .di's .uml), `fragment` (a controlled package, `parent` = the file it was controlled from), `import` (another workspace .uml the model references; `parent` = its model for a fragment of an import), `profile`, `library` (pathmap/plugin), `diagrams` (.notation/.di, `parent` = their .uml); `readOnly` = the editing domain's answer (Papyrus' read-only handlers) |
 | `POST /sample?dir[&name][&federation=false]` | builds the SysML demo model (spike route); unless `federation=false`, also (idempotently, also on an existing model) a package `Interfaces`, a package `Subsystems` controlled into `Subsystems.uml/.notation/.di`, and a second root model `Fleet` in the project that imports `Interfaces` and types a part by `Vehicle` |
 
 `features` advertised: `tree, object, search, diagrams, svg, set, undo, changes, move, delete, creatable,
-createDiagram, drop, palette, resources, notation, layout, route, menus, stmTexts, sequenceViews`.
+createDiagram, drop, palette, resources, notation, layout, route, menus, stmTexts, sequenceViews, diagramFrame`.
 
 ### Context menu (`menus`)
 
@@ -367,6 +369,50 @@ replaced by the new views (a second step). Then, as drawn:
   grid update), then (grid fixed) `/save` growing from 1 s to past 60 s; after: 705 requests, at most 269 ms on the
   UI thread, no exception. The synthetic run: 360 requests, at most about 430 ms (a `/drop`), no exception, flat
   time per diagram; with the grid policy left alone the time per sequence diagram grows 2.75x over the 40 (fails).
+
+### Diagram frames (`diagramFrame`, `FrameOps`, `DiagramFrameEditPart`)
+
+A SysML diagram frame (a rectangle with a name tab, `stm [State Machine] … [ … ]`), as the EULYNX specifications draw
+around their diagrams, in the notation of DB InfraGO's EULYNX Papyrus plugin (`com.eulynx.papyrus.specification.frame`,
+Apache-2.0; `DiagramFrameEditPart` is adapted from it, see `NOTICE`): a notation `Shape` of type `PapyrusDiagramFrame`
+without element, with `Bounds`, a `ShapeStyle` and an EAnnotation `com.eulynx.papyrus.statemachine.labels.frameKind`
+(detail `kind`: `stm`, `bdd`, `ibd`, `uc`, …), first among the diagram's children (behind the content, so that in a
+desktop editor clicks inside the frame reach the content). A model framed here shows its frames in a desktop Papyrus
+with their plugin, and their frames show here.
+
+- Title: their plugin computes it, `<kind> [<owner metaclass or Block>] <diagram name>`. The EULYNX PDFs' titles say
+  more (`stm [State Machine] F_Control_Signal_Aspect - Behaviour [Functional Viewpoint - Subsystem Requirements -
+  Functional Entity STD 1]`), so `title` is stored in an annotation of ours on the frame view
+  (`benchwrap.papyrus.diagramFrame`, detail `title`); without it the computed title shows. Their plugin ignores it (a
+  desktop Papyrus with their plugin shows the computed title).
+- Drawing (`DiagramFrameEditPart.Figure`): the border in the line colour, a white tab with the lower right corner
+  cut, the title at 4/3 px padding in the frame's font (`ShapeStyle`, set by the project's CSS `*` rule or
+  `fontName`/`fontHeight`); the tab is as wide as the title measured the way the SVG export draws it (AWT). The body is
+  not filled.
+- `POST /diagramFrame?uid` adds the frame if there is none (default bounds: around the content, 10 px off), then sets
+  `title` (null or "" = back to the computed title), `kind`, `x, y, w, h` (absolute = its Bounds: the frame lies on
+  the diagram), `fontName`, `fontHeight`; `remove: true` deletes it. `/layout`/`/move` move and resize it like any node.
+- A state machine diagram drawn like the PDF: the frame at the PDF's outer rectangle, the StateMachine shape at the
+  same bounds, which the project's style sheet leaves without name, fill and rounded corners, so
+  its border coincides with the frame's and the tab shows the title. Sequence diagrams get no SysML frame: the
+  Interaction's frame already is one, and the PDFs draw none around their scenarios.
+
+### Cropping
+
+`/svg` and `/svgmap` crop with one function (`RenderOps.crop`), so svgmap's `width`, `height` and `origin` are the
+SVG's size and the diagram coordinate of its (0,0), always.
+
+- A diagram with a frame (top-level views of type `PapyrusDiagramFrame`, `Interaction_Shape` or
+  `StateMachine_Shape`): the frames' union + 6 px, grown to anything visible outside it: a shape, an edge or a label
+  (with text) whose figure shows and has a size. Compartments and other non-shape helpers do not count (their content
+  does).
+- Otherwise GMF's `calculateImageRectangle` (every top-level figure and connection + 10 px), as before.
+- What made the white space: GMF counts every top-level figure, painted or not. A sequence diagram has Papyrus' grid
+  compartment (`GRILLING`, `GrillingEditpart`, the helper of its grid management) as a child of the diagram; its
+  figure paints nothing in the export but `refreshVisuals` gives it the bounds (0, 0, 50, 1000), so every sequence
+  diagram was exported from (0, 0) down to y = 1010 (e.g. LS SD 2.1.1: 812×1020 px for a 772×292 frame at 20,20;
+  now 785×304). State machine diagrams lost the 10 px margin (6 now) and anything invisible outside the state
+  machine. A scenario whose postcondition note hangs below the Interaction frame keeps it (it is visible).
 
 ### Change feed
 

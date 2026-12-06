@@ -17,6 +17,12 @@ Version 2.0. Each says what was changed; REUSE.toml names both holders.
     tools/papyrus/puppet/src/benchwrap/papyrus/puppet/TextReferences.java
     (reading and writing the text references annotation;
     from their richtext/TextReferences)
+    tools/papyrus/puppet/src/benchwrap/papyrus/puppet/DiagramFrameEditPart.java
+    (the SysML diagram frame;
+    from their frame/DiagramFrameEditPart)
+    tools/papyrus/puppet/src/benchwrap/papyrus/puppet/FrameOps.java
+    (creating a diagram frame and guessing its kind;
+    from their frame/DiagramFrameInserter and AddDiagramFrameHandler)
 
 The EULYNX Papyrus Plugin's NOTICE reads:
 
