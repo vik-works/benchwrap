@@ -20,6 +20,10 @@
 #   history      git-init the copy when the source has no repository, so the backend's historian commits (default true)
 #   env          extra environment for this model's backend
 #   podman_args  extra podman run arguments (list)
+#   download     "Download model" in the workbench: the model's project as a zip (default false)
+#   importers    importer plugins offered ("New model from…", core/docs/importers.md): a list of ids, or ["all"]; the
+#                plugins must be installed in the backend's environment
+#   empty        start without a model (no source, model or project): visitors make one with an importer
 
 # environment for every backend the lobby starts (the lobby sets PUPPET_URL, PUPPET_MODEL, PUPPET_PROJECT,
 # PUPPET_MODEL_DIR and BENCHWRAP_PUBLIC=1 itself)
@@ -59,3 +63,15 @@ image = "papyrus-puppet:latest"
 source = "/srv/benchwrap/pristine/papyrus/SysMLDemo"
 model = "/SysMLDemo/SysMLDemo.di"
 memory = "2g"
+
+# A session that starts empty: visitors make a model with an importer plugin, then download it.
+# [[model]]
+# id = "from-document"
+# title = "New model from a document (Papyrus)"
+# tool = "papyrus"
+# description = "Starts empty: make a SysML model from a published specification, watch its diagrams appear."
+# image = "papyrus-puppet:latest"
+# empty = true
+# importers = ["my-importer"]
+# download = true
+# memory = "3g"
