@@ -159,7 +159,12 @@ export type Capabilities = {
 }
 
 export type Status = {
-  ok: boolean; puppet: string; tool?: string; model?: string; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing'
+  /** model: null while a session started empty (BENCHWRAP_EMPTY) has no model yet */
+  ok: boolean; puppet: string; tool?: string; model?: string | null; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing'
+  /** importers are offered (BENCHWRAP_IMPORTERS and an installed plugin for this tool): "New model from…" */
+  importers?: boolean
+  /** "Download model" (BENCHWRAP_DOWNLOAD), and a model is open */
+  download?: boolean
   /** BENCHWRAP_PUBLIC: a public sandbox, some routes are refused (403) */
   public?: boolean
   /** the modelling assistant: offered by this deployment, and its language model answering right now */
@@ -220,8 +225,48 @@ export type SetResult =
 
 export type Peer = { client: string; user: string; diagram: string | null; selection: string | null; selectionName: string | null; since: number }
 
+/** An importer's parameter (core/docs/importers.md) */
+export type ImporterParam = {
+  id: string
+  label: string
+  type: 'choice' | 'file' | 'text'
+  required: boolean
+  help?: string
+  default?: string
+  accept?: string
+  placeholder?: string
+  choices?: { value: string; label: string; description?: string }[]
+}
+export type ImporterInfo = { id: string; label: string; tool: string; description: string; params: ImporterParam[]; postOpen: boolean }
+/** One stage of an import job: phase run (the importer), open (the core: import, open, switch), post (after opening) */
+export type ImportEvent = {
+  stage: string
+  status: 'running' | 'done' | 'failed' | 'warning'
+  phase: 'run' | 'open' | 'post'
+  message?: string
+  counts?: Record<string, number | string>
+  time: number
+}
+export type ImportJob = {
+  id: string
+  importer: string
+  label: string
+  user: string | null
+  state: 'running' | 'opening' | 'post' | 'done' | 'failed' | 'cancelled'
+  events: ImportEvent[]
+  error: string | null
+  model: string | null
+  project: string | null
+  started: number
+  finished: number | null
+}
+/** an import job that has not finished yet */
+export const jobRunning = (j: ImportJob | null | undefined) => !!j && j.finished == null
+export type Importers = { importers: ImporterInfo[]; uploads: boolean; maxUpload: number; job: ImportJob | null }
+
 export type ChangeEvent =
   | { type: 'reset' }
+  | { type: 'import'; job: ImportJob }
   | { type: 'model'; model: string; previous: string | null }
   | { type: 'presence'; peers: Peer[] }
   | { type: 'locks'; locks: Lock[] }
@@ -425,6 +470,20 @@ export const api = {
   resources: () => apiFetch('/api/resources').then(json<Resources>),
   models: () => apiFetch('/api/models').then(json<{ model: string; models: RootModel[] }>),
   openModel: (model: string) => post<{ model: string; previous: string; switched: boolean }>('/api/model/open', { model }),
+  importers: () => apiFetch('/api/importers').then(json<Importers>),
+  /** start an import: the file (if any) is the request body, the other parameters go in the query */
+  startImport: async (id: string, params: Record<string, string>, file?: { param: string; file: File }) => {
+    const url = `/api/importers/${encodeURIComponent(id)}/jobs`
+    if (!file) return post<{ job: ImportJob }>(url, { params })
+    const q = new URLSearchParams({ params: JSON.stringify(params), file: file.param })
+    const r = await apiFetch(`${url}?${q}`, {
+      method: 'POST',
+      headers: { ...who(), 'Content-Type': file.file.type && file.file.type !== 'application/json' ? file.file.type : 'application/octet-stream', 'X-Upload-Name': encodeURIComponent(file.file.name) },
+      body: file.file,
+    })
+    return json<{ job: ImportJob }>(r)
+  },
+  cancelImport: () => post<{ cancelling: string }>('/api/importers/job/cancel', {}),
   treeFilters: () => apiFetch('/api/treeFilters').then(json<TreeFilter[]>),
   object: (id: string, filters?: string) =>
     apiFetch(`/api/object/${encodeURIComponent(id)}${filters !== undefined ? `?${new URLSearchParams({ filters })}` : ''}`).then(
