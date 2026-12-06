@@ -56,7 +56,7 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `POST /deleteElement?id` | `{executed, interactions}` (Papyrus edit service `DestroyElementRequest`; views go with it) |
 | `POST /delete?uid&element[&fromModel=false]` | ToolResult `{op, commandLabel, undoLabel, executed, noop, ms, added, removed, semanticDelta, dirty, interactions}` |
 | `POST /move?uid` body `{nodes:{viewUid:{x,y,w?,h?}}}` (absolute) | as `/layout` (nodes only) + `pinned:[]`; regions follow their state (see Layout) |
-| `GET /notation?uid` | `{diagram, uid, nodes:[{uid, kind: node\|port, name, visible, targetId, targetType, type, viewType, parent, border, abs[4], notation[4], frame[2]}], edges:[{uid, kind, name, targetId, targetType, viewType, source, target, routing, sourceAnchor, targetAnchor, bendpoints[[sx,sy,tx,ty]], points}], labels:[{id:"<owner>:<viewType>", uid, owner, viewType, text, offset[2], abs[4], width?, visible?}]}`; `abs`/`points` = drawn, absolute (svgmap box + `origin`); `notation` = stored Bounds (relative); `frame` = absolute origin of the Bounds' coordinate system |
+| `GET /notation?uid` | `{diagram, uid, nodes:[{uid, kind: node\|port, name (a diagram frame's: its title), visible, targetId, targetType, type, viewType, parent, border, abs[4], notation[4], frame[2]}], edges:[{uid, kind, name, targetId, targetType, viewType, source, target, routing, sourceAnchor, targetAnchor, bendpoints[[sx,sy,tx,ty]], points}], labels:[{id:"<owner>:<viewType>", uid, owner, viewType, text, offset[2], abs[4], width?, visible?}]}`; `abs`/`points` = drawn, absolute (svgmap box + `origin`); `notation` = stored Bounds (relative); `frame` = absolute origin of the Bounds' coordinate system |
 | `POST /layout?uid` body `{nodes:{viewUid:{x,y,w?,h?}}, edges:{edgeUid:{points \| bendpoints, source?, target?, routing?}}, labels:{labelId:{x?,y?,w?}}}` (absolute) | `{nodes, shifted:[], edges, portsSnapped:0, labelsMoved, unknown, ms, dirty, applied:{edges:[{uid, points, routing}], labels:[{id, uid, abs, text}]}, regions, corrected?, interactions}` |
 | `POST /route?uid`, `POST /autoRoute?uid` | body and answer as `/layout`; `/autoRoute` is auxiliary: undone together with the request before it |
 | `POST /undo` | `{undone, label, housekeeping, operations, interactions}` |
@@ -160,7 +160,9 @@ widths, label positions (against the edges as drawn).
   label view's uid. `x, y` = the drawn label's top-left. Edge labels: the `Location` offset is solved with Papyrus'
   own `PapyrusLabelHelper.offsetFromRelativeCoordinate` against the locator's reference point (what Papyrus' label
   drag policy does, incl. the text-alignment shift), with one settle pass; node labels: plain translation.
-  `w` = wrap width (only `Transition_GuardLabel`; `null` or 0 removes it): stored as the annotation of DB InfraGO's
+  `w` = wrap width (`Transition_GuardLabel` and, on sequence diagrams, the messages' name labels
+  `Message_{Synch,Asynch,Reply,Create,Delete,Lost,Found}NameLabel`, see "Sequence diagrams"; `null` or 0 removes it):
+  stored as the annotation of DB InfraGO's
   EULYNX Papyrus plugin (source `com.eulynx.papyrus.statemachine.labels.labelWidth`, detail `width`), shown by
   `WrapGuardLabelEditPart` (registered for `Transition_GuardLabel` with priority Highest), which breaks the displayed
   text at token boundaries (see "State machine label colours"; a longer unbreakable token stays wider). The guard
@@ -328,6 +330,20 @@ replaced by the new views (a second step). Then, as drawn:
   (`"<message>:Message_AsynchNameLabel"`). Arrow heads come from the CSS theme, which styles only `asynchCall`,
   `synchCall`, `reply`, create and delete: an `asynchSignal` message has none unless the project's style sheet says
   `SequenceDiagram Message[messageSort="asynchSignal"] { targetDecoration: open_arrow; }`.
+- Message labels wrap: a signal's label lists its attributes (`  Msg_X(attr: Type, …)`, far wider than the PDFs'
+  bare names), so `labels` takes a wrap width `w` for the message name labels as for a transition's guard (the EULYNX
+  plugin's `labelWidth` annotation on the label view, the same token-boundary breaks). `SequenceLabels` (edit part
+  provider, priority Highest, sequence diagrams only) subclasses Papyrus' `CustomMessageName*EditPart`s. The label's
+  figure is not its edit part's: `MessageFigure` makes a `PapyrusWrappingLabel` and hands it over (`setLabel`), and
+  Papyrus' `StereotypedElementLabelHelper` (run by `MessageLabelEditPolicy`) sets its text directly, past the edit
+  part. So `setLabel` puts a plain `ColouredLabel` (no references) in that label's place in the message figure (same
+  index and locator constraint; `MessageFigure.messageLabelFigure` re-pointed by reflection), which lays out whatever
+  text it gets with the line breaks. `/notation`'s `text` has them; the message's name and direct edit are untouched.
+- Interaction header: the Interaction's name label (`Interaction_NameLabel`) draws the SysML 1.6 header
+  `sd [Interaction] <name> [<diagram name>]` (the bracket left out when the diagram is named like the Interaction, as
+  a client may name them; the EULYNX scenario names end in their id). Only the drawn text (`SequenceLabels.InteractionHeader`):
+  notation and model are unchanged, a desktop Papyrus (with or without the EULYNX plugin) shows the plain name. A
+  header wider than the frame is cut off with "..." as Papyrus cuts any tab label.
 - Combined fragments: the operands are stacked in the fragment's compartment under a header band of 15 px, by their
   heights only (an operand's own y is ignored): give the first operand the top `fragment top + 15`. The fragment draws
   a dashed line above every operand, the first one too (just under the header), a few pixels past its right side;
@@ -394,8 +410,10 @@ with their plugin, and their frames show here.
   the diagram), `fontName`, `fontHeight`; `remove: true` deletes it. `/layout`/`/move` move and resize it like any node.
 - A state machine diagram drawn like the PDF: the frame at the PDF's outer rectangle, the StateMachine shape at the
   same bounds, which the project's style sheet leaves without name, fill and rounded corners, so
-  its border coincides with the frame's and the tab shows the title. Sequence diagrams get no SysML frame: the
-  Interaction's frame already is one, and the PDFs draw none around their scenarios.
+  its border coincides with the frame's and the tab shows the title. Block definition, internal block and use case
+  diagrams get one at the PDF's outer rectangle. Sequence diagrams get no SysML frame: the
+  Interaction's frame already is one (its tab shows the SysML header, see "Sequence diagrams"), and the PDFs draw
+  none around their scenarios.
 
 ### Cropping
 
@@ -487,6 +505,8 @@ changes map to their diagram's uid. Read-only routes are not published.
   `ForestRouter`/`OrthogonalRouter` classes (to report the drawn routing).
 - Pseudostate names: `FloatingLabelHelper`'s separator blank and `MaskManagedFloatingLabelEditPolicy` under the
   role `IndirectMaskLabelEditPolicy.INDRIRECT_MASK_MANAGED_LABEL` (replaced through GMF's editpolicyProviders).
+- Sequence labels: `CustomMessageName*EditPart`, `CustomInteractionNameEditPart` (subclassed),
+  `MessageFigure.messageLabelFigure` (private field, reflection), the label helper setting the figure's text.
 - The wrap-width annotation is the EULYNX plugin's (`com.eulynx.papyrus.statemachine.labels.labelWidth`/`width`);
   with that plugin installed in the same runtime both edit part providers claim `Transition_GuardLabel` at priority
   Highest (theirs draws the text uncoloured; which one wins is up to GMF).

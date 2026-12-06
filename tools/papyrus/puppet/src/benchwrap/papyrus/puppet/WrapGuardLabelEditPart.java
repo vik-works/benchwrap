@@ -43,6 +43,20 @@ public class WrapGuardLabelEditPart extends CustomTransitionGuardEditPart {
     super(view);
   }
 
+  /** Label view types whose edit part wraps to the stored width: this one and the sequence messages' names. */
+  static final java.util.Set<String> WRAPPABLE = java.util.Set.of(TransitionGuardEditPart.VISUAL_ID,
+      "Message_SynchNameLabel", "Message_AsynchNameLabel", "Message_ReplyNameLabel", "Message_CreateNameLabel",
+      "Message_DeleteNameLabel", "Message_LostNameLabel", "Message_FoundNameLabel");
+
+  /** Does /layout take a wrap width ({@code w}) for this label view (shown by this class or {@link SequenceLabels})? */
+  static boolean wrappable(View v) {
+    if (!WRAPPABLE.contains(v.getType())) {
+      return false;
+    }
+    return TransitionGuardEditPart.VISUAL_ID.equals(v.getType())
+        || v.getDiagram() != null && SequenceLabels.SEQUENCE_DIAGRAM.equals(v.getDiagram().getType());
+  }
+
   /** The wrap width stored on a label view, or -1. */
   public static int width(View v) {
     EAnnotation a = v == null ? null : v.getEAnnotation(SOURCE);
