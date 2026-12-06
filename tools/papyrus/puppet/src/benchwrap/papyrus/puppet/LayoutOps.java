@@ -143,8 +143,11 @@ final class LayoutOps {
     EObject t = v.getElement();
     View parent = DiagramOps.primaryParent(v);
     boolean border = ep instanceof IBorderItemEditPart;
+    // a SysML diagram frame has no element: its name is its title (as in /svgmap)
+    String name = t != null ? ModelService.name(t)
+        : DiagramFrameEditPart.VISUAL_ID.equals(v.getType()) ? DiagramFrameEditPart.title(v) : null;
     Map<String, Object> m = Json.obj("uid", ModelService.id(v), "kind", border ? "port" : "node", "name",
-        t == null ? null : ModelService.name(t), "visible", v.isVisible(), "targetId", t == null ? null : ModelService.id(t),
+        name, "visible", v.isVisible(), "targetId", t == null ? null : ModelService.id(t),
         "targetType", t == null ? null : t.eClass().getName(), "type", t == null ? null : ModelService.typeName(t),
         "viewType", v.getType(), "parent", parent == null ? null : ModelService.id(parent), "border", border);
     PrecisionRectangle abs = RenderOps.absBox(ep, layer);
@@ -808,7 +811,7 @@ final class LayoutOps {
       if (!spec.containsKey("w")) {
         return;
       }
-      if (!"Transition_GuardLabel".equals(lv.getType())) {
+      if (!WrapGuardLabelEditPart.wrappable(lv)) {
         res.unknown.add(k + " (no wrap width for " + lv.getType() + ")");
         return;
       }

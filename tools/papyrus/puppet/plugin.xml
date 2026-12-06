@@ -39,6 +39,16 @@ SPDX-License-Identifier: Apache-2.0
          </object>
       </editpartProvider>
    </extension>
+   <!-- sequence diagrams: message names that wrap to a stored width (LayoutOps /layout labels {w}), the Interaction's
+        name as a SysML header ("sd [Interaction] ..."); see SequenceLabels -->
+   <extension point="org.eclipse.gmf.runtime.diagram.ui.editpartProviders" id="sequence-labels">
+      <editpartProvider class="benchwrap.papyrus.puppet.SequenceLabels$Provider">
+         <Priority name="Highest"/>
+         <object class="org.eclipse.gmf.runtime.notation.Node" id="sequence-label-nodes">
+            <method name="getType()" value="Message_SynchNameLabel,Message_AsynchNameLabel,Message_ReplyNameLabel,Message_CreateNameLabel,Message_DeleteNameLabel,Message_LostNameLabel,Message_FoundNameLabel,Interaction_NameLabel"/>
+         </object>
+      </editpartProvider>
+   </extension>
    <!-- SysML diagram frames, the notation of DB InfraGO's EULYNX plugin; see DiagramFrameEditPart, FrameOps -->
    <extension point="org.eclipse.gmf.runtime.diagram.ui.editpartProviders" id="diagram-frame">
       <editpartProvider class="benchwrap.papyrus.puppet.DiagramFrameEditPart$Provider">
