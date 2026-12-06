@@ -66,12 +66,41 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `POST /drop?uid&id&target&x&y` | ToolResult + `placed`; `id` may be a comma list; `target` = view uid ("" = background); `x, y` absolute |
 | `GET /palette?uid` | `{diagram, sections:[{id, label, icon, tools:[{name, label, kind: node\|edge, group, enabled, icon, doc}]}]}` |
 | `POST /tool?uid&tool` + `container?, x, y` or `source, target`; `name?` | ToolResult |
+| `GET /menu?where=tree\|diagram&target[&uid]` | `{ms, items:[{sep?, label, enabled, mode, icon, id?, children?}]}` (Capella's shape; see "Context menu" below); `target` = element or diagram uid (tree) or view uid (diagram) |
+| `POST /menuRun?where&target[&uid]` body `{path:[label,…], value?}` | `{changed, created:[id], selection:[id], text:null, interactions}`; only items of mode `run`, `rename` (`value` = the new name) and `newDiagram` (`value` = optional name) run here |
 | `GET /stack` | debug: the undo history with the route that pushed each operation |
 | `GET /resources` | the model as a federation of files: `{model, resources:[{uri, path, name, kind, readOnly, dirty, roots:[{id,name,type,icon}], rootCount, parent?}]}`; `kind` = `model` (the .di's .uml), `fragment` (a controlled package, `parent` = the file it was controlled from), `import` (another workspace .uml the model references; `parent` = its model for a fragment of an import), `profile`, `library` (pathmap/plugin), `diagrams` (.notation/.di, `parent` = their .uml); `readOnly` = the editing domain's answer (Papyrus' read-only handlers) |
 | `POST /sample?dir[&name][&federation=false]` | builds the SysML demo model (spike route); unless `federation=false`, also (idempotently, also on an existing model) a package `Interfaces`, a package `Subsystems` controlled into `Subsystems.uml/.notation/.di`, and a second root model `Fleet` in the project that imports `Interfaces` and types a part by `Vehicle` |
 
 `features` advertised: `tree, object, search, diagrams, svg, set, undo, changes, move, delete, creatable,
-createDiagram, drop, palette, resources`.
+createDiagram, drop, palette, resources, menus`.
+
+### Context menu (`menus`)
+
+Papyrus' Model Explorer is a page-book view: it has a page (a tree and its popup menu) only for an active Papyrus
+multi-diagram editor, and its handlers (Delete, Rename, the creation menus) are enabled only while that view is the
+active part. The puppet's sessions are headless (no editor), so `showView` gives the explorer's empty default page and
+there is no menu to read. With `/open?editor=true` the real menu is there (tried: Navigate, New Child, New
+Relationship, SysML 1.6 Child, SysML 1.6 Relationship, UML for SysML 1.6, New Diagram, New Sirius Diagram, New Table,
+Delete, Undo/Redo, Cut/Copy/Paste, Profiles, Model refactor ▸ Rename, Import, Export, Switch Architecture …,
+Validation), but the app opens models headless. So `/menu` builds the explorer's menu from the services it is
+built from, with the same labels and order:
+
+- tree, a model element: one submenu per creation-menu root folder (`New Child` for UML, `SysML 1.6 Child`, …;
+  sub-folders nested), the same entries as `/creatable` (Papyrus' folders, filters, element types and edit-service
+  check); an element type that fits more than one containment of the parent is a submenu `As <feature>` (as
+  Papyrus' `CreationMenuFactory`), mode `run` (`/create`, `created` = the new element); `New Diagram` ▸ the kinds of
+  `/diagramKinds`, labelled by kind name, mode `newDiagram`; `Delete`, mode `delete` (the browser confirms, then
+  `/deleteElement`; disabled for a resource's root, as in Papyrus); `Rename`, mode `rename` (the browser asks for
+  the name; Papyrus opens a dialog here), set through the edit service.
+- tree, a diagram: `Delete` (mode `delete`), `Rename` (mode `rename`, sets the notation `Diagram`'s name).
+- diagram, a view of a model element: `Select in Model Explorer` (`select`), the creation submenus and `New Diagram`
+  for its element, `Delete from Diagram` (`deleteFromDiagram`), `Delete from Model` (`delete`). The background, notes
+  and comment links: no items.
+- On an element of a read-only file (an import, a profile, a library) every item is listed disabled.
+- Left out: relationships (they need a target picked in a dialog), New Sirius Diagram, New Table, cut/copy/paste,
+  navigation, validation, import/export and the other dialog-driven commands. `/menu` changes nothing (it is a
+  read-only route here, unlike Capella's).
 
 Model federation (feature `resources`): `/tree` and `/object` items carry `resource` (the file's URI), `/object` also
 `readOnly`; `/tree` without `id` takes `external` (csv of resource URIs, or `all`) and lists those files' top roots
@@ -104,6 +133,8 @@ changes map to their diagram's uid. Read-only routes are not published.
   that change the model instead (a Block on a part re-types the part) are left out. `element=`: always `[]`.
 - `/tool`: the IBD "Part" tool asks for the part's type in a dialog; headless, the dialog is cancelled and the tool
   does nothing (the response lists the dialog in `interactions`). Create the property with `/create` and drop it.
+- `/menu`, `/menuRun`: not the real SWT menu (see "Context menu"); `checked` is never set and there is no
+  `desktop` item.
 - Not implemented: `/notation`, `/layout`, `/route`, `/autoRoute`, `/pin`, `/toolTargets`,
   `/reconnect*`, `/directEdit`, notes, `/filters`, `/treeFilters`, `/file`, and the Capella-only routes.
 

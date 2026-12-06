@@ -32,11 +32,11 @@ final class PuppetServer implements Tool {
   static final String TOOL_VERSION = "7.1.0";
   /** What actually works here (the /capabilities contract agreed with the app). */
   static final List<String> FEATURES = List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes",
-      "move", "delete", "creatable", "createDiagram", "drop", "palette", "resources");
+      "move", "delete", "creatable", "createDiagram", "drop", "palette", "resources", "menus");
   /** Routes whose transactions are consequences, never published as changes (and folded into the undo step before). */
   static final Set<String> READ_ONLY = Set.of("/palette", "/search", "/svg", "/svgmap", "/notation", "/tree", "/object",
       "/diagrams", "/icon", "/models", "/stats", "/health", "/save", "/changes", "/capabilities", "/creatable",
-      "/diagramKinds", "/toolTargets", "/dropTargets", "/stack");
+      "/diagramKinds", "/toolTargets", "/dropTargets", "/stack", "/menu");
 
   private PuppetServer() {
   }
@@ -202,6 +202,7 @@ final class PuppetServer implements Tool {
         ? r.req("id") : r.req("owner"), r.req("kind"), r.q.get("name")));
     routes.put("/createDiagram", createDiagram);
     routes.put("/diagram", createDiagram); // the spike's name
+    MenuOps.routes(routes); // /menu, /menuRun: the model explorer's context menu
     routes.put("/palette", r -> Ui.call(() -> PaletteOps.palette(r.model(), r.req("uid"))));
     routes.put("/tool", r -> Ui.call(() -> PaletteOps.apply(r.model(), r.req("uid"), r.req("tool"), r.q)));
     routes.put("/dropTargets", r -> r.q.get("id") == null
