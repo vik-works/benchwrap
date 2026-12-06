@@ -116,10 +116,20 @@ class Historian:
         self.committed_seq = 0
         self.written_seq = 0
 
-    async def run(self) -> None:
+    def retarget(self, model_dir: str | Path | None) -> None:
+        """The session now works on a model in another working tree (an imported project), or in none (None):
+        history follows it. Operations seen but not committed yet belonged to the previous model (it was saved
+        before the switch); they are dropped, not committed into the new tree."""
+        self.dir = Path(model_dir) if model_dir else Path(os.devnull)
+        self.enabled = model_dir is not None and (self.dir / ".git").is_dir()
+        self.seen.clear()
+        self.groups.clear()
         if not self.enabled:
             print(f"historian: {self.dir} is not a git working tree, history disabled")
-            return
+
+    async def run(self) -> None:
+        if not self.enabled:  # until a switch to a model with a working tree (retarget): offer() queues nothing
+            print(f"historian: {self.dir} is not a git working tree, history disabled")
         pending: list[dict] = []
         while True:
             try:
