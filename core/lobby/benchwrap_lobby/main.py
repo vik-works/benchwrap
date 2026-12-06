@@ -154,10 +154,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ------------------------------------------------------------ lobby API
 
     @app.get("/lobby/api/models")
-    async def models():
+    async def models(show: str = ""):
         mgr.refresh_catalog()
+        ids = {x for x in show.split(",") if x}  # unlisted entries the page was linked to (?show=<id>)
         return {"enabled": mgr.enabled(), "capacity": {"running": mgr.running_count(), "max": s.max_instances},
-                "models": [mgr.describe(i) for i in mgr.visible()]}
+                "models": [mgr.describe(i) for i in mgr.listed(ids)]}
 
     @app.get("/lobby/api/models/{mid}")
     async def model(mid: str):

@@ -398,6 +398,23 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIn("PUPPET_MODEL=alpha/m.aird BENCHWRAP_EMPTY=None BENCHWRAP_IMPORTERS=None BENCHWRAP_DOWNLOAD=None",
                       await self.switches("alpha"))
 
+    async def test_unlisted_entry_only_by_its_link(self):
+        """listed = false keeps an entry off the lobby page; the page linked to it (?show=<id>) lists it, and it can be
+        started like any other."""
+        cat = self.mgr.s.catalog
+        cat.write_text(cat.read_text() + '[[model]]\nid = "delta"\ntool = "papyrus"\nempty = true\n'
+                       'importers = ["eulynx"]\nlisted = false\n')
+        st = cat.stat()
+        os.utime(cat, (st.st_atime, st.st_mtime + 5))
+        self.mgr.refresh_catalog()
+        ids = lambda xs: {i.model.id for i in xs}  # noqa: E731
+        self.assertIn("delta", ids(self.mgr.visible()))
+        self.assertNotIn("delta", ids(self.mgr.listed()))
+        self.assertIn("delta", ids(self.mgr.listed({"delta"})))
+        self.assertIn("alpha", ids(self.mgr.listed()))
+        await self.start("delta")
+        self.assertNotIn("delta", ids(self.mgr.listed()))
+
     async def add_gamma(self):
         cat = self.mgr.s.catalog
         cat.write_text(cat.read_text() + '[[model]]\nid = "gamma"\ntool = "papyrus"\nempty = true\n'
