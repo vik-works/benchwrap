@@ -225,6 +225,9 @@ class ImportContext:
     upload_name: str | None = None
     #: the importer's own state from run() to post_open()
     state: dict = field(default_factory=dict)
+    #: what the session may show about the model (set in run()): "title" (e.g. the document's subject), "source"
+    #: (the document it came from); the workbench offers it for "Share in the lobby"
+    meta: dict = field(default_factory=dict)
     puppet: PuppetClient | None = None
     model: str | None = None
     project_dir: Path | None = None
@@ -259,7 +262,7 @@ class Host:
     http: httpx.Client
     tool: Callable[[], Any]  # the adapter: .tool, .handle_params(model), .root_models(http)
     broadcast: Callable[[dict], None]  # thread-safe
-    switch_to: Callable[[str, Path | None, str], dict]  # (model handle, host dir or None, container path) -> result
+    switch_to: Callable[..., dict]  # (model handle, host dir or None, container path, meta) -> result
     save: Callable[[], Any]
     import_host: Path  # where the puppet imports projects from (host side)
     import_container: str  # the same directory as the puppet sees it
@@ -280,6 +283,7 @@ class Job:
         self.error: str | None = None
         self.model: str | None = None
         self.project: str | None = None
+        self.meta: dict = {}
         self.started = time.time()
         self.finished: float | None = None
         self.cancel = threading.Event()
@@ -287,7 +291,7 @@ class Job:
     def snapshot(self) -> dict:
         return {"id": self.id, "importer": self.importer.id, "label": self.importer.label, "user": self.user,
                 "state": self.state, "events": self.events, "error": self.error, "model": self.model,
-                "project": self.project, "started": self.started, "finished": self.finished}
+                "project": self.project, "meta": self.meta, "started": self.started, "finished": self.finished}
 
 
 def _clean_event(e: Any, phase: str) -> dict:
@@ -407,6 +411,7 @@ class Runner:
             if not produced:
                 raise ImportFailed("the importer produced no project")
             job.state = "opening"
+            job.meta = _clean_meta(ctx.meta)
             model, dest, container = self._install(job, Path(produced))
             ctx.model, ctx.project_dir = model, dest
             post = getattr(imp, "post_open", None)
@@ -478,7 +483,7 @@ class Runner:
             raise ImportFailed("the imported project has no model the tool can open")
         model = next((m for m in models if Path(m).stem == name), models[0])
         self._core(job, what, "running", f"opening {Path(model).name}")
-        h.switch_to(model, None if h.sync else dest, container)
+        h.switch_to(model, None if h.sync else dest, container, {**job.meta, "importer": job.importer.label})
         job.model, job.project = model, name
         self._core(job, what, "done", f"{Path(model).name} is open for everyone in this session",
                    {"files": files, "project": name})
@@ -495,6 +500,14 @@ class Runner:
                            capture_output=True, text=True, timeout=600)
         if r.returncode != 0:
             raise RuntimeError(f"fetching the project from {h.sync}: {r.stderr.strip()[:300]}")
+
+
+def _clean_meta(meta: Any) -> dict:
+    """ctx.meta as plain short strings (title, source)."""
+    if not isinstance(meta, dict):
+        return {}
+    return {k: " ".join(str(meta[k]).split())[:limit] for k, limit in (("title", 120), ("source", 240))
+            if meta.get(k) and str(meta[k]).strip()}
 
 
 def _project_name(d: Path) -> str | None:

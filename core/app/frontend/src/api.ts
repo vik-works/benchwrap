@@ -165,6 +165,8 @@ export type Status = {
   importers?: boolean
   /** "Download model" (BENCHWRAP_DOWNLOAD), and a model is open */
   download?: boolean
+  /** "Share in the lobby" is offered (BENCHWRAP_LOBBY_SHARE, set by the lobby), and a model is open */
+  share?: boolean
   /** BENCHWRAP_PUBLIC: a public sandbox, some routes are refused (403) */
   public?: boolean
   /** the modelling assistant: offered by this deployment, and its language model answering right now */
@@ -257,16 +259,29 @@ export type ImportJob = {
   error: string | null
   model: string | null
   project: string | null
+  /** what the importer says about the model (ctx.meta): its title and source document */
+  meta?: { title?: string; source?: string }
   started: number
   finished: number | null
 }
 /** an import job that has not finished yet */
 export const jobRunning = (j: ImportJob | null | undefined) => !!j && j.finished == null
+/** "Share in the lobby": whether the session's lobby card shows the open model, and what it would show */
+export type ShareState = {
+  available: boolean
+  shared: boolean
+  title?: string
+  source?: string
+  importer?: string
+  at?: string
+  suggested: { model: string | null; title: string; source: string; importer: string }
+}
 export type Importers = { importers: ImporterInfo[]; uploads: boolean; maxUpload: number; job: ImportJob | null }
 
 export type ChangeEvent =
   | { type: 'reset' }
   | { type: 'import'; job: ImportJob }
+  | { type: 'share'; share: ShareState; by: string | null }
   | { type: 'model'; model: string; previous: string | null }
   | { type: 'presence'; peers: Peer[] }
   | { type: 'locks'; locks: Lock[] }
@@ -484,6 +499,8 @@ export const api = {
     return json<{ job: ImportJob }>(r)
   },
   cancelImport: () => post<{ cancelling: string }>('/api/importers/job/cancel', {}),
+  share: () => apiFetch('/api/share').then(json<ShareState>),
+  setShare: (shared: boolean, title?: string) => post<ShareState>('/api/share', { shared, ...(title ? { title } : {}) }),
   treeFilters: () => apiFetch('/api/treeFilters').then(json<TreeFilter[]>),
   object: (id: string, filters?: string) =>
     apiFetch(`/api/object/${encodeURIComponent(id)}${filters !== undefined ? `?${new URLSearchParams({ filters })}` : ''}`).then(

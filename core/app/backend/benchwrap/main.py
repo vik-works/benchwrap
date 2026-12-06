@@ -167,7 +167,8 @@ def ensure_open() -> bool:
     global _opened
     try:
         ad = tool()
-        if not model():  # started empty: nothing to open yet
+        if not model():  # started empty: nothing to open yet (or, resumed, the model an importer made in it)
+            restore_session()
             _opened = True
             return True
         ad.ensure_open(client, model(), project())
@@ -203,6 +204,9 @@ def status():
     except httpx.HTTPError as e:
         return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": False, "public": PUBLIC,
                 "error": "the modelling tool is not reachable" if PUBLIC else str(e)}
+    if EMPTY and not _restore_done.is_set():
+        return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": False, "public": PUBLIC,
+                "error": "opening the session's model again"}
     m = model() or None
     caps = ad.capabilities()
     if PUBLIC:
@@ -211,7 +215,7 @@ def status():
             "models": models, "capabilities": caps, "public": PUBLIC, "version": APP_VERSION,
             "assistant": {"enabled": ASSISTANT, "available": ASSISTANT and agent.available()}, "feed": "missing" if feed.get("missing") else
             ("ok" if feed.get("ok") else "down"), "importers": bool(importers.available(ad.tool)),
-            "download": DOWNLOAD and bool(m)}
+            "download": DOWNLOAD and bool(m), "share": LOBBY_SHARE and bool(m)}
 
 
 @app.get("/api/treeFilters")
@@ -294,6 +298,11 @@ def switch_model(target: str | None) -> dict:
     broadcast_locks()
     broadcast({"type": "model", "model": target, "previous": old or None})
     broadcast({"type": "reset"})
+    if _share.get("shared") and _share.get("model") != target:  # a card shows the model it was switched on for
+        _share.clear()
+        _share["shared"] = False
+    if _imported or EMPTY:
+        save_session()
     return {"model": target, "previous": old or None, "switched": True, "open": r.json()}
 
 
@@ -1709,10 +1718,116 @@ IMPORT_LIMIT = int(os.environ.get("BENCHWRAP_IMPORT_LIMIT", "5" if PUBLIC else "
 IMPORT_TIMEOUT = float(os.environ.get("BENCHWRAP_IMPORT_TIMEOUT", "1800"))
 
 
-def _switch_imported(target: str, host_dir: Path | None, container: str) -> dict:
+def _switch_imported(target: str, host_dir: Path | None, container: str, meta: dict | None = None) -> dict:
     _imported[target] = {"dir": host_dir or IMPORT_HOST / PurePosixPath(container).name, "container": container,
-                         "synced": host_dir is None}
-    return switch_model(target)
+                         "synced": host_dir is None, "meta": meta or {}}
+    r = switch_model(target)
+    save_session()
+    return r
+
+
+# ---------------------------------------------------------------- the session record, "Share in the lobby"
+# The models importers made and the open one go to the state directory (persist.SESSION), so that a backend of an
+# empty session that is resumed (the lobby keeps the work directory) opens its model again. "Share in the lobby": the
+# session may show the model it made on its lobby card (the lobby reads the same file: its Manager.shared); off until
+# someone in the session switches it on, and only the title, the source and the importer's name are shown (never who).
+# BENCHWRAP_LOBBY_SHARE (set by the lobby for catalog entries with share) offers the switch.
+
+LOBBY_SHARE = os.environ.get("BENCHWRAP_LOBBY_SHARE", "").strip().lower() in ("1", "true", "yes", "on")
+_share: dict = {"shared": False}
+_restored = False
+#: set once a resumed empty session has its model open again (or there was none): /api/status says ok only then, so
+#: the lobby marks the instance running (and the browsers load) with the model, not before it
+_restore_done = threading.Event()
+
+
+def save_session() -> None:
+    persist.save({"version": 1, "current": model() or None,
+                  "imported": {m: {"dir": str(v["dir"]), "container": v["container"], "synced": v["synced"],
+                                   "meta": v.get("meta") or {}} for m, v in _imported.items()},
+                  "share": _share}, MODEL_DIR, persist.SESSION)
+
+
+def restore_session() -> None:
+    """A resumed empty session: the models importers made into the puppet's workspace again, the last one open."""
+    global _restored
+    if _restored or not EMPTY:
+        _restore_done.set()
+        return
+    _restored = True
+    try:
+        _restore(persist.load(MODEL_DIR, persist.SESSION))
+    finally:
+        _restore_done.set()
+
+
+def _restore(d: dict) -> None:
+    for m, v in (d.get("imported") or {}).items():
+        if isinstance(v, dict) and not v.get("synced") and v.get("container") and Path(v.get("dir") or "").is_dir():
+            _imported[m] = {"dir": Path(v["dir"]), "container": v["container"], "synced": False,
+                            "meta": v.get("meta") or {}}
+    if isinstance(d.get("share"), dict):
+        _share.update(d["share"])
+    cur = d.get("current")
+    if cur not in _imported:
+        return
+    for m, v in _imported.items():
+        r = client.post("/import", params={"path": v["container"]}, timeout=300)
+        if r.status_code >= 400:
+            print(f"session: {v['container']} not imported again: {r.text[:200]}")
+    try:
+        switch_model(cur)
+        print(f"session: {cur} open again (resumed)")
+    except HTTPException as e:
+        print(f"session: {cur} not opened again: {e.detail}")
+
+
+def share_suggestion() -> dict:
+    """What "Share in the lobby" would show for the open model: the importer's title and source, else its name."""
+    m = model()
+    imp = _imported.get(m) or {}
+    meta = imp.get("meta") or {}
+    return {"model": m or None, "title": meta.get("title") or (PurePosixPath(m).stem if m else ""),
+            "source": meta.get("source") or "", "importer": meta.get("importer") or ""}
+
+
+def share_state() -> dict:
+    shared = bool(_share.get("shared")) and _share.get("model") == model()
+    return {"available": LOBBY_SHARE and bool(model()), "shared": shared,
+            **({k: _share.get(k) for k in ("title", "source", "importer", "at")} if shared else {}),
+            "suggested": share_suggestion()}
+
+
+@app.get("/api/share")
+def get_share():
+    return share_state()
+
+
+@app.post("/api/share")
+def set_share(body: dict, x_user: str | None = Header(None)):
+    """{shared: true | false, title?}: show the open model on this session's lobby card, or stop showing it."""
+    if not LOBBY_SHARE:
+        raise HTTPException(403, "sharing in the lobby is not offered for this session")
+    if not model():
+        raise HTTPException(409, "no model is open")
+    on = bool(body.get("shared"))
+    if on:
+        sug = share_suggestion()
+        title = " ".join(str(body.get("title") or sug["title"]).split())[:120]
+        if not title:
+            raise HTTPException(400, "a title is needed")
+        _share.clear()
+        _share.update({"shared": True, "model": model(), "title": title, "source": sug["source"][:240],
+                       "importer": sug["importer"][:80],
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    else:
+        _share.clear()
+        _share["shared"] = False
+    save_session()
+    who = urllib.parse.unquote(x_user) if x_user else None
+    out = share_state()
+    broadcast({"type": "share", "share": out, "by": who})
+    return out
 
 
 import_runner = importers.Runner(importers.Host(

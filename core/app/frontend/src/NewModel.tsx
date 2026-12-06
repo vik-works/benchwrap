@@ -3,8 +3,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, ChevronDown, ChevronUp, CircleAlert, FilePlus2, Loader2, TriangleAlert, X } from 'lucide-react'
-import { api, jobRunning, type ImportEvent, type ImportJob, type ImporterInfo, type Importers } from './api'
+import { Check, ChevronDown, ChevronUp, CircleAlert, FilePlus2, FileUp, Loader2, TriangleAlert, X } from 'lucide-react'
+import { api, jobRunning, type ImportEvent, type ImportJob, type ImporterInfo, type Importers, type ShareState } from './api'
+import { ShareBox } from './Share'
+
+/** Does a file fit an <input accept> string (".pdf,application/pdf")? Empty accept: anything. */
+function accepts(accept: string | undefined, f: File): boolean {
+  if (!accept) return true
+  const name = f.name.toLowerCase()
+  return accept
+    .split(',')
+    .map((a) => a.trim().toLowerCase())
+    .some((a) => (a.startsWith('.') ? name.endsWith(a) : a.endsWith('/*') ? f.type.startsWith(a.slice(0, -1)) : f.type === a))
+}
 
 const PHASES: { phase: ImportEvent['phase']; title: string }[] = [
   { phase: 'run', title: 'Making the model' },
@@ -20,12 +31,17 @@ const PHASES: { phase: ImportEvent['phase']; title: string }[] = [
 export function NewModel({
   job,
   showJob,
+  share,
+  onShare,
   onClose,
 }: {
   /** the session's current or last job (live, from the "import" events) */
   job: ImportJob | null
   /** open on the job (also a finished one), not on the form */
   showJob?: boolean
+  /** "Share in the lobby" (under a lobby that offers it): shown once the model is open */
+  share?: ShareState | null
+  onShare?: (s: ShareState) => void
   onClose: () => void
 }) {
   const [info, setInfo] = useState<Importers | null>(null)
@@ -37,6 +53,7 @@ export function NewModel({
   // the job this dialog shows: one running in the session, or the one started here (until "New import")
   const [shownJob, setShownJob] = useState<string | null>(job && (jobRunning(job) || showJob) ? job.id : null)
   const [compact, setCompact] = useState(false)
+  const [dragging, setDragging] = useState(false)
   const shown = job && job.id === shownJob ? job : null
 
   useEffect(() => {
@@ -91,9 +108,36 @@ export function NewModel({
   }
 
   const tooBig = !!file && !!info && file.size > info.maxUpload
+  const fileParam = importer?.params.find((p) => p.type === 'file')
+  const canDrop = !shown && !!fileParam && !!info?.uploads
+  // a file dropped anywhere on the dialog (or the shade around it) goes to the importer's file parameter
+  const drop = {
+    onDragOver: (e: React.DragEvent) => {
+      if (!canDrop || !e.dataTransfer.types.includes('Files')) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+      setDragging(true)
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (e.currentTarget === e.target) setDragging(false)
+    },
+    onDrop: (e: React.DragEvent) => {
+      if (!canDrop) return
+      e.preventDefault()
+      setDragging(false)
+      const f = e.dataTransfer.files?.[0]
+      if (!f) return
+      if (!accepts(fileParam?.accept, f)) {
+        setError(`${f.name}: not a file this importer takes (${fileParam?.accept})`)
+        return
+      }
+      setError(null)
+      setFile(f)
+    },
+  }
   return (
-    <div className="modal-back" onMouseDown={(e) => e.target === e.currentTarget && !jobRunning(shown) && onClose()}>
-      <div className="modal new-model" role="dialog" aria-label="New model" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="modal-back" {...drop} onMouseDown={(e) => e.target === e.currentTarget && !jobRunning(shown) && onClose()}>
+      <div className={'modal new-model' + (dragging ? ' dragging' : '')} role="dialog" aria-label="New model" onMouseDown={(e) => e.stopPropagation()}>
         <div className="new-model-head">
           <FilePlus2 size={17} />
           <h3>{shown ? shown.label : 'New model from…'}</h3>
@@ -108,6 +152,10 @@ export function NewModel({
         </div>
         {shown ? (
           <>
+            {/* once the model is open: share it in the lobby, copy the session link (above the long list of stages) */}
+            {share?.available && onShare && shown.model && shown.state !== 'failed' && shown.state !== 'cancelled' && shown.state !== 'running' && (
+              <ShareBox share={share} onChange={onShare} />
+            )}
             <JobView job={shown} />
             <div className="new-model-actions">
               {jobRunning(shown) ? (
@@ -152,7 +200,7 @@ export function NewModel({
               >
                 {info.importers.length === 1 && <div className="importer-title">{importer.label}</div>}
                 {importer.description && <p className="muted small">{importer.description}</p>}
-                <Params importer={importer} values={values} setValues={setValues} file={file} setFile={setFile} uploads={info.uploads} />
+                <Params importer={importer} values={values} setValues={setValues} file={file} setFile={setFile} uploads={info.uploads} maxUpload={info.maxUpload} dragging={dragging} />
                 {tooBig && <div className="error small">The file is larger than {Math.round(info.maxUpload / 1048576)} MB.</div>}
                 {error && <div className="error small">{error}</div>}
                 {jobRunning(job) && <div className="muted small">An import is running in this session already.</div>}
@@ -181,6 +229,8 @@ function Params({
   file,
   setFile,
   uploads,
+  maxUpload,
+  dragging,
 }: {
   importer: ImporterInfo
   values: Record<string, string>
@@ -188,6 +238,8 @@ function Params({
   file: File | null
   setFile: (f: File | null) => void
   uploads: boolean
+  maxUpload: number
+  dragging: boolean
 }) {
   return (
     <>
@@ -215,14 +267,38 @@ function Params({
                 ))}
               </select>
             ) : p.type === 'file' ? (
-              <span className="file-row">
-                <input id={id} type="file" accept={p.accept} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
-                {file && (
-                  <button type="button" className="plain small" onClick={() => setFile(null)}>
-                    remove
-                  </button>
+              <div className={'drop-zone' + (dragging ? ' over' : '') + (file ? ' has-file' : '')}>
+                <input
+                  id={id}
+                  type="file"
+                  accept={p.accept}
+                  className="drop-input"
+                  onChange={(e) => {
+                    setFile(e.target.files?.[0] ?? null)
+                    e.target.value = ''
+                  }}
+                />
+                <FileUp size={22} />
+                {file ? (
+                  <span className="drop-text">
+                    <b>{file.name}</b> <span className="muted small">· {(file.size / 1048576).toFixed(1)} MB</span>
+                    <button
+                      type="button"
+                      className="plain small"
+                      onClick={(e) => {
+                        e.preventDefault()
+                        setFile(null)
+                      }}
+                    >
+                      remove
+                    </button>
+                  </span>
+                ) : (
+                  <span className="drop-text">
+                    <b>Drop the {p.accept?.includes('pdf') ? 'PDF' : 'file'} here</b> <span className="muted small">or click to choose a file · up to {Math.round(maxUpload / 1048576)} MB</span>
+                  </span>
                 )}
-              </span>
+              </div>
             ) : (
               <input id={id} type="text" value={values[p.id] ?? ''} placeholder={p.placeholder} onChange={(e) => setValues((v) => ({ ...v, [p.id]: e.target.value }))} />
             )}

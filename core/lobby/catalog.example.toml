@@ -23,7 +23,11 @@
 #   download     "Download model" in the workbench: the model's project as a zip (default false)
 #   importers    importer plugins offered ("New model from…", core/docs/importers.md): a list of ids, or ["all"]; the
 #                plugins must be installed in the backend's environment
-#   empty        start without a model (no source, model or project): visitors make one with an importer
+#   empty        start without a model (no source, model or project): visitors make one with an importer; a stop
+#                keeps the imported project and the next join resumes it (within the retention)
+#   share        "Share in the lobby": the session may show the model it made on its card (title, importer, source;
+#                never names), with a link to join; off until someone in the session switches it on (default: true
+#                when importers are set)
 
 # environment for every backend the lobby starts (the lobby sets PUPPET_URL, PUPPET_MODEL, PUPPET_PROJECT,
 # PUPPET_MODEL_DIR and BENCHWRAP_PUBLIC=1 itself)

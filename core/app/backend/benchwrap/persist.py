@@ -20,6 +20,10 @@ from pathlib import Path
 from typing import Any
 
 FILE = "backend-state.json"
+#: the session's record: the models importers made ({"imported": {handle: {dir, container}}, "current"}) so that a
+#: resumed empty session opens its model again, and "Share in the lobby" ({"share": {shared, title, source, importer,
+#: model, at}}), which the lobby reads for the model's card (its Manager.shared)
+SESSION = "session.json"
 _lock = threading.Lock()
 
 
@@ -31,9 +35,9 @@ def state_dir(model_dir: str | None = None) -> Path:
     return Path(md).parent / ".benchwrap-state"
 
 
-def load(model_dir: str | None = None) -> dict[str, Any]:
+def load(model_dir: str | None = None, name: str = FILE) -> dict[str, Any]:
     """The saved state, or {} (none yet, unreadable: a restart then starts empty, as before)."""
-    p = state_dir(model_dir) / FILE
+    p = state_dir(model_dir) / name
     try:
         d = json.loads(p.read_text(encoding="utf-8"))
         return d if isinstance(d, dict) else {}
@@ -44,8 +48,9 @@ def load(model_dir: str | None = None) -> dict[str, Any]:
         return {}
 
 
-def save(data: dict[str, Any], model_dir: str | None = None) -> bool:
-    """Write the state atomically; False (and a line in the log) when the directory is not writable."""
+def save(data: dict[str, Any], model_dir: str | None = None, name: str = FILE) -> bool:
+    """Write the state atomically; False (and a line in the log) when the directory is not writable. name: another
+    file of the state directory (SESSION)."""
     d = state_dir(model_dir)
     with _lock:
         try:
@@ -56,7 +61,7 @@ def save(data: dict[str, Any], model_dir: str | None = None) -> bool:
                     json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp, d / FILE)
+                os.replace(tmp, d / name)
             except BaseException:
                 Path(tmp).unlink(missing_ok=True)
                 raise
