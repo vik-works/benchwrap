@@ -862,6 +862,23 @@ def context_menu_run(body: dict, x_client_id: str | None = Header(None), x_user:
     return puppet("POST", "/menuRun", content=json.dumps(run).encode(), client_id=x_client_id, user=x_user, **params)
 
 
+@app.get("/api/stmTexts/{id}")
+def stm_texts(id: str):
+    """A state machine Transition's trigger, guard and effect (a State's entry, do, exit and internal transitions) with
+    their references, and the names usable in them (feature "stmTexts")."""
+    return puppet("GET", "/stmTexts", id=id)
+
+
+@app.post("/api/stmTexts/{id}")
+def stm_texts_set(id: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Edit those texts ({trigger?, guard?, effect?, entry?, do?, exit?}, each {text, refs:[{start, length, id}]}): one
+    undo step. Refused while someone else holds the element's lease (423, like /api/set)."""
+    refused = _locked_by_other([id], x_client_id)
+    if refused:
+        return refused
+    return puppet("POST", "/stmTexts", content=json.dumps(body).encode(), client_id=x_client_id, user=x_user, id=id)
+
+
 def _relation(route: str, body: dict, keys: tuple[str, ...], client: str | None, user: str | None):
     """/link, /unlink, /connect: refused while someone else holds a lease on either end (423, like /api/set)."""
     for k in ("source", "target"):
