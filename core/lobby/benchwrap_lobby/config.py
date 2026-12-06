@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import ipaddress
+import logging
 import os
 from pathlib import Path
 import re
@@ -95,6 +96,9 @@ class Settings:
     rl_spawn_global: Rate
     sse_per_ip: int
     body_limit: int
+    upload_limit: int  # an importer's file upload (POST /m/<id>/api/importers/<importer>/jobs) instead of body_limit
+    container_prefix: str  # instance containers are <prefix><model id>; leftovers are only those with this prefix
+    download_max: int  # a shared model's download from the lobby card: its project's size cap (bytes, uncompressed)
 
     @property
     def enabled_file(self) -> Path:
@@ -149,6 +153,13 @@ def load_settings() -> Settings:
         rl_spawn_global=Rate.parse(_env("BENCHWRAP_RL_SPAWN_GLOBAL", "12/60")),
         sse_per_ip=int(_env("BENCHWRAP_SSE_PER_IP", "6")),
         body_limit=int(_env("BENCHWRAP_BODY_LIMIT", str(2 * 1024 * 1024))),
+        # a specification PDF is bigger than any JSON body: only the importer upload route gets this (the backend
+        # caps it once more with BENCHWRAP_IMPORT_MAX_UPLOAD)
+        upload_limit=int(_env("BENCHWRAP_UPLOAD_LIMIT", str(25 * 1024 * 1024))),
+        container_prefix=_env("BENCHWRAP_CONTAINER_PREFIX", "bw-"),
+        # the card's "Download (zip)" of a shared model (the backend's own download has BENCHWRAP_DOWNLOAD_MAX in its
+        # environment, which the catalog sets; this is the lobby's)
+        download_max=int(_env("BENCHWRAP_DOWNLOAD_MAX", str(200 * 1024 * 1024))),
     )
 
 
@@ -165,8 +176,8 @@ class Model:
     tool_version: str | None  # shown on the lobby card, e.g. "7.0.1" (the image's tool version)
     description: str
     image: str
-    source: Path  # pristine project directory on the host (copied fresh for every start)
-    model: str  # puppet model handle: workspace path of the .aird / .di
+    source: Path | None  # pristine project directory on the host (copied fresh for every start); None when empty
+    model: str  # puppet model handle: workspace path of the .aird / .di ("" when empty)
     project: str  # directory name under /models in the container (= the copy's name)
     mode: str | None  # PUPPET_MODE (Capella: workbench | nowindow); None = the image's default
     memory: str
@@ -174,6 +185,20 @@ class Model:
     history: bool  # git-init the copy if the source has no repository (the backend's historian needs one)
     env: dict[str, str] = field(default_factory=dict)  # extra backend environment
     podman_args: list[str] = field(default_factory=list)
+    download: bool = False  # "Download model" in the workbench (the backend's BENCHWRAP_DOWNLOAD)
+    importers: list[str] = field(default_factory=list)  # importer ids offered (BENCHWRAP_IMPORTERS); "all" = every one
+    # the card's action per importer id: "New model from <phrase>…" (e.g. "a EULYNX specification"); without one the
+    # card names the importer by the label its backend reported (the lobby has no plugin installed)
+    importer_labels: dict[str, str] = field(default_factory=dict)
+    empty: bool = False  # start without a model (BENCHWRAP_EMPTY): visitors make one with an importer
+    share: bool = False  # "Share in the lobby": the card may show the model the session made (default: with importers)
+    listed: bool = True  # on the lobby page; an unlisted entry is reached by its link only (?show=<id>, m/<id>/)
+
+
+#: the keys a [[model]] entry may have (others are reported in the log: a typo must not go unnoticed)
+MODEL_KEYS = ("id", "title", "tool", "tool_version", "description", "image", "source", "project", "model", "mode",
+              "memory", "cpus", "history", "env", "podman_args", "download", "importers", "importer_labels", "empty",
+              "share", "listed")
 
 
 #: the catalog's [legal] keys (all optional; the web UI's Legal section shows only what is set)
@@ -199,18 +224,41 @@ def load_catalog(path: Path) -> Catalog:
             raise ValueError(f"catalog: bad model id {mid!r} (lowercase letters, digits, '-')")
         if mid in models:
             raise ValueError(f"catalog: duplicate model id {mid!r}")
+        unknown = sorted(set(m) - set(MODEL_KEYS))
+        if unknown:  # reported, not refused (a catalog written for a newer lobby still loads)
+            logging.getLogger("benchwrap.lobby").warning("catalog: model %r: unknown key(s) %s (known: %s)", mid,
+                                                         ", ".join(unknown), ", ".join(MODEL_KEYS))
         tool = m.get("tool", "capella")
-        source = Path(m["source"]).expanduser()
-        if not source.is_absolute():
-            source = (base / source).resolve()
+        empty = bool(m.get("empty", False))
+        importers = m.get("importers", [])
+        if isinstance(importers, str):
+            importers = [importers]
+        if not isinstance(importers, list) or not all(isinstance(x, str) and x for x in importers):
+            raise ValueError(f"catalog: model {mid!r}: importers is a list of importer ids")
+        labels = m.get("importer_labels") or {}
+        if not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values()):
+            raise ValueError(f"catalog: model {mid!r}: importer_labels is a table of importer id = \"phrase\"")
+        if empty and not importers:
+            raise ValueError(f"catalog: model {mid!r}: an empty session needs importers (else visitors get nothing)")
+        if empty and ("source" in m or "model" in m):
+            raise ValueError(f"catalog: model {mid!r}: an empty session has no source or model")
+        source = None
+        if not empty:
+            source = Path(m["source"]).expanduser()
+            if not source.is_absolute():
+                source = (base / source).resolve()
         models[mid] = Model(
             id=mid, title=m.get("title", mid), tool=tool, tool_version=str(m["tool_version"]) if m.get("tool_version") else None,
             description=m.get("description", ""),
-            image=m.get("image", f"{tool}-puppet:latest"), source=source, model=m["model"],
-            project=m.get("project") or source.name, mode=m.get("mode") or None, memory=str(m.get("memory", "2g")),
+            image=m.get("image", f"{tool}-puppet:latest"), source=source, model="" if empty else m["model"],
+            project=m.get("project") or (source.name if source else "model"), mode=m.get("mode") or None,
+            memory=str(m.get("memory", "2g")),
             cpus=str(m["cpus"]) if m.get("cpus") else None, history=bool(m.get("history", True)),
             env={k: str(v) for k, v in (m.get("env") or {}).items()},
             podman_args=[str(a) for a in m.get("podman_args", [])],
+            download=bool(m.get("download", False)), importers=list(importers),
+            importer_labels={str(k): " ".join(v.split())[:80] for k, v in labels.items() if v.strip()}, empty=empty,
+            share=bool(m.get("share", bool(importers))), listed=bool(m.get("listed", True)),
         )
     legal_in = data.get("legal") or {}
     unknown = sorted(set(legal_in) - set(LEGAL_KEYS))

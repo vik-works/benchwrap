@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, CircleAlert, Eye, Link2, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, Users, WandSparkles, Workflow, X } from 'lucide-react'
-import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
+import { ArrowLeft, Check, ChevronRight, CircleAlert, Download, Eye, FilePlus2, Link2, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, Users, WandSparkles, Workflow, X } from 'lucide-react'
+import { api, clientId, jobRunning, type ChangeEvent, type BrowseResult, type DiagramInfo, type ImportJob, type ShareState, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
 import { makeTool, ToolContext } from './tool'
 import { FilterMenu } from './FilterMenu'
 import { History } from './History'
@@ -31,6 +31,8 @@ import { InstanceNotice, keptTime, resumedAt, resumedHint, useKept, useNewerBuil
 import { APP_VERSION } from './version'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
+import { ImportCard, NewModel } from './NewModel'
+import { ShareButton } from './Share'
 import { linkFor, parseHash, shareLink, writeRoute, type Route as LinkRoute } from './deeplink'
 
 const LEFT_W = 340
@@ -145,6 +147,16 @@ function Workbench() {
     error: null,
   })
   const [busy, setBusy] = useState<string | null>(null)
+  // "New model from…" (importers): the session's current or last job, live from the "import" events
+  const [importJob, setImportJob] = useState<ImportJob | null>(null)
+  /** "Share in the lobby" (the lobby sets BENCHWRAP_LOBBY_SHARE): live from the "share" events */
+  const [share, setShare] = useState<ShareState | null>(null)
+  const [importOpen, setImportOpen] = useState<false | 'form' | 'job'>(false)
+  /** the importer and parameters the dialog opens with (a link: #/import/<importer>?…, the lobby card's action) */
+  const [importPreset, setImportPreset] = useState<{ importer: string; values: Record<string, string> } | null>(null)
+  /** the job whose card was closed here; jobs seen running in this tab (only those get a card when finished) */
+  const [importDismissed, setImportDismissed] = useState<string | null>(null)
+  const importSeen = useRef<Set<string>>(new Set())
   /** when a resume of kept work began (lobby): Undo cannot reach what was done before */
   const resumed = useResumedAt()
   const [log, setLog] = useState<string>('')
@@ -220,8 +232,36 @@ function Workbench() {
     if (diagram) rememberRecent(diagram)
   }, [diagram])
 
+  const importersOn = !!status?.importers
+  useEffect(() => {
+    if (!status?.share) {
+      setShare(null)
+      return
+    }
+    api.share().then(setShare).catch(() => setShare(null))
+  }, [status?.share, status?.model])
+  useEffect(() => {
+    if (!importersOn) return
+    api
+      .importers()
+      .then((d) => {
+        if (d.job && jobRunning(d.job)) importSeen.current.add(d.job.id)
+        setImportJob((j) => j ?? d.job)
+      })
+      .catch(() => {})
+  }, [importersOn])
+
   const hasResources = tool.has('resources')
+  const hasModel = !!status?.model
   const loadResources = useCallback(() => {
+    if (!hasModel) {
+      setResources(null)
+      api
+        .models()
+        .then((m) => setRootModels(m.models))
+        .catch(() => {})
+      return
+    }
     api
       .resources()
       .then((r) => {
@@ -233,7 +273,7 @@ function Workbench() {
       .models()
       .then((m) => setRootModels(m.models))
       .catch(() => {})
-  }, [])
+  }, [hasModel])
   const [resourcesVersion, setResourcesVersion] = useState(0)
   useEffect(() => {
     if (hasResources) loadResources()
@@ -300,6 +340,28 @@ function Workbench() {
     }
   }, [selectedId, propsVersion, canBrowse])
 
+  /**
+   * Re-read the diagram list. With dropGone, a diagram shown here that is no longer in it (deleted, or the model was
+   * reopened without it) is closed instead of being asked for again and again.
+   */
+  const refreshDiagrams = useCallback(
+    (dropGone: boolean) => {
+      api
+        .diagrams()
+        .then((ds) => {
+          setDiagrams(ds)
+          setDiagramsLoaded(true)
+          const d = diagramRef.current
+          if (dropGone && d && !ds.some((x) => x.uid === d)) {
+            setDiagram(null)
+            showToast('The diagram you had open no longer exists')
+          }
+        })
+        .catch(() => {})
+    },
+    [showToast],
+  )
+
   // multiplayer M1: the puppet's change feed. Every committed operation (from any tab or user) arrives here once;
   // re-render the open diagram if it is affected, refresh properties of a touched selection, reload tree levels.
   const diagramRef = useRef(diagram)
@@ -356,6 +418,16 @@ function Workbench() {
       src.onmessage = (m) => handle(JSON.parse(m.data) as ChangeEvent)
     }
     const handle = (e: ChangeEvent) => {
+      if (e.type === 'import') {
+        if (jobRunning(e.job)) importSeen.current.add(e.job.id)
+        setImportJob(e.job)
+        return
+      }
+      if (e.type === 'share') {
+        setShare(e.share)
+        if (e.by && e.by !== getUser()) showToast(e.share.shared ? `${e.by} shared this model in the lobby` : `${e.by} stopped sharing it in the lobby`)
+        return
+      }
       if (e.type === 'presence') {
         setPeers(e.peers.filter((p) => p.client !== clientId))
         return
@@ -429,20 +501,30 @@ function Workbench() {
       setLive({ ok: true, last: e })
       if (e.type === 'reset') {
         resourcesSoon()
+        refreshDiagrams(true) // the model may have been reopened: diagrams made since its last save are gone
         setVersion((v) => v + 1)
         setPropsVersion((v) => v + 1)
         setTreeRefresh((r) => ({ ids: null, token: (r?.token ?? 0) + 1 }))
         return
       }
-      if (e.route && toolRef.current.diagramListRoutes.includes(e.route)) api.diagrams().then(setDiagrams).catch(() => {})
+      // the diagram list: after the tool's list routes, and whenever an entry names a diagram the list does not have
+      // (made by a script or someone else, brought back by an undo)
+      if ((e.route && toolRef.current.diagramListRoutes.includes(e.route)) || e.diagrams.some((u) => !diagramsRef.current.some((x) => x.uid === u))) {
+        refreshDiagrams(false)
+      }
       const touched = Object.keys(e.objects)
       const d = diagramRef.current
       // Our own diagram-editor operations (ELK, moves, tools, undo, …) already re-render after their response; anything
       // else of ours (a rename in Properties, a tree menu or delete, …) must re-render from the feed like anyone's.
       const ownDiagramOp = e.client === clientId && !!e.route && EDITOR_ROUTES.has(e.route)
       if (d && !ownDiagramOp && (e.diagrams.includes(d) || touched.some((id) => diagramIds.current.has(id)))) {
-        window.clearTimeout(rerender.current)
-        rerender.current = window.setTimeout(() => setVersion((v) => v + 1), 120)
+        // at most one re-render per 120 ms, also while entries keep coming (a debounce would wait for a script to stop)
+        if (rerender.current === undefined) {
+          rerender.current = window.setTimeout(() => {
+            rerender.current = undefined
+            setVersion((v) => v + 1)
+          }, 120)
+        }
       }
       if (selectedRef.current && touched.includes(selectedRef.current)) setPropsVersion((v) => v + 1)
       if (e.treeParents.length) setTreeRefresh((r) => ({ ids: e.treeParents, token: (r?.token ?? 0) + 1 }))
@@ -454,7 +536,7 @@ function Workbench() {
       window.clearTimeout(timer)
       es?.close()
     }
-  }, [resourcesSoon])
+  }, [resourcesSoon, refreshDiagrams])
 
   // presence: tell the others where we are (on every move) and that we are still here (heartbeat)
   useEffect(() => {
@@ -577,6 +659,7 @@ function Workbench() {
     async (r: LinkRoute) => {
       setApplying(true)
       try {
+        if (r.kind === 'import') return // opens the dialog instead (the effect below)
         if (r.kind === 'home') {
           setDiagram(null)
           setSelectedId(null)
@@ -627,8 +710,20 @@ function Workbench() {
   )
   /** the model a link's "Open it" is switching to: its route waits for the switch */
   const linkSwitch = useRef<string | null>(null)
+  // #/import/<importer>?…: "New model from…" open on it, once the session is ready (also an empty one: no diagrams)
   useEffect(() => {
-    if (!pendingRoute || !status?.ok || !diagramsLoaded) return
+    if (pendingRoute?.kind !== 'import' || !status?.ok) return
+    const r = pendingRoute
+    setPendingRoute(null)
+    if (!status.importers) {
+      showToast('This session offers no importer')
+      return
+    }
+    setImportPreset({ importer: r.importer, values: r.params })
+    setImportOpen(jobRunning(importJob) ? 'job' : 'form')
+  }, [pendingRoute, status, importJob, showToast])
+  useEffect(() => {
+    if (!pendingRoute || pendingRoute.kind === 'import' || !status?.ok || !diagramsLoaded) return
     const r = pendingRoute
     if (r.model && hasResources && status.model !== r.model) {
       if (!rootModels.length || linkSwitch.current === r.model) return // not known yet, or switching to it now
@@ -698,6 +793,20 @@ function Workbench() {
   // ---- Capella's own context menu on the model tree (read from the real Project Explorer in the puppet)
   const [treeMenu, setTreeMenu] = useState<(MenuRequest & { item: TreeItem }) | null>(null)
   const [treeDeleting, setTreeDeleting] = useState<TreeItem | null>(null)
+  const [treeRenaming, setTreeRenaming] = useState<{ item: TreeItem; target: MenuRequest['target']; path: string[]; name: string } | null>(null)
+  const runRename = (r: NonNullable<typeof treeRenaming>) => {
+    setTreeRenaming(null)
+    const name = r.name.trim()
+    if (!name || name === r.item.name) return
+    setLog('Renaming…')
+    api
+      .menuRun(r.target, r.path, name)
+      .then((res) => {
+        setLog(res.changed ? `renamed “${r.item.name || r.item.type}” → “${name}”` : `${tool.name} did not rename it`)
+        if (res.changed) setVersion((v) => v + 1)
+      })
+      .catch((e) => setLog(`rename failed: ${String(e).replace(/^Error: /, '')}`))
+  }
   const createRepresentation = (id: string, kind: string) => {
     setLog(`creating “${kind}”…`)
     api
@@ -718,6 +827,9 @@ function Workbench() {
       case 'delete':
         setTreeDeleting(it)
         return
+      case 'rename':
+        setTreeRenaming({ item: it, target: m.target, path, name: it.name ?? '' })
+        return
       case 'select':
         void selectAndReveal(it.id)
         return
@@ -736,7 +848,7 @@ function Workbench() {
         }
         if (r.created?.length) void selectAndReveal(r.created[0])
         else if (path[0].startsWith('Show Related') && r.selection.length) void selectAndReveal(r.selection[0])
-        setLog(describeRun(path, r))
+        setLog(describeRun(path, r, tool.name))
         if (r.changed) setVersion((v) => v + 1)
       })
       .catch((e) => setLog(`${path.join(' ▸ ')} failed: ${String(e).replace(/^Error: /, '')}`))
@@ -869,6 +981,28 @@ function Workbench() {
         >
           <Link2 size={15} /> <span className="lbl">Copy link</span>
         </button>
+        {status?.importers && (
+          <button
+            className="link-btn"
+            title="Make a new model from a document or another source (an importer); it opens for everyone in this session"
+            aria-label="New model from…"
+            onClick={() => setImportOpen(jobRunning(importJob) || (importJob && importSeen.current.has(importJob.id) && importDismissed !== importJob.id) ? 'job' : 'form')}
+          >
+            <FilePlus2 size={15} /> <span className="lbl">New model from…</span>
+          </button>
+        )}
+        {status?.download && (
+          <a
+            className="link-btn button-like"
+            href={apiUrl('/api/model/download')}
+            download
+            title="Download the model's project (a zip) to open in your own modelling tool: File > Import > Existing Projects into Workspace > Select archive file"
+            aria-label="Download model"
+          >
+            <Download size={15} /> <span className="lbl">Download model</span>
+          </a>
+        )}
+        {modelId && <ShareButton share={share} onChange={setShare} />}
         <div className="actions">
           <button
             disabled={!!busy}
@@ -894,7 +1028,7 @@ function Workbench() {
         </div>
         <ReportIssue view={diagram ? 'diagram' : 'home'} />
         <PeersButton variant={mobile ? 'count' : 'avatars'} peers={peers} user={user} diagrams={diagrams} onFollow={follow} onRename={() => setUserState(null)} />
-        <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.model}>
+        <div className={`status ${status?.ok ? 'ok' : 'bad'}`} title={status?.error ?? status?.model ?? undefined}>
           ● <span className="lbl">{status ? `${status.tool ?? 'puppet'}${status.ok ? '' : ' down'}` : '…'}</span>
         </div>
       </header>
@@ -1030,10 +1164,27 @@ function Workbench() {
             cursors={peerCursors}
             onCursor={sendCursor}
             onSeen={setSeen}
+            onLoadError={() => refreshDiagrams(true)}
             onLoaded={({ ms, elements, ids }) => (diagramIds.current = ids) && setLog((l) => (l && !l.startsWith('rendered') ? l : `rendered in ${ms} ms · ${elements} elements`))}
           />
         ) : !status ? (
           <div className="muted" style={{ padding: 16 }}>connecting…</div>
+        ) : status.ok && !status.model ? (
+          <div className="start empty-model">
+            <h3>No model open yet</h3>
+            {status.importers ? (
+              <>
+                <p className="muted">Make one: it opens here for everyone in this session.</p>
+                <button className="primary" onClick={() => setImportOpen(jobRunning(importJob) ? 'job' : 'form')}>
+                  <FilePlus2 size={15} /> New model from…
+                </button>
+              </>
+            ) : rootModels.length ? (
+              <p className="muted">Choose a model in the list at the top.</p>
+            ) : (
+              <p className="muted">This session has no model.</p>
+            )}
+          </div>
         ) : !tool.has('home') ? (
           <div className="start">
             <h3>{tool.loaded ? `${tool.name} model` : 'BenchWrap'}</h3>
@@ -1075,16 +1226,49 @@ function Workbench() {
                   },
                 ]
           }
+          toolName={tool.name}
           onPick={onTreeMenuPick}
           onClose={() => setTreeMenu(null)}
         />
+      )}
+      {treeRenaming && (
+        <div className="modal-back" onMouseDown={() => setTreeRenaming(null)}>
+          <form
+            className="modal"
+            onMouseDown={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault()
+              runRename(treeRenaming)
+            }}
+          >
+            <h3>Rename “{treeRenaming.item.name || treeRenaming.item.type}”</h3>
+            <input
+              className="filter"
+              autoFocus
+              value={treeRenaming.name}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setTreeRenaming({ ...treeRenaming, name: e.target.value })}
+              onKeyDown={(e) => e.key === 'Escape' && setTreeRenaming(null)}
+            />
+            <div className="row-buttons">
+              <button type="button" className="plain" onClick={() => setTreeRenaming(null)}>
+                <X size={14} /> Cancel
+              </button>
+              <button type="submit" disabled={!treeRenaming.name.trim()}>
+                <Check size={14} /> Rename
+              </button>
+            </div>
+          </form>
+        </div>
       )}
       {treeDeleting && (
         <div className="modal-back" onMouseDown={() => setTreeDeleting(null)}>
           <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
             <h3>Delete “{treeDeleting.name || treeDeleting.type}”?</h3>
             <div className="muted small">
-              Deletes the {treeDeleting.type} from the model, with Capella's cleanup of what depends on it (its views on diagrams, exchanges, traces). “Undo” brings it back.
+              {treeDeleting.kind === 'representation'
+                ? `Deletes the diagram (not the elements it shows). “Undo” brings it back.`
+                : `Deletes the ${treeDeleting.type} from the model, with ${tool.name}'s cleanup of what depends on it (its views on diagrams${tool.name === 'Capella' ? ', exchanges, traces' : ', its relationships'}). “Undo” brings it back.`}
             </div>
             <div className="row-buttons">
               <button className="plain" onClick={() => setTreeDeleting(null)} autoFocus>
@@ -1196,6 +1380,14 @@ function Workbench() {
 
       {instanceDown && <InstanceDown state={instanceDown} />}
       <InstanceNotice down={instanceDown} />
+      {importOpen && <NewModel job={importJob} showJob={importOpen === 'job'} preset={importPreset} share={modelId ? share : null} onShare={setShare} onClose={() => {
+        setImportOpen(false)
+        setImportPreset(null)
+        if (importJob && !jobRunning(importJob)) setImportDismissed(importJob.id)
+      }} />}
+      {!importOpen && importJob && importSeen.current.has(importJob.id) && importDismissed !== importJob.id && (
+        <ImportCard job={importJob} onExpand={() => setImportOpen('job')} onClose={() => setImportDismissed(importJob.id)} />
+      )}
       {modelAsk && (
         <div className="link-ask" role="alert">
           <span>

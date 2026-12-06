@@ -3,8 +3,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Boxes, CircleAlert, LogIn, Loader2, Users } from 'lucide-react'
+import { Boxes, Check, CircleAlert, Copy, Download, FilePlus2, LogIn, Loader2, Users } from 'lucide-react'
 import { lobbyApi, lobbyRoot } from './base'
+import { formatHash } from './deeplink'
 import { Avatar } from './Avatar'
 import { getUser, setUser } from './identity'
 import { LEGAL_HASH } from './Legal'
@@ -26,6 +27,20 @@ export type LobbyModel = {
   error?: string | null
   /** a stopped instance's work that the next join resumes (until then) */
   kept?: { stoppedAt: string; until: string }
+  /** the model the session made and chose to show here ("Share in the lobby"): title, importer, source document */
+  shared?: { title: string; source?: string; importer?: string; at?: string }
+  /** the shared model's project can be downloaded from the card (catalog download = true): GET models/<id>/download */
+  download?: boolean
+  /** "New model from …" on the card: the entry's importers (catalog importers; label and choice parameters as its
+   *  backend reported them when it last ran) */
+  importers?: LobbyImporter[]
+}
+export type LobbyImporter = {
+  id: string
+  /** the catalog's wording: "New model from <phrase>…" */
+  phrase?: string
+  label?: string
+  params?: { id: string; label: string; required?: boolean; choices: { value: string; label: string }[] }[]
 }
 export type LobbyModels = { enabled: boolean; capacity: { running: number; max: number }; models: LobbyModel[] }
 
@@ -42,6 +57,91 @@ const stateLabel: Record<LobbyModel['state'], string> = {
   running: 'running',
   stopping: 'stopping…',
   error: 'failed',
+}
+
+/** The link that joins a model's session: what the card's "Copy link" copies. */
+// an unlisted catalog entry shows on the lobby page only when the link names it: <lobby>/?show=<id>
+const show = new URLSearchParams(location.search).get('show')
+const modelsUrl = (api: string) => `${api}/models${show ? `?show=${encodeURIComponent(show)}` : ''}`
+const joinLink = (id: string) => new URL(`${lobbyRoot}m/${encodeURIComponent(id)}/`, location.href).href
+
+function CopyJoinLink({ id }: { id: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button
+      type="button"
+      title={`Copy the link to this session (${joinLink(id)}): whoever opens it joins the same model, live`}
+      onClick={() =>
+        void navigator.clipboard
+          .writeText(joinLink(id))
+          .then(() => setCopied(true))
+          .catch(() => window.prompt('Copy this link', joinLink(id)))
+      }
+    >
+      {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy link'}
+    </button>
+  )
+}
+
+/** The card's import action: "New model from a EULYNX specification…" (the catalog's phrase), else the importer's own
+ *  label, else plain "New model from…" (the dialog then lists what the session offers). */
+const importText = (i: LobbyImporter) => `New model from${i.phrase ? ` ${i.phrase}` : i.label ? `: ${i.label}` : ''}…`
+
+/** The card's choice for an importer (the first choice parameter it reported, e.g. the specification), or null. */
+const cardChoice = (i: LobbyImporter) => i.params?.[0] ?? null
+
+function CardImport({
+  m,
+  primary,
+  disabled,
+  onImport,
+}: {
+  m: LobbyModel
+  primary: boolean
+  disabled: boolean
+  onImport: (hash: string) => void
+}) {
+  const [picked, setPicked] = useState<Record<string, string>>({})
+  return (
+    <div className="lobby-import">
+      {(m.importers ?? []).map((i) => {
+        const choice = cardChoice(i)
+        const value = picked[i.id] ?? ''
+        const hash = formatHash({ kind: 'import', importer: i.id, params: choice && value ? { [choice.id]: value } : {} })
+        return (
+          <div key={i.id} className="lobby-import-row">
+            {choice && (
+              <select
+                aria-label={choice.label}
+                title={`${choice.label}: chosen here, the import dialog opens with it (you can still change it there)`}
+                value={value}
+                onChange={(e) => setPicked((p) => ({ ...p, [i.id]: e.target.value }))}
+              >
+                <option value="">{choice.label}: choose in the dialog</option>
+                {choice.choices.map((c) => (
+                  <option key={c.value} value={c.value}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            )}
+            <button
+              className={primary ? 'primary' : ''}
+              disabled={disabled}
+              title={
+                m.shared
+                  ? 'Open this session with the import dialog: the new model opens for everyone in the session; the shared model stays in it'
+                  : 'Open this session with the import dialog: the new model opens for everyone in the session'
+              }
+              onClick={() => onImport(hash)}
+            >
+              <FilePlus2 size={14} /> {importText(i)}
+            </button>
+          </div>
+        )
+      })}
+    </div>
+  )
 }
 
 const who = (name: string | null): Record<string, string> => (name ? { 'X-User': encodeURIComponent(name) } : {})
@@ -65,7 +165,7 @@ async function modelNow(id: string): Promise<LobbyModel | null> {
     if ('models' in d) return d.models.find((m) => m.id === id) ?? null
     return d
   }
-  const all = (await fetch(`${lobbyApi}/models`).then((x) => x.json())) as LobbyModels
+  const all = (await fetch(modelsUrl(lobbyApi)).then((x) => x.json())) as LobbyModels
   return all.models.find((m) => m.id === id) ?? null
 }
 
@@ -80,7 +180,7 @@ export function Lobby() {
   const nameRef = useRef<HTMLInputElement>(null)
   /** a join that waits for a name: asked in a dialog in the middle of a shaded page (the header field is easy to miss on
    *  a very wide screen) */
-  const [askName, setAskName] = useState<{ m: LobbyModel; fresh: boolean } | null>(null)
+  const [askName, setAskName] = useState<{ m: LobbyModel; fresh: boolean; hash?: string } | null>(null)
 
   useEffect(() => {
     document.title = 'BenchWrap · Sandbox'
@@ -91,7 +191,7 @@ export function Lobby() {
   }, [])
 
   const load = useCallback(() => {
-    fetch(`${lobbyApi}/models`)
+    fetch(modelsUrl(lobbyApi))
       .then(async (r) => {
         if (r.status === 429) throw new Error('rate limited, retrying')
         if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
@@ -118,9 +218,10 @@ export function Lobby() {
 
   const identity = me ?? (name.trim() || null)
 
-  const join = async (m: LobbyModel, fresh = false, asName?: string) => {
+  /** hash: where the workbench lands (e.g. #/import/<importer>: the import dialog open) */
+  const join = async (m: LobbyModel, fresh = false, asName?: string, hash = '') => {
     if (!identity && !asName) {
-      setAskName({ m, fresh })
+      setAskName({ m, fresh, hash })
       return
     }
     const as = me ?? asName ?? name.trim()
@@ -129,7 +230,7 @@ export function Lobby() {
     const started = Date.now()
     setJoining({ id: m.id, since: started })
     const go = (path: unknown) => {
-      location.href = lobbyRoot + (typeof path === 'string' ? path : `m/${encodeURIComponent(m.id)}/`)
+      location.href = lobbyRoot + (typeof path === 'string' ? path : `m/${encodeURIComponent(m.id)}/`) + hash
     }
     try {
       const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(m.id)}/join${fresh ? '?fresh=1' : ''}`, { method: 'POST', headers: who(as) })
@@ -268,6 +369,9 @@ export function Lobby() {
             const running = m.state === 'running'
             const canStart = enabled && (running || m.state === 'starting' || !atCapacity) && m.state !== 'stopping'
             const elapsed = busy ? Math.round((Date.now() - joining.since) / 1000) : 0
+            const joinBlocked = !canStart || !!(joining && !joining.error)
+            // an entry with importers offers the import first; once its session shares a model, joining that comes first
+            const importFirst = !!m.importers?.length && !m.shared
             return (
               <article key={m.id} className={`lobby-card${busy ? ' busy' : ''}`}>
                 <div className="lobby-card-top">
@@ -277,13 +381,45 @@ export function Lobby() {
                   </span>
                   <span className={`lobby-state ${m.state}`}>● {stateLabel[m.state] ?? m.state}</span>
                 </div>
-                <h2>{m.title}</h2>
-                <p className="lobby-desc">{m.description}</p>
+                {m.shared ? (
+                  <>
+                    <h2>{m.shared.title}</h2>
+                    <div className="lobby-shared">
+                      <span className="lobby-shared-tag">Imported model{m.state === 'running' ? ' · live session' : ''}</span>
+                      <span className="small">
+                        {m.shared.importer ? `Made with the ${m.shared.importer} importer` : 'Made with an importer'}
+                        {m.shared.source ? ` from ${m.shared.source}` : ''}
+                      </span>
+                      <span className="lobby-shared-actions">
+                        {m.download && (
+                          <a
+                            className="button-like"
+                            href={`${lobbyApi}/models/${encodeURIComponent(m.id)}/download`}
+                            download
+                            title="Download this model's project (a zip) to open in your own modelling tool: File > Import > Existing Projects into Workspace > Select archive file"
+                          >
+                            <Download size={14} /> Download (zip)
+                          </a>
+                        )}
+                        <CopyJoinLink id={m.id} />
+                      </span>
+                    </div>
+                    <p className="lobby-desc muted small lobby-sub">in “{m.title}”</p>
+                  </>
+                ) : (
+                  <>
+                    <h2>{m.title}</h2>
+                    <p className="lobby-desc">{m.description}</p>
+                  </>
+                )}
                 {m.state === 'error' && m.error && <p className="lobby-err small">{m.error}</p>}
+                {!!m.importers?.length && (
+                  <CardImport m={m} primary={importFirst} disabled={joinBlocked} onImport={(hash) => void join(m, false, undefined, hash)} />
+                )}
                 {m.kept && !busy && (
                   <p className="muted small">
                     The work from its last session is kept until {keptTime(m.kept.until)}: opening it resumes there.{' '}
-                    <button disabled={!canStart || !!(joining && !joining.error)} onClick={() => void join(m, true)}>
+                    <button disabled={joinBlocked} onClick={() => void join(m, true)}>
                       Start from a fresh copy
                     </button>
                   </p>
@@ -293,14 +429,19 @@ export function Lobby() {
                     <Users size={13} /> {m.users} {m.users === 1 ? 'person' : 'people'} here
                   </span>
                   <span style={{ flex: 1 }} />
-                  <button className="primary" disabled={!canStart || !!(joining && !joining.error)} onClick={() => void join(m)}>
+                  <button
+                    className={importFirst ? '' : 'primary'}
+                    disabled={joinBlocked}
+                    title={m.shared ? 'Join the session with the shared model' : importFirst ? 'Open the session as it is' : undefined}
+                    onClick={() => void join(m)}
+                  >
                     {busy ? (
                       <>
                         <Loader2 size={14} className="spin" /> {running ? 'Joining…' : 'Starting…'}
                       </>
                     ) : (
                       <>
-                        <LogIn size={14} /> {m.users > 0 ? `Join (${m.users} here)` : 'Open'}
+                        <LogIn size={14} /> {m.users > 0 ? `Join (${m.users} here)` : m.shared ? 'Open the model' : 'Open'}
                       </>
                     )}
                   </button>
@@ -338,10 +479,10 @@ export function Lobby() {
           initial={name}
           onCancel={() => setAskName(null)}
           onDone={(n) => {
-            const { m, fresh } = askName
+            const { m, fresh, hash } = askName
             setAskName(null)
             setName(n)
-            void join(m, fresh, n)
+            void join(m, fresh, n, hash)
           }}
         />
       )}

@@ -18,6 +18,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -33,7 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import elk_layout  # noqa: E402  (the same builder the round-trip test scripts use)
 
 from .historian import Historian  # noqa: E402
-from . import adapters, agent, gitundo, persist, requestlog, scenario_dsl, workflow  # noqa: E402
+from . import adapters, agent, download, gitundo, importers, persist, requestlog, scenario_dsl, workflow  # noqa: E402
 from .adapters.base import NOT_HANDLED, Adapter, http_error, no_route  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
@@ -61,9 +62,19 @@ MAX_USER = 400  # public: X-User / X-Client-Id header length (percent-encoded)
 # model answers (agent.available), and visitors cannot pick another model or thinking setting.
 PUBLIC_AGENT = os.environ.get("BENCHWRAP_PUBLIC_AGENT", "").strip().lower() in ("1", "true", "yes", "on")
 ASSISTANT = not PUBLIC or PUBLIC_AGENT
+# Start without a model (the puppet's workspace may be empty): nothing is opened until someone switches to a model or
+# an importer makes one (BENCHWRAP_IMPORTERS, importers.py). Routes that need a model answer 409 until then.
+EMPTY = os.environ.get("BENCHWRAP_EMPTY", "").strip().lower() in ("1", "true", "yes", "on")
+# "Download model" (GET /api/model/download): the open model's project as a zip. Off unless switched on.
+DOWNLOAD = os.environ.get("BENCHWRAP_DOWNLOAD", "").strip().lower() in ("1", "true", "yes", "on")
+DOWNLOAD_MAX = int(os.environ.get("BENCHWRAP_DOWNLOAD_MAX", str(200 * 1024 * 1024)))  # bytes, uncompressed
 
 app = FastAPI(title="BenchWrap backend", **({"docs_url": None, "redoc_url": None, "openapi_url": None} if PUBLIC else {}))
-client = httpx.Client(base_url=PUPPET, timeout=120)
+# No keep-alive to the puppet: its HTTP server (the JDK's) writes a response in two small writes without TCP_NODELAY,
+# so on a reused connection the second waits for the client's delayed ACK, ~40 ms per request (measured on Linux:
+# 40 ms with keep-alive, under 1 ms with a new connection per request; the importer's 67 diagrams took 98 s instead of
+# 31 s). A localhost connection costs far less than that.
+client = httpx.Client(base_url=PUPPET, timeout=120, limits=httpx.Limits(max_keepalive_connections=0))
 
 # The tool-specific half (adapters/): chosen from the puppet's /capabilities, at startup or, if the puppet is not up
 # yet, on the first request that needs it.
@@ -89,16 +100,37 @@ def tool() -> Adapter:
 # model open (sessions are per model there), so switching back is instant and nothing unsaved is lost. Not persisted:
 # a restart opens PUPPET_MODEL again.
 _current_model: str | None = None
+# Models an importer made: handle -> {"dir": host directory of the project, "container": the puppet's path of it,
+# "synced": the puppet's copy is on another host (PUPPET_IMPORT_SYNC), the host directory is a staging copy}
+_imported: dict[str, dict] = {}
 
 
 def model() -> str:
     """The model handle: the one switched to, else PUPPET_MODEL (PUPPET_AIRD still honoured), else the adapter's
-    default."""
-    return _current_model or os.environ.get("PUPPET_MODEL") or os.environ.get("PUPPET_AIRD") or tool().default_model
+    default; "" while a backend started empty (BENCHWRAP_EMPTY) has no model yet."""
+    if _current_model:
+        return _current_model
+    if EMPTY:
+        return ""
+    return os.environ.get("PUPPET_MODEL") or os.environ.get("PUPPET_AIRD") or tool().default_model
 
 
 def project() -> str:
+    if model() in _imported:
+        return _imported[model()]["container"]
     return os.environ.get("PUPPET_PROJECT") or tool().default_project
+
+
+def model_dir() -> Path | None:
+    """The host directory of the open model's project (where its files are saved), if this backend has it."""
+    m = model()
+    if not m:
+        return None
+    if m in _imported:
+        return _imported[m]["dir"]
+    d = Path(MODEL_DIR)
+    rel = PurePosixPath(m.lstrip("/")).parts[1:]
+    return d if rel and (d.joinpath(*rel)).is_file() else None
 
 
 def tool_name() -> str:
@@ -116,6 +148,8 @@ def _headers(client_id: str | None, user: str | None) -> dict:
 
 def puppet(method: str, route: str, *, content: bytes | None = None, raw: bool = False, client_id: str | None = None,
            user: str | None = None, timeout: float | None = None, **params):
+    if not model():
+        raise HTTPException(409, "no model is open")
     ad = tool()
     full = {**ad.handle_params(model()), **params}
     r = ad.send(client, method, route, full, content, _headers(client_id, user), timeout)
@@ -133,6 +167,10 @@ def ensure_open() -> bool:
     global _opened
     try:
         ad = tool()
+        if not model():  # started empty: nothing to open yet (or, resumed, the model an importer made in it)
+            restore_session()
+            _opened = True
+            return True
         ad.ensure_open(client, model(), project())
         _opened = True
         return True
@@ -166,14 +204,18 @@ def status():
     except httpx.HTTPError as e:
         return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": False, "public": PUBLIC,
                 "error": "the modelling tool is not reachable" if PUBLIC else str(e)}
-    m = model()
+    if EMPTY and not _restore_done.is_set():
+        return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": False, "public": PUBLIC,
+                "error": "opening the session's model again"}
+    m = model() or None
     caps = ad.capabilities()
     if PUBLIC:
         caps["features"] = [f for f in caps["features"] if f not in PUBLIC_OFF_FEATURES]
     return {"puppet": "" if PUBLIC else PUPPET, "tool": tool_name(), "ok": True, "mode": health.get("mode"), "model": m,
             "models": models, "capabilities": caps, "public": PUBLIC, "version": APP_VERSION,
             "assistant": {"enabled": ASSISTANT, "available": ASSISTANT and agent.available()}, "feed": "missing" if feed.get("missing") else
-            ("ok" if feed.get("ok") else "down")}
+            ("ok" if feed.get("ok") else "down"), "importers": bool(importers.available(ad.tool)),
+            "download": DOWNLOAD and bool(m), "share": LOBBY_SHARE and bool(m)}
 
 
 @app.get("/api/treeFilters")
@@ -192,6 +234,8 @@ def tree(id: str | None = None, offset: int = 0, limit: int = 200, filters: str 
          external: str | None = None):
     """A tree level. At the root, ``external`` (csv of resource URIs, feature "resources") adds the roots of those
     resources (imported models, profiles, libraries) after the model's own root."""
+    if not model():
+        return {"parent": id, "offset": offset, "total": 0, "items": []}
     params = {"offset": offset, "limit": min(limit, 1000) if PUBLIC else limit, **_filters(filters)}
     if id:
         params["id"] = id
@@ -222,8 +266,11 @@ _switch_lock = threading.Lock()
 def open_model(body: dict):
     """Switch this backend (all its users) to another root model of the workspace. The previous model stays open in
     the puppet; with history on, it is saved first, so its last changes are in its files (and the next commit)."""
+    return switch_model(body.get("model"))
+
+
+def switch_model(target: str | None) -> dict:
     global _current_model
-    target = body.get("model")
     ad = tool()
     known = {x["model"]: x for x in ad.root_models(client)}
     if target not in known:
@@ -232,7 +279,7 @@ def open_model(body: dict):
         old = model()
         if target == old:
             return {"model": old, "switched": False}
-        if historian.enabled:
+        if historian.enabled and old:
             r = ad.send(client, "POST", "/save", ad.handle_params(old), None, {})
             if r.status_code >= 400:
                 raise http_error(r)
@@ -244,10 +291,19 @@ def open_model(body: dict):
         _diagram_names.clear()
         for k in list(locks):  # leases are on elements of the old model
             locks.pop(k, None)
+        # the history follows the model: an imported project has its own working tree (none when it lives elsewhere)
+        imp = _imported.get(target)
+        historian.retarget(MODEL_DIR if imp is None else (None if imp["synced"] else imp["dir"]))
+        tag_original()
     broadcast_locks()
-    broadcast({"type": "model", "model": target, "previous": old})
+    broadcast({"type": "model", "model": target, "previous": old or None})
     broadcast({"type": "reset"})
-    return {"model": target, "previous": old, "switched": True, "open": r.json()}
+    if _share.get("shared") and _share.get("model") != target:  # a card shows the model it was switched on for
+        _share.clear()
+        _share["shared"] = False
+    if _imported or EMPTY:
+        save_session()
+    return {"model": target, "previous": old or None, "switched": True, "open": r.json()}
 
 
 @app.get("/api/object/{id}")
@@ -264,6 +320,8 @@ def browse(id: str):
 @app.get("/api/diagrams")
 def diagrams():
     """Every representation: diagrams, and tables (``diagram: false``, feature "tables": Sirius tables)."""
+    if not model():
+        return []
     return puppet("GET", "/diagrams")
 
 
@@ -314,6 +372,19 @@ def project_file(path: str):
 @app.get("/api/diagram/{uid}/map")
 def svgmap(uid: str):
     return puppet("GET", "/svgmap", uid=uid)
+
+
+@app.get("/api/diagram/{uid}/edgeLabels")
+def edge_labels(uid: str):
+    """Where each edge's labels are drawn (absolute diagram coordinates, from the puppet's /notation), so a selected
+    edge can show its label too. Empty for a puppet without /notation."""
+    try:
+        n = puppet("GET", "/notation", uid=uid)
+    except HTTPException:
+        return []
+    edges = {e.get("uid") for e in n.get("edges", [])}
+    return [{"owner": l["owner"], "abs": l["abs"]} for l in n.get("labels", [])
+            if l.get("owner") in edges and l.get("abs") and l.get("visible") is not False]
 
 
 @app.get("/api/diagram/{uid}/scenario")
@@ -763,7 +834,8 @@ def diagram_kinds(id: str):
 @app.get("/api/menu")
 def context_menu(where: str = "tree", target: str | None = None, diagram: str | None = None,
                  x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
-    """Capella's own context menu for a tree element or a diagram view, read from the real (hidden) workbench."""
+    """The tool's own context menu for a tree element or a diagram view (Capella: read from the real, hidden workbench;
+    Papyrus: the model explorer's menu, built from the same services)."""
     params = {"where": where}
     if target:
         params["target"] = target
@@ -774,7 +846,8 @@ def context_menu(where: str = "tree", target: str | None = None, diagram: str | 
 
 @app.post("/api/menu/run")
 def context_menu_run(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
-    """Fire one context-menu item, exactly as a click in Capella does (only items that need no dialog)."""
+    """Fire one context-menu item, as a click in the tool does (only items that need no dialog); ``value`` is what
+    the item asks for (a rename: the new name)."""
     refused = _locked_by_other([body.get("targetId")], x_client_id)
     if refused:
         return refused
@@ -783,8 +856,27 @@ def context_menu_run(body: dict, x_client_id: str | None = Header(None), x_user:
         params["target"] = body["target"]
     if body.get("diagram"):
         params["uid"] = body["diagram"]
-    return puppet("POST", "/menuRun", content=json.dumps({"path": body["path"]}).encode(), client_id=x_client_id,
-                  user=x_user, **params)
+    run = {"path": body["path"]}
+    if body.get("value") is not None:
+        run["value"] = body["value"]
+    return puppet("POST", "/menuRun", content=json.dumps(run).encode(), client_id=x_client_id, user=x_user, **params)
+
+
+@app.get("/api/stmTexts/{id}")
+def stm_texts(id: str):
+    """A state machine Transition's trigger, guard and effect (a State's entry, do, exit and internal transitions) with
+    their references, and the names usable in them (feature "stmTexts")."""
+    return puppet("GET", "/stmTexts", id=id)
+
+
+@app.post("/api/stmTexts/{id}")
+def stm_texts_set(id: str, body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
+    """Edit those texts ({trigger?, guard?, effect?, entry?, do?, exit?}, each {text, refs:[{start, length, id}]}): one
+    undo step. Refused while someone else holds the element's lease (423, like /api/set)."""
+    refused = _locked_by_other([id], x_client_id)
+    if refused:
+        return refused
+    return puppet("POST", "/stmTexts", content=json.dumps(body).encode(), client_id=x_client_id, user=x_user, id=id)
 
 
 def _relation(route: str, body: dict, keys: tuple[str, ...], client: str | None, user: str | None):
@@ -1235,9 +1327,24 @@ def save():
 
 subscribers: set[asyncio.Queue] = set()
 feed = {"seq": -1, "ok": False}
+_loop: asyncio.AbstractEventLoop | None = None  # the server's event loop (set at startup)
 
 
 def broadcast(event: dict) -> None:
+    """To every browser of the session; from any thread (a worker thread hands it to the event loop)."""
+    loop = _loop
+    if loop is not None:
+        try:
+            on_loop = asyncio.get_running_loop() is loop
+        except RuntimeError:
+            on_loop = False
+        if not on_loop:
+            loop.call_soon_threadsafe(_broadcast, event)
+            return
+    _broadcast(event)
+
+
+def _broadcast(event: dict) -> None:
     for q in list(subscribers):
         try:
             q.put_nowait(event)
@@ -1452,7 +1559,7 @@ IMPORT_CONTAINER = os.environ.get("PUPPET_IMPORT_DIR_CONTAINER", "/models/import
 def git(*args: str, check: bool = True) -> str:
     import subprocess
 
-    r = subprocess.run(["git", "-C", MODEL_DIR, *args], capture_output=True, text=True)
+    r = subprocess.run(["git", "-C", str(historian.dir), *args], capture_output=True, text=True)
     if check and r.returncode != 0:
         raise HTTPException(500, f"git {' '.join(args)}: {r.stderr.strip()}")
     return r.stdout
@@ -1515,7 +1622,7 @@ async def import_merge(body: dict, x_client_id: str | None = Header(None), x_use
                "GIT_COMMITTER_NAME": "BenchWrap", "GIT_COMMITTER_EMAIL": "benchwrap@benchwrap.local"}
         import subprocess
 
-        new = subprocess.run(["git", "-C", MODEL_DIR, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p",
+        new = subprocess.run(["git", "-C", str(historian.dir), "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-p",
                               f"origin/{branch}", "-m", msg], capture_output=True, text=True, env=env, check=True)
         git("update-ref", "-m", f"record import of {branch}", "HEAD", new.stdout.strip())
 
@@ -1529,7 +1636,7 @@ def history(limit: int = 100):
     if PUBLIC:  # no host paths, no remote (its URL may carry credentials; nothing is pushed anyway)
         return {"enabled": historian.enabled, "dir": "", "commits": historian.log(min(limit, 200)), "remote": None,
                 "push": {"remote": None}, "versions": historian.versions() if historian.enabled else []}
-    return {"enabled": historian.enabled, "dir": MODEL_DIR, "commits": historian.log(limit),
+    return {"enabled": historian.enabled, "dir": str(historian.dir), "commits": historian.log(limit),
             "remote": historian.remote_status() if historian.enabled else None, "push": historian.push_state,
             "versions": historian.versions() if historian.enabled else []}
 
@@ -1625,6 +1732,276 @@ def tag_original() -> None:
                            env={"GIT_COMMITTER_NAME": "BenchWrap", "GIT_COMMITTER_EMAIL": "benchwrap@benchwrap.local"})
 
 
+# ---------------------------------------------------------------- importers (importers.py, core/docs/importers.md)
+# A plugin makes a new model from something else (a specification document); the project lands in the import
+# directory (IMPORT_HOST, the puppet's IMPORT_CONTAINER), is imported, opened and switched to for everyone, then the
+# plugin's post-open step builds what needs the open model (diagrams) through the puppet, live in every browser.
+# PUPPET_IMPORT_SYNC: an rsync destination that mirrors IMPORT_HOST on the puppet's host, for a puppet on another
+# machine (development); IMPORT_HOST is then a staging copy, fetched back before a download, and has no history.
+
+IMPORT_SYNC = os.environ.get("PUPPET_IMPORT_SYNC") or None
+#: uploads (a file parameter): off in a public sandbox unless switched on; at most this many bytes
+IMPORT_UPLOADS = not PUBLIC or os.environ.get("BENCHWRAP_IMPORT_UPLOADS", "").strip().lower() in ("1", "true", "yes", "on")
+IMPORT_MAX_UPLOAD = int(os.environ.get("BENCHWRAP_IMPORT_MAX_UPLOAD", str((20 if PUBLIC else 100) * 1024 * 1024)))
+#: jobs per backend (a public session): each one adds a project to the puppet's workspace
+IMPORT_LIMIT = int(os.environ.get("BENCHWRAP_IMPORT_LIMIT", "5" if PUBLIC else "0"))
+IMPORT_TIMEOUT = float(os.environ.get("BENCHWRAP_IMPORT_TIMEOUT", "1800"))
+
+
+def _switch_imported(target: str, host_dir: Path | None, container: str, meta: dict | None = None) -> dict:
+    _imported[target] = {"dir": host_dir or IMPORT_HOST / PurePosixPath(container).name, "container": container,
+                         "synced": host_dir is None, "meta": meta or {}}
+    r = switch_model(target)
+    save_session()
+    return r
+
+
+# ---------------------------------------------------------------- the session record, "Share in the lobby"
+# The models importers made and the open one go to the state directory (persist.SESSION), so that a backend of an
+# empty session that is resumed (the lobby keeps the work directory) opens its model again. "Share in the lobby": the
+# session may show the model it made on its lobby card (the lobby reads the same file: its Manager.shared); off until
+# someone in the session switches it on, and only the title, the source and the importer's name are shown (never who).
+# BENCHWRAP_LOBBY_SHARE (set by the lobby for catalog entries with share) offers the switch.
+
+LOBBY_SHARE = os.environ.get("BENCHWRAP_LOBBY_SHARE", "").strip().lower() in ("1", "true", "yes", "on")
+_share: dict = {"shared": False}
+_restored = False
+#: set once a resumed empty session has its model open again (or there was none): /api/status says ok only then, so
+#: the lobby marks the instance running (and the browsers load) with the model, not before it
+_restore_done = threading.Event()
+
+
+def save_session() -> None:
+    persist.save({"version": 1, "current": model() or None,
+                  "imported": {m: {"dir": str(v["dir"]), "container": v["container"], "synced": v["synced"],
+                                   "meta": v.get("meta") or {}} for m, v in _imported.items()},
+                  "share": _share}, MODEL_DIR, persist.SESSION)
+
+
+def restore_session() -> None:
+    """A resumed empty session: the models importers made into the puppet's workspace again, the last one open."""
+    global _restored
+    if _restored or not EMPTY:
+        _restore_done.set()
+        return
+    _restored = True
+    try:
+        _restore(persist.load(MODEL_DIR, persist.SESSION))
+    finally:
+        _restore_done.set()
+
+
+def _restore(d: dict) -> None:
+    for m, v in (d.get("imported") or {}).items():
+        if isinstance(v, dict) and not v.get("synced") and v.get("container") and Path(v.get("dir") or "").is_dir():
+            _imported[m] = {"dir": Path(v["dir"]), "container": v["container"], "synced": False,
+                            "meta": v.get("meta") or {}}
+    if isinstance(d.get("share"), dict):
+        _share.update(d["share"])
+    cur = d.get("current")
+    if cur not in _imported:
+        return
+    for m, v in _imported.items():
+        r = client.post("/import", params={"path": v["container"]}, timeout=300)
+        if r.status_code >= 400:
+            print(f"session: {v['container']} not imported again: {r.text[:200]}")
+    try:
+        switch_model(cur)
+        print(f"session: {cur} open again (resumed)")
+    except HTTPException as e:
+        print(f"session: {cur} not opened again: {e.detail}")
+
+
+def share_suggestion() -> dict:
+    """What "Share in the lobby" would show for the open model: the importer's title and source, else its name."""
+    m = model()
+    imp = _imported.get(m) or {}
+    meta = imp.get("meta") or {}
+    return {"model": m or None, "title": meta.get("title") or (PurePosixPath(m).stem if m else ""),
+            "source": meta.get("source") or "", "importer": meta.get("importer") or ""}
+
+
+def share_state() -> dict:
+    shared = bool(_share.get("shared")) and _share.get("model") == model()
+    return {"available": LOBBY_SHARE and bool(model()), "shared": shared,
+            **({k: _share.get(k) for k in ("title", "source", "importer", "at")} if shared else {}),
+            "suggested": share_suggestion()}
+
+
+@app.get("/api/share")
+def get_share():
+    return share_state()
+
+
+@app.post("/api/share")
+def set_share(body: dict, x_user: str | None = Header(None)):
+    """{shared: true | false, title?}: show the open model on this session's lobby card, or stop showing it."""
+    if not LOBBY_SHARE:
+        raise HTTPException(403, "sharing in the lobby is not offered for this session")
+    if not model():
+        raise HTTPException(409, "no model is open")
+    on = bool(body.get("shared"))
+    if on:
+        sug = share_suggestion()
+        title = " ".join(str(body.get("title") or sug["title"]).split())[:120]
+        if not title:
+            raise HTTPException(400, "a title is needed")
+        _share.clear()
+        _share.update({"shared": True, "model": model(), "title": title, "source": sug["source"][:240],
+                       "importer": sug["importer"][:80],
+                       "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+    else:
+        _share.clear()
+        _share["shared"] = False
+    save_session()
+    who = urllib.parse.unquote(x_user) if x_user else None
+    out = share_state()
+    broadcast({"type": "share", "share": out, "by": who})
+    return out
+
+
+import_runner = importers.Runner(importers.Host(
+    http=client, tool=lambda: tool(), broadcast=lambda e: broadcast(e), switch_to=_switch_imported,
+    save=lambda: puppet("POST", "/save"), import_host=IMPORT_HOST, import_container=IMPORT_CONTAINER,
+    sync=IMPORT_SYNC, rsync=os.environ.get("BENCHWRAP_RSYNC", "rsync"),
+    history=os.environ.get("BENCHWRAP_IMPORT_HISTORY", "1").strip().lower() not in ("0", "false", "no", "off"),
+    public=PUBLIC))
+
+
+def _importers() -> dict:
+    try:
+        t = tool().tool
+    except httpx.HTTPError:
+        t = None
+    return importers.available(t)
+
+
+@app.get("/api/importers")
+def list_importers():
+    """The importers this session offers (none unless BENCHWRAP_IMPORTERS), and the current or last job."""
+    job = import_runner.job
+    return {"importers": [importers.describe(x) for x in _importers().values()], "uploads": IMPORT_UPLOADS,
+            "maxUpload": IMPORT_MAX_UPLOAD, "job": job.snapshot() if job else None}
+
+
+@app.get("/api/importers/job")
+def import_job():
+    job = import_runner.job
+    return {"job": job.snapshot() if job else None}
+
+
+@app.post("/api/importers/job/cancel")
+def cancel_import():
+    job = import_runner.job
+    if not job or job.finished is not None:
+        raise HTTPException(409, "no import is running")
+    job.cancel.set()
+    return {"cancelling": job.id}
+
+
+@app.post("/api/importers/{importer_id}/jobs")
+async def start_import(importer_id: str, request: Request, params: str | None = None, file: str | None = None,
+                       x_user: str | None = Header(None), x_client_id: str | None = Header(None),
+                       x_upload_name: str | None = Header(None)):
+    """Start a job. JSON body {params}; or, with a file parameter, the file itself as the body (any content type
+    but JSON), the other parameters as JSON in ?params= and the file parameter's id in ?file=."""
+    imp = _importers().get(importer_id)
+    if imp is None:
+        raise HTTPException(404, f"no importer {importer_id!r}")
+    if import_runner.busy:
+        raise HTTPException(409, "an import is already running in this session")
+    if IMPORT_LIMIT and import_runner.count >= IMPORT_LIMIT:
+        raise HTTPException(429, f"this session has made {IMPORT_LIMIT} models already")
+    upload: Path | None = None
+    name: str | None = None
+    ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    try:
+        if ctype == "application/json" or not file:
+            body = await request.json() if ctype == "application/json" else {}
+            given = (body or {}).get("params") or {}
+        else:
+            if not IMPORT_UPLOADS:
+                raise HTTPException(403, "uploads are not available in this session")
+            spec = {p["id"]: p for p in importers.describe(imp)["params"]}
+            if spec.get(file, {}).get("type") != "file":
+                raise HTTPException(400, f"{file!r} is not a file parameter of this importer")
+            try:
+                if int(request.headers.get("content-length") or 0) > IMPORT_MAX_UPLOAD:
+                    raise HTTPException(413, f"the file is larger than {IMPORT_MAX_UPLOAD // (1024 * 1024)} MB")
+            except ValueError:
+                raise HTTPException(400, "bad content-length") from None
+            name = urllib.parse.unquote(x_upload_name or "upload")[-200:]
+            suffix = "".join(c for c in Path(name).suffix[:10] if c.isalnum() or c == ".")
+            fd, tmp = tempfile.mkstemp(prefix="benchwrap-upload-", suffix=suffix,
+                                       dir=os.environ.get("BENCHWRAP_IMPORT_WORK") or None)
+            upload = Path(tmp)
+            size = 0
+            with os.fdopen(fd, "wb") as f:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > IMPORT_MAX_UPLOAD:
+                        raise HTTPException(413, f"the file is larger than {IMPORT_MAX_UPLOAD // (1024 * 1024)} MB")
+                    f.write(chunk)
+            if not size:
+                raise HTTPException(400, "the file is empty")
+            given = json.loads(params) if params else {}
+        if not isinstance(given, dict):
+            raise HTTPException(400, "params: an object expected")
+        checked = importers.check_params(imp, given, upload is not None)
+        user = urllib.parse.unquote(x_user) if x_user else None
+        job = import_runner.start(imp, checked, user, x_client_id, upload, name, IMPORT_TIMEOUT)
+    except importers.ImportFailed as e:
+        if upload:
+            upload.unlink(missing_ok=True)
+        raise HTTPException(400, str(e)) from None
+    except (HTTPException, ValueError):
+        if upload:
+            upload.unlink(missing_ok=True)
+        raise
+    return {"job": job.snapshot()}
+
+
+# ---------------------------------------------------------------- download (BENCHWRAP_DOWNLOAD, download.py)
+
+_download_lock = threading.Lock()
+
+
+@app.get("/api/model/download")
+def download_model():
+    """The open model's project as a zip (saved first), to import into the desktop tool."""
+    if not DOWNLOAD:
+        raise HTTPException(403, "downloads are not enabled for this session")
+    d = model_dir()
+    if d is None or not d.is_dir():
+        raise HTTPException(404, "the open model's files are not on this server")
+    if not _download_lock.acquire(timeout=60):
+        raise HTTPException(429, "another download is being prepared; try again")
+    try:
+        puppet("POST", "/save")
+        if _imported.get(model(), {}).get("synced"):
+            import_runner.pull(d)
+        top = PurePosixPath(model().lstrip("/")).parts[0]
+        fd, tmp = tempfile.mkstemp(prefix="benchwrap-download-", suffix=".zip")
+        os.close(fd)
+        try:
+            info = download.write_zip(d, Path(tmp), top, DOWNLOAD_MAX)
+        except download.TooLarge as e:
+            os.unlink(tmp)
+            raise HTTPException(413, str(e)) from None
+        except Exception:
+            os.unlink(tmp)
+            raise
+    finally:
+        _download_lock.release()
+    from fastapi.responses import FileResponse
+    from starlette.background import BackgroundTask
+
+    safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", top) or "model"
+    return FileResponse(tmp, media_type="application/zip", filename=f"{safe}.zip",
+                        headers={"X-Files": str(info["files"]), "Cache-Control": "no-store"},
+                        background=BackgroundTask(os.unlink, tmp))
+
+
 def reselect(reopen: bool = True) -> None:
     """The puppet restarted (maybe as a newer image): read its capabilities again, and open the model again."""
     global _adapter
@@ -1641,6 +2018,8 @@ def reselect(reopen: bool = True) -> None:
 
 @app.on_event("startup")
 async def start_feed() -> None:
+    global _loop
+    _loop = asyncio.get_running_loop()
     asyncio.create_task(open_when_up())
     asyncio.create_task(feed_loop())
     asyncio.create_task(historian.run())
@@ -1707,6 +2086,10 @@ PUBLIC_BLOCKED = ([] if PUBLIC_AGENT else [re.compile(r"^/api/agent(/|$)")]) + [
     re.compile(r"^/api/branches/?$"), re.compile(r"^/api/import(/|$)")]
 
 
+#: an importer's file upload (the body is the file, not JSON; start_import enforces its own size limit)
+UPLOAD_PATH = re.compile(r"^/api/importers/[^/]+/jobs$")
+
+
 def _too_long(v, limit: int) -> bool:
     if isinstance(v, str):
         return len(v) > limit
@@ -1745,6 +2128,8 @@ class PublicGuard:
             return await refuse(413, f"query too long (at most {MAX_FIELD} characters per value)")
         if scope["method"] not in ("POST", "PUT", "PATCH"):
             return await self.inner(scope, receive, send)
+        if UPLOAD_PATH.match(path) and not headers.get(b"content-type", b"").startswith(b"application/json"):
+            return await self.inner(scope, receive, send)  # a file for an importer: the route streams and caps it
         try:
             if int(headers.get(b"content-length", b"0") or 0) > MAX_BODY:
                 return await refuse(413, f"request too large (at most {MAX_BODY} bytes)")

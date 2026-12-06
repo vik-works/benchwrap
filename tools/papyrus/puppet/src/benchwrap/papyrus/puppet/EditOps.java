@@ -12,7 +12,6 @@ import java.util.Set;
 
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IProject;
-import org.eclipse.core.runtime.NullProgressMonitor;
 import org.eclipse.draw2d.geometry.Point;
 import org.eclipse.emf.common.util.URI;
 import org.eclipse.emf.ecore.EObject;
@@ -133,8 +132,12 @@ final class EditOps {
   static List<View> drop(ModelService.Session s, Diagram d, String intoView, List<EObject> elements, int x, int y) {
     return RenderOps.withEditParts(s, d, (dep, gen) -> {
       EditPart target = dep;
+      List<EditPart> candidates = List.of(dep);
       if (intoView != null) {
-        target = compartment(editPart(dep, (View) ModelService.find(s, intoView)));
+        // into a shape: its list compartments (attributes, operations, literals, proxy ports), its shape compartments
+        // (structure), then the shape itself (a port goes onto its block's shape, a border item); the first that takes it
+        candidates = dropCandidates(editPart(dep, (View) ModelService.find(s, intoView)));
+        target = candidates.get(0);
       }
       Set<View> before = new HashSet<>(allViews(d));
       List<View> created = new ArrayList<>();
@@ -143,7 +146,15 @@ final class EditOps {
         DropObjectsRequest req = new DropObjectsRequest();
         req.setObjects(List.of(e));
         req.setLocation(new Point(x + 220 * i++, y));
-        Command c = target.getCommand(req);
+        Command c = null;
+        for (EditPart alt : candidates) {
+          Command c2 = alt.getCommand(req);
+          if (c2 != null && c2.canExecute()) {
+            c = c2;
+            target = alt;
+            break;
+          }
+        }
         if (c == null || !c.canExecute()) {
           throw new IllegalArgumentException("drop of " + ModelService.id(e) + " not possible on " + ModelService.id(
               target.getModel() instanceof EObject ? (EObject) target.getModel() : d));
@@ -167,6 +178,11 @@ final class EditOps {
    * into ("" or absent = the diagram background), {@code x, y} absolute. Returns a ToolResult (added/removed views).
    */
   static Object dropRoute(String di, String uid, String target, String elements, int x, int y) {
+    return dropRoute(di, uid, target, elements, x, y, null);
+  }
+
+  /** As above; {@code classes} (comma list, may be null) = Papyrus' "CSS class" style on every new shape or edge. */
+  static Object dropRoute(String di, String uid, String target, String elements, int x, int y, String classes) {
     ModelService.Session s = ModelService.session(di);
     Diagram d = ModelService.diagram(s, uid);
     List<EObject> es = new ArrayList<>();
@@ -186,6 +202,31 @@ final class EditOps {
     List<String> addedUids = new ArrayList<>();
     for (Object a : added) {
       addedUids.add((String) ((Map<?, ?>) a).get("uid"));
+    }
+    if (classes != null && !classes.isBlank() && !addedUids.isEmpty()) {
+      List<View> views = new ArrayList<>();
+      for (String u : addedUids) {
+        EObject v = d.eResource() == null ? null : d.eResource().getEObject(u);
+        if (v instanceof View) {
+          views.add((View) v);
+        }
+      }
+      s.stack().execute(new org.eclipse.emf.transaction.RecordingCommand(s.domain, "CSS classes") {
+        @Override
+        protected void doExecute() {
+          for (View v : views) {
+            org.eclipse.gmf.runtime.notation.StringListValueStyle st =
+                org.eclipse.gmf.runtime.notation.NotationFactory.eINSTANCE.createStringListValueStyle();
+            st.setName("cssClass");
+            for (String c : classes.split(",")) {
+              if (!c.isBlank()) {
+                st.getStringListValue().add(c.trim());
+              }
+            }
+            v.getStyles().add(st);
+          }
+        }
+      });
     }
     StackGroups.setInverse(() -> {
       org.eclipse.gmf.runtime.common.core.command.CompositeCommand cc =
@@ -235,7 +276,8 @@ final class EditOps {
       }
       DiagramOps.primaryViews(d).forEach((u, v) -> {
         Object ep = dep.getViewer().getEditPartRegistry().get(v);
-        if (ep instanceof ShapeEditPart && shows(v, e) && accepts(compartment((EditPart) ep), e)) {
+        if (ep instanceof ShapeEditPart && shows(v, e)
+            && dropCandidates((EditPart) ep).stream().anyMatch(c -> accepts(c, e))) {
           out.add(u);
         }
       });
@@ -329,14 +371,22 @@ final class EditOps {
     return (EditPart) ep;
   }
 
-  /** The first shape compartment of a shape (where its children go), or the shape itself. */
-  private static EditPart compartment(EditPart ep) {
-    for (Object c : ep.getChildren()) {
-      if (c instanceof ShapeCompartmentEditPart) {
-        return (EditPart) c;
+  /** Where a drop on a shape may go: its list compartments, its shape compartments, then the shape itself. */
+  private static List<EditPart> dropCandidates(EditPart ep) {
+    List<EditPart> out = new ArrayList<>();
+    for (Object c : ep.getChildren()) { // list compartments (attributes, operations, literals) first
+      if (c instanceof org.eclipse.gmf.runtime.diagram.ui.editparts.CompartmentEditPart
+          && !(c instanceof ShapeCompartmentEditPart)) {
+        out.add((EditPart) c);
       }
     }
-    return ep;
+    for (Object c : ep.getChildren()) {
+      if (c instanceof ShapeCompartmentEditPart) {
+        out.add((EditPart) c);
+      }
+    }
+    out.add(ep);
+    return out;
   }
 
   private static List<View> allViews(Diagram d) {
@@ -427,7 +477,7 @@ final class EditOps {
     if (frame != null && !parts.isEmpty()) {
       drop(s, ibd, ModelService.id(frame), parts, 40, 60);
     }
-    ms.save(new NullProgressMonitor());
+    ModelService.write(ms);
     if (federation) {
       federate(s, p, notes);
     }
@@ -505,7 +555,7 @@ final class EditOps {
       changed = true;
     }
     if (changed) {
-      s.modelSet.save(new NullProgressMonitor());
+      ModelService.write(s.modelSet);
     }
     IFile fleetDi = p.getFile(FLEET + ".di");
     if (!fleetDi.exists()) {
@@ -572,7 +622,7 @@ final class EditOps {
         notes.add("imported Vehicle not shown on the Fleet BDD: " + e.getMessage());
       }
     }
-    f.modelSet.save(new NullProgressMonitor());
+    ModelService.write(f.modelSet);
   }
 
   private static void setFeature(ModelService.Session s, EObject o, org.eclipse.emf.ecore.EStructuralFeature f,

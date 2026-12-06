@@ -66,6 +66,8 @@ type Props = {
    * in view) and the multi-selection (model element ids)
    */
   onSeen?: (s: { inView: string[] | null; selected: string[] }) => void
+  /** the SVG or its map could not be loaded (e.g. the diagram is gone) */
+  onLoadError?: (error: string) => void
 }
 
 /** A drag in progress that asks Capella where it may end: moving a view, a tree element, or an edge end. */
@@ -117,7 +119,11 @@ type Gesture = {
  */
 export function DiagramView(props: Props) {
   const { uid, version, selectedId, onPick, onLoaded, peers = [], cursors = [], onCursor, tool, busy } = props
-  const toolName = useTool().name
+  const toolInfo = useTool()
+  const toolName = toolInfo.name
+  const hasNotation = toolInfo.has('notation')
+  // where each edge's labels are drawn, so a selected edge shows its label too (tools with /notation)
+  const [edgeLabels, setEdgeLabels] = useState<{ owner: string; abs: [number, number, number, number] }[]>([])
   const [url, setUrl] = useState<string | null>(null)
   const [map, setMap] = useState<SvgMap | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -171,6 +177,8 @@ export function DiagramView(props: Props) {
   const host = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
   const fitted = useRef<string | null>(null)
+  // which diagram the loaded map belongs to: on a diagram change the old map is still there until the new one loads
+  const mapOf = useRef<string | null>(null)
   const coarse = useMediaQuery(COARSE_QUERY)
   const fingers = useRef(new Map<number, [number, number]>())
   const touchG = useRef<Touch1 | Pinch | null>(null)
@@ -179,47 +187,87 @@ export function DiagramView(props: Props) {
   const lastTouch = useRef(0)
   const [pressHint, setPressHint] = useState<string | null>(null)
 
+  // Load the SVG and its map for each version, at the rate the puppet renders: while a load is in flight, newer
+  // versions only mark it stale and one more load follows when it lands (its result is shown meanwhile). Cancelling the
+  // load in flight on every version instead showed nothing new while a script kept editing (each feed entry a version,
+  // each render queued behind the script's requests on the puppet's UI thread) until it stopped.
+  const loader = useRef({ uid: '', gen: 0, busy: false, again: false })
+  const objectUrl = useRef<string | null>(null)
+  const loadedCb = useRef({ onLoaded, onLoadError: props.onLoadError })
+  loadedCb.current = { onLoaded, onLoadError: props.onLoadError }
   useEffect(() => {
-    let cancelled = false
-    let created: string | null = null
-    setLoading(true)
-    setError(null)
-    Promise.all([api.svg(uid), api.map(uid)])
-      .then(([svg, m]) => {
-        if (cancelled) return
-        created = URL.createObjectURL(svg.blob)
-        setUrl(created)
-        // the export is cropped to the content: when it grows left or up the origin moves; pan by the same amount so
-        // the drawing stays put on screen
-        const prev = prevOrigin.current
-        if (prev && prev.uid === uid && (prev.o[0] !== m.origin[0] || prev.o[1] !== m.origin[1])) {
-          setView((v) => ({ ...v, tx: v.tx + (m.origin[0] - prev.o[0]) * v.scale, ty: v.ty + (m.origin[1] - prev.o[1]) * v.scale }))
-        }
-        prevOrigin.current = { uid, o: m.origin }
-        setMap(m)
-        setMulti((cur) => {
-          const ids = new Set(m.elements.map((e) => e.uid))
-          const kept = [...cur].filter((u) => ids.has(u))
-          return kept.length === cur.size ? cur : new Set(kept)
-        })
-        setGhost(null)
-        setGroupGhost(null)
-        setDrag(null)
-        const ids = new Set<string>()
-        m.elements.forEach((e) => {
-          if (e.semanticId) ids.add(e.semanticId)
-          if (e.targetId) ids.add(e.targetId)
-        })
-        onLoaded?.({ ms: svg.ms, elements: m.elements.length, ids })
-      })
-      .catch((e) => !cancelled && setError(String(e)))
-      .finally(() => !cancelled && setLoading(false))
-    return () => {
-      cancelled = true
-      if (created) URL.revokeObjectURL(created)
+    const L = loader.current
+    if (L.uid !== uid) {
+      L.uid = uid // another diagram: whatever is in flight is of the old one
+      L.gen++
+      L.busy = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid, version])
+    if (L.busy) {
+      L.again = true
+      return
+    }
+    const load = () => {
+      const gen = L.gen
+      L.busy = true
+      L.again = false
+      setLoading(true)
+      setError(null)
+      Promise.all([api.svg(uid), api.map(uid), hasNotation ? api.edgeLabels(uid).catch(() => []) : Promise.resolve([])])
+        .then(([svg, m, labels]) => {
+          if (gen !== L.gen) return
+          if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
+          objectUrl.current = URL.createObjectURL(svg.blob)
+          setUrl(objectUrl.current)
+          // the export is cropped to the content: when it grows left or up the origin moves; pan by the same amount so
+          // the drawing stays put on screen
+          const prev = prevOrigin.current
+          if (prev && prev.uid === uid && (prev.o[0] !== m.origin[0] || prev.o[1] !== m.origin[1])) {
+            setView((v) => ({ ...v, tx: v.tx + (m.origin[0] - prev.o[0]) * v.scale, ty: v.ty + (m.origin[1] - prev.o[1]) * v.scale }))
+          }
+          prevOrigin.current = { uid, o: m.origin }
+          mapOf.current = uid
+          setMap(m)
+          setEdgeLabels(labels)
+          setMulti((cur) => {
+            const ids = new Set(m.elements.map((e) => e.uid))
+            const kept = [...cur].filter((u) => ids.has(u))
+            return kept.length === cur.size ? cur : new Set(kept)
+          })
+          setGhost(null)
+          setGroupGhost(null)
+          setDrag(null)
+          const ids = new Set<string>()
+          m.elements.forEach((e) => {
+            if (e.semanticId) ids.add(e.semanticId)
+            if (e.targetId) ids.add(e.targetId)
+          })
+          loadedCb.current.onLoaded?.({ ms: svg.ms, elements: m.elements.length, ids })
+        })
+        .catch((e) => {
+          if (gen !== L.gen) return
+          setError(String(e))
+          loadedCb.current.onLoadError?.(String(e))
+        })
+        .finally(() => {
+          if (gen !== L.gen) return
+          L.busy = false
+          if (L.again) load()
+          else setLoading(false)
+        })
+    }
+    load()
+  }, [uid, version, hasNotation])
+  useEffect(
+    () => () => {
+      const L = loader.current
+      L.gen++ // unmounted: drop what is in flight (a remount starts over)
+      L.uid = ''
+      L.busy = false
+      if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
+      objectUrl.current = null
+    },
+    [],
+  )
 
   const fit = useCallback(() => {
     if (!map || !host.current) return
@@ -230,8 +278,9 @@ export function DiagramView(props: Props) {
     setView({ scale, tx: (w - map.width * scale) / 2, ty: Math.max(20, (r.height - map.height * scale) / 2) })
   }, [map, props.padRight])
 
+  // fit to view once per diagram, when its own map has arrived (not the previous diagram's, still shown meanwhile)
   useLayoutEffect(() => {
-    if (map && fitted.current !== uid) {
+    if (map && mapOf.current === uid && fitted.current !== uid) {
       fitted.current = uid
       fit()
     }
@@ -958,6 +1007,11 @@ export function DiagramView(props: Props) {
               return <line className="rubber" x1={fixed[0]} y1={fixed[1]} x2={pointer[0]} y2={pointer[1]} strokeWidth={2 / view.scale} />
             })()}
             {!tool && selected.map((e) => shape(e, e === selEl ? 'sel' : 'sel2', view.scale))}
+            {!tool && map && selected.filter((e) => e.kind === 'edge').flatMap((e) =>
+              edgeLabels.filter((l) => l.owner === e.uid).map((l, i) => (
+                <rect key={'lbl' + e.uid + i} className="sel-label" x={l.abs[0] - map.origin[0] - 3} y={l.abs[1] - map.origin[1] - 2}
+                  width={l.abs[2] + 6} height={l.abs[3] + 4} rx={3} strokeWidth={1.5 / Math.max(view.scale, 0.3)} />
+              )))}
             {!tool && selNote && shape(selNote, 'sel', view.scale)}
             {!tool && [...multi].map((u) => byUid.get(u)).filter((e) => e && !selected.includes(e)).map((e) => shape(e!, 'sel', view.scale))}
             {!tool && multi.size > 1 &&
