@@ -173,6 +173,8 @@ export function DiagramView(props: Props) {
   const host = useRef<HTMLDivElement>(null)
   const gesture = useRef<Gesture | null>(null)
   const fitted = useRef<string | null>(null)
+  // which diagram the loaded map belongs to: on a diagram change the old map is still there until the new one loads
+  const mapOf = useRef<string | null>(null)
   const coarse = useMediaQuery(COARSE_QUERY)
   const fingers = useRef(new Map<number, [number, number]>())
   const touchG = useRef<Touch1 | Pinch | null>(null)
@@ -219,6 +221,7 @@ export function DiagramView(props: Props) {
             setView((v) => ({ ...v, tx: v.tx + (m.origin[0] - prev.o[0]) * v.scale, ty: v.ty + (m.origin[1] - prev.o[1]) * v.scale }))
           }
           prevOrigin.current = { uid, o: m.origin }
+          mapOf.current = uid
           setMap(m)
           setMulti((cur) => {
             const ids = new Set(m.elements.map((e) => e.uid))
@@ -270,8 +273,9 @@ export function DiagramView(props: Props) {
     setView({ scale, tx: (w - map.width * scale) / 2, ty: Math.max(20, (r.height - map.height * scale) / 2) })
   }, [map, props.padRight])
 
+  // fit to view once per diagram, when its own map has arrived (not the previous diagram's, still shown meanwhile)
   useLayoutEffect(() => {
-    if (map && fitted.current !== uid) {
+    if (map && mapOf.current === uid && fitted.current !== uid) {
       fitted.current = uid
       fit()
     }
