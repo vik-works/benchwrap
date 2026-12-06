@@ -107,8 +107,8 @@ Legend:
 
 | Route | M | Params / body | Response (key fields) | Used by | Feed | Class | Impl |
 |---|---|---|---|---|---|---|---|
-| `/menu` | GET | `where: tree\|diagram`, `target?`, `uid?` | `{ms, items:[{sep?, label, enabled, mode: run\|copy\|delete\|deleteFromDiagram\|select\|newDiagram\|sub\|desktop, checked, icon, id, children}]}` | `/api/menu` → ContextMenu (tree + diagram); agent `_creatable` agent.py:190 | **(W)**: not in READ_ONLY | C | real SWT menus of Capella explorer/editor; modes by label (MenuOps.java:151-190, RUN list :185) |
-| `/menuRun` | POST | `where, target?, uid?`, body `{path:[label,…]}` | `{changed, created[ids], selection[ids], text, interactions}` | `/api/menu/run` → menus; **agent create** agent.py:400 | W | C | clicks the SWT item |
+| `/menu` | GET | `where: tree\|diagram`, `target?`, `uid?` | `{ms, items:[{sep?, label, enabled, mode: run\|copy\|delete\|deleteFromDiagram\|select\|newDiagram\|rename\|sub\|desktop, checked, icon, id, children}]}` | `/api/menu` → ContextMenu (tree + diagram); agent `_creatable` agent.py:190 | **(W)** Capella: not in READ_ONLY; RO Papyrus | C / P | Capella: real SWT menus of Capella explorer/editor; modes by label (MenuOps.java:151-190, RUN list :185). Papyrus: the model explorer's menu built from its services (papyrus MenuOps.java), see tools/papyrus/puppet/README.md |
+| `/menuRun` | POST | `where, target?, uid?`, body `{path:[label,…], value?}` | `{changed, created[ids], selection[ids], text, interactions}` | `/api/menu/run` → menus; **agent create** agent.py:400 | W | C / P | Capella: clicks the SWT item. Papyrus: runs the item (`value` = the new name for mode `rename`) |
 | `/deleteElement` | POST | `id` | `{executed, interactions}` | `/api/element/{id}/delete` → tree delete; agent agent.py:420 | W | G | Capella `CapellaDeleteCommand` |
 | `/undoMine` | POST | header `X-Puppet-User`; `from?, to?` (a group of change-feed seqs) | `{undone, seq, how: stack\|inverse\|group, reason?, result?\|sets?}`; a group: `{group:{from, to, undone, seqs}, complete}` | `/api/undo` with user (with the user's latest scenario build as from/to) | W | G | feed op log + command stack (core `Undo`) |
 | `/undo` | POST | – | `{undone, label, housekeeping, interactions}` | `/api/undo` anonymous main.py:570 | W | G | command stack |
@@ -419,7 +419,9 @@ Inside the puppet, these Capella bindings carry over into anything copied as a t
   - `/treeFilters`
   - `/file`
 
-**Capella-only, not expected from Papyrus:** `/home`, `/scenario`, `/table*`, `/browse`, `/menu*`, `/import*`.
+**Capella-only, not expected from Papyrus:** `/home`, `/scenario`, `/table*`, `/browse`, `/import*`. (`/menu` and
+`/menuRun` exist in the Papyrus puppet too, feature `menus`: the model explorer's menu rebuilt from Papyrus' services,
+see tools/papyrus/puppet/README.md.)
 `/filters` and `/filter` stay optional. The concept maps loosely to Papyrus filters/layers.
 
 **Selecting tool-specific behaviour:**
