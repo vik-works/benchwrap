@@ -55,7 +55,24 @@ export type ObjectProps = {
   /** URI of the file it lives in, and whether that file is read-only in this model (feature "resources") */
   resource?: string | null
   readOnly?: boolean
+  /** the element's metaclass (Papyrus: "Transition", "State"; type may be a stereotype) */
+  metaclass?: string
 }
+
+/** A reference inside a state machine text: length characters from start are the name of element id. */
+export type StmRef = { start: number; length: number; id: string | null; name?: string | null; type?: string | null }
+/** One text of a transition or state (feature "stmTexts"); host = the element holding it (none: no such part yet). */
+export type StmText = { text: string; refs: StmRef[]; host?: string | null }
+export type StmTrigger = StmText & { kind: 'change' | 'signal' | 'time' | 'call' | 'other' | 'none'; event?: string; more?: number }
+export type StmTransition = { id: string; source: Ref | null; target: Ref | null; internal: boolean; trigger: StmTrigger; guard: StmText; effect: StmText }
+/** A name usable in the texts: the owning block's ports, properties, operations, the model's signals, "External" elements. */
+export type StmCandidate = { id: string; name: string; metaclass: string; type: string | null; scope: 'block' | 'signal' | 'external' }
+export type StmTexts = (
+  | ({ kind: 'transition'; readOnly: boolean } & StmTransition)
+  | { kind: 'state'; id: string; name: string | null; readOnly: boolean; entry: StmText; do: StmText; exit: StmText; internal: StmTransition[] }
+) & { candidates?: StmCandidate[]; changed?: string[]; noop?: boolean }
+export type StmPart = 'trigger' | 'guard' | 'effect' | 'entry' | 'do' | 'exit'
+export type StmEdit = { text: string; refs: { start: number; length: number; id: string }[]; kind?: 'change' | 'signal' | 'none' }
 
 /** One file of the model federation (/api/resources). */
 export type ResourceKind = 'model' | 'fragment' | 'import' | 'profile' | 'library' | 'diagrams'
@@ -627,6 +644,9 @@ export const api = {
   /** value: what the item needs from the user (mode rename: the new name) */
   menuRun: (t: MenuTarget, path: string[], value?: string) =>
     post<MenuRunResult>('/api/menu/run', { ...t, targetId: t.where === 'tree' ? t.target : t.targetId, path, ...(value !== undefined ? { value } : {}) }),
+  stmTexts: (id: string) => apiFetch(`/api/stmTexts/${encodeURIComponent(id)}`).then(json<StmTexts>),
+  /** one undo step; 423 (someone else's lease) arrives as an Error */
+  stmTextsSet: (id: string, edits: Partial<Record<StmPart, StmEdit>>) => post<StmTexts>(`/api/stmTexts/${encodeURIComponent(id)}`, edits),
   deleteElement: (id: string) => post<{ executed: boolean; interactions?: Interaction[] }>(`/api/element/${encodeURIComponent(id)}/delete`, {}),
   tableCell: (uid: string, body: { line: string; column: string; value: string }) => post<{ executed: boolean }>(`/api/table/${encodeURIComponent(uid)}/cell`, body),
   filters: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/filters`).then(json<DiagramFilterState>),

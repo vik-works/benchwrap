@@ -13,6 +13,7 @@ import { Section } from './Section'
 import { SemanticBrowser } from './SemanticBrowser'
 import { NewDiagram } from './NewDiagram'
 import { stereotypeNames, useTool } from './tool'
+import { STM_METACLASSES, StmTexts } from './StmTexts'
 
 type Props = {
   obj: ObjectProps | null
@@ -235,6 +236,10 @@ function ObjectView({ obj, loading, browse, onReveal, onCopyLink, alsoHere = [],
           </span>
         ))}
       </div>
+
+      {tool.has('stmTexts') && STM_METACLASSES.has(obj.metaclass ?? obj.type) && (
+        <StmTexts id={obj.id} version={obj.version} readOnly={readOnly || lockedByOther} onSelect={onSelect} />
+      )}
 
       {summary && editing !== 'summary' && <div className="summary">{summary}</div>}
       {(description || descAttr?.editable) && (

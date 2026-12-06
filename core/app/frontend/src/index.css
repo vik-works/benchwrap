@@ -928,6 +928,52 @@ aside.left .tabs { container: sidetabs / inline-size; }
 .chain-check button.link.element { all: unset; cursor: pointer; color: var(--accent); }
 .chain-check button.link.element:hover { text-decoration: underline; }
 
+/* state machine texts (StmTexts.tsx, ExprField.tsx): coloured like the diagram labels (ColouredLabel.java) */
+.stm-ends { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 0 14px 6px; }
+.stm-grid { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 4px 8px; padding: 0 14px 4px; align-items: start; }
+.stm-label { color: var(--muted); font-size: 12px; padding-top: 5px; }
+.stm-label .tag { display: inline-block; margin: 2px 0 0; }
+.stm-internal { margin-top: 6px; }
+.stm-sub { padding: 4px 14px; font-size: 11px; font-weight: 650; color: var(--muted); }
+.stm-int { border-top: 1px dashed var(--line); padding-top: 4px; margin-top: 2px; }
+.stm-int-head { display: block; padding: 0 14px 4px; font-size: 12px; color: var(--accent); cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.expr { position: relative; min-width: 0; font-size: 12.5px; line-height: 1.45; border: 1px solid transparent; border-radius: 4px; padding: 3px 6px; }
+.expr-view { font-family: Arimo, 'Liberation Sans', Arial, Helvetica, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+.expr-view.editable-expr { cursor: text; }
+.expr-view.editable-expr:hover, .expr-view.editable-expr:focus { border-color: var(--line); background: #fafbfc; outline: none; }
+.expr-view.empty { font-family: inherit; font-size: 12px; }
+.expr .x-ref, .expr .x-name { color: #0000ff; }
+.expr .x-literal { color: #e00000; }
+.expr .x-bool { color: #990099; }
+.expr-view .x-literal, .expr-view .x-bool, .expr-view .x-op { font-family: 'Courier New', Cousine, Courier, monospace; }
+.expr .x-unknown { text-decoration: underline wavy #d03a3a; text-decoration-skip-ink: none; text-underline-offset: 2px; }
+.expr-view .x-link { cursor: pointer; }
+.expr-view .x-link:hover { text-decoration: underline; }
+.expr-edit-wrap { min-width: 0; }
+.expr-edit { border-color: var(--accent); background: #fff; padding: 0; }
+.expr-edit.busy { opacity: .6; }
+.expr-hl, .expr-ta { margin: 0; padding: 3px 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; tab-size: 4; letter-spacing: 0; border: 0; }
+.expr-hl { color: var(--text); pointer-events: none; min-height: 1.5em; }
+.expr-ta { position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box; resize: none; overflow: hidden; background: transparent;
+  color: transparent; caret-color: var(--text); outline: none; }
+.expr-ta::selection { background: rgba(47, 111, 222, .25); color: transparent; }
+.expr-caret { display: inline-block; width: 0; }
+.expr-pop { position: absolute; z-index: 30; max-height: 220px; overflow: auto; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 8px 24px rgba(20, 30, 50, .18); padding: 3px; font-size: 12px; }
+.expr-opt { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; padding: 3px 7px; border-radius: 4px; cursor: pointer; white-space: nowrap; }
+.expr-opt-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.expr-opt-meta { flex: none; }
+.expr-opt.sel { background: var(--accent-soft); }
+.expr-opt-name { color: #0000ff; font-family: Arimo, 'Liberation Sans', Arial, sans-serif; }
+.expr-opt-meta { color: var(--dim); font-size: 11px; }
+.expr-hint { padding: 2px 2px 0; min-height: 16px; }
+.expr-unknown-note { color: #b03030; cursor: help; }
+@media (max-width: 760px) {
+  .expr-hl, .expr-ta { font-size: 16px !important; } /* the textarea gets 16px on phones (no zoom on focus): its overlay too */
+  .stm-grid { grid-template-columns: 56px minmax(0, 1fr); }
+  .expr-opt { padding: 8px 9px; }
+}
 /* ---- "New model from…" (importers, NewModel.tsx) and "Download model" */
 a.button-like { border: 1px solid var(--line); border-radius: 6px; background: var(--panel); text-decoration: none; font-size: 13px; }
 @media (hover: hover) { a.button-like:hover { border-color: var(--accent); color: var(--accent); } }
