@@ -333,12 +333,65 @@ final class ModelService {
   /** Save a model set's files; their workspace deltas are the puppet's own, not an outside change ({@link FileWatch}). */
   static void write(ModelSet ms) throws java.io.IOException {
     FileWatch.saving = true;
+    Runnable expected = expectOwnSave(ms);
     try {
       ms.save(new NullProgressMonitor());
     } finally {
+      expected.run();
       FileWatch.saving = false;
     }
   }
+
+  /**
+   * Keeps Sirius from taking our own save for an outside change. Papyrus' model set carries Sirius' {@code
+   * ResourceSetSync}, whose clients hear the workspace deltas of its files; it recognises only saves made through its
+   * own {@code save}. For Papyrus' {@code ModelSet.save} Sirius' {@code SessionResourcesSynchronizer} reloaded the
+   * written resource in a command of its own (the "housekeeping" operation after every {@code /save}), resolving every
+   * cross reference and refreshing every view on the way: 1–1.5 s per save with a few diagrams, past the UI thread's
+   * 60 s with 30 sequence diagrams (stress_sequence.py). Sirius' own way ({@code savedResources}, consumed by the first
+   * delta of a file) did not hold: a large file is written in several flushes, each a delta, and later ones arrive with
+   * other statuses. So the session synchronizers are taken off the sync's clients while the files are written and put
+   * back after (reflection: sirius.common is not a dependency). Answers what puts them back.
+   */
+  @SuppressWarnings("unchecked")
+  private static Runnable expectOwnSave(ModelSet ms) {
+    try {
+      for (Object a : ms.eAdapters()) {
+        if (!a.getClass().getName().endsWith("ResourceSetSync$MarkerAdapter")) {
+          continue;
+        }
+        java.lang.reflect.Method getSync = a.getClass().getDeclaredMethod("getSync");
+        getSync.setAccessible(true); // a nested class of ResourceSetSync, not public
+        Object sync = getSync.invoke(a);
+        java.lang.reflect.Field f = sync.getClass().getDeclaredField("clients");
+        f.setAccessible(true);
+        List<Object> clients = (List<Object>) f.get(sync);
+        List<Object> parked = new ArrayList<>();
+        for (Object c : new ArrayList<>(clients)) {
+          if (c.getClass().getName().endsWith("SessionResourcesSynchronizer")) {
+            parked.add(c);
+          }
+        }
+        clients.removeAll(parked);
+        return () -> {
+          for (Object c : parked) {
+            if (!clients.contains(c)) {
+              clients.add(c);
+            }
+          }
+        };
+      }
+    } catch (ReflectiveOperationException | RuntimeException e) {
+      if (!siriusSaveWarned) {
+        siriusSaveWarned = true;
+        PuppetApplication.log("Sirius resource sync not kept from our saves: " + e);
+      }
+    }
+    return () -> {
+    };
+  }
+
+  private static boolean siriusSaveWarned;
 
   /** Undo the top of the model's command stack (anonymous undo; per-user undo is {@link benchwrap.puppet.core.Undo}). */
   static Object undo(String di) {

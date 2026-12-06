@@ -335,6 +335,39 @@ replaced by the new views (a second step). Then, as drawn:
 - Not available: execution specifications for messages that have none in the model, the system boundary of other
   tools, time constraints on lifelines (not tried: no model at hand had them).
 
+- **Grid management off** (`SequenceGrid`): Papyrus' `GridManagementEditPolicy` (on every sequence diagram's edit part)
+  listens to its diagram and to the global operation history and, after any operation anywhere, rewrites every
+  lifeline's `coveredBy` and every operand's fragments (`ComputeOwnerHelper.updateOwnedByInteractionOperand`) through
+  `GMFUnsafe`, whose notifications Sirius' `DRepresentationChangeListener` filters and Papyrus' label providers fan
+  out again. The puppet keeps every rendered diagram's edit parts, so the cost grew with the number of sequence
+  diagrams: building the Light Signal's 8 state machine and 40 sequence diagrams in one session stalled at the fifth
+  sequence diagram (UI thread past 60 s, `/createDiagram` 504). An operand's `ConnectRectangleToGridEditPolicy` also
+  queues that update whenever it activates (`createRowTolisten`). On the offscreen edit parts the policy stays
+  installed (other sequence policies read its rows and columns) but its listeners are replaced by one that only
+  re-reads rows and columns, and its update executor drops the update (the first dropped request is logged). The
+  client sets message heights and operand ownership itself, which the policy left alone anyway. Checked again on each
+  use of the edit parts, in case the policy was re-activated.
+- **Saves without Sirius' reload**: Sirius' `ResourceSetSync` on Papyrus' model set took every `/save` (Papyrus'
+  `ModelSet.save`, not Sirius' own save) for an outside change and reloaded the resource in a command of its own (the
+  "housekeeping" operation after every save; 1–1.5 s with a few diagrams, past 60 s with 30 sequence diagrams open).
+  Sirius' own remedy (`savedResources`, consumed by a file's first delta) does not hold: a large file is written in
+  several flushes, each a delta. `ModelService.write` takes Sirius' `SessionResourcesSynchronizer` off the sync's
+  clients while the files are written and puts it back after; outside changes are still `FileWatch`'s.
+- Stress test: `tools/papyrus/scripts/stress_sequence.py` writes a synthetic project (`--write DIR`: 8 state machines
+  of 12 states with guards and effects, 40 Interactions with 4 lifelines, 6 messages and an alt fragment; sizes are
+  options), imports it (`--import`, the directory as the puppet sees it) and builds every diagram in one session the
+  way a client that lays out diagrams from another tool's geometry does: `/createDiagram`, `/drop`, `/layout` (label
+  wrap widths), `/route`, `/stmTexts`, `/svg` and `/save` per state machine, `/createDiagram`, `/sequenceViews` and
+  `/save` per Interaction. It fails if any request took more than `--max-ms` (5000) on the UI thread, answered 5xx,
+  if the UI-thread time per diagram grows with the diagrams already built (last quarter over first quarter of a
+  phase, above `--max-growth`, 2), or the container log (`--log-cmd 'podman logs --since {since} <container>'`) shows
+  an exception since the start;
+  `--record` writes every request's timings (JSON lines). Before the fixes (measured with such a client, 8 state
+  machine and 40 sequence diagrams): a 504 at the sixth sequence diagram's `/createDiagram` (UI thread busy in the
+  grid update), then (grid fixed) `/save` growing from 1 s to past 60 s; after: 705 requests, at most 269 ms on the
+  UI thread, no exception. The synthetic run: 360 requests, at most about 430 ms (a `/drop`), no exception, flat
+  time per diagram; with the grid policy left alone the time per sequence diagram grows 2.75x over the 40 (fails).
+
 ### Change feed
 
 Entries carry every Capella field (`seq, time, aird, route, user, client, objects, treeParents, diagrams, details,
@@ -390,6 +423,11 @@ changes map to their diagram's uid. Read-only routes are not published.
   start command to its `ICommandProxy`.
 - `ViewPrototype.instantiateOn` returns false even on success in 7.1, so the new diagram is found by comparison.
 - `-Dpuppet.debugTx=true` logs every transaction's notifications.
+- Sequence grid (`SequenceGrid`): `GridManagementEditPolicy`'s role `GRID_MANAGEMENT`, its fields
+  `operationHistoryListener` and `coveredUpdateExecutor`, `OneShotExecutor.pending`, its public `updateRowsAndColumns`
+  (package `referencialgrilling`, not exported: reflection).
+- Saves: Sirius' `ResourceSetSync$MarkerAdapter.getSync()` and `ResourceSetSync.clients` (reflection; Sirius
+  is not a dependency of the bundle).
 - Layout (state machine diagram internals, `org.eclipse.papyrus.uml.diagram.statemachine`): `StateEditPart` /
   `StateMachineEditPart.getPrimaryShape()` and their compartment and name-label figures (label-zone measurement),
   the visual ids `*_NameLabel`, `*_RegionCompartment`, `Region_Shape`, `Transition_GuardLabel`, the region zone

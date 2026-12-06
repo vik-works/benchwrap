@@ -52,10 +52,12 @@ final class RenderOps {
   private static final class Live {
     final Shell shell;
     final DiagramEditPart dep;
+    final SequenceGrid.Handle grid; // no grid management on sequence diagrams (SequenceGrid)
 
     Live(Shell shell, DiagramEditPart dep) {
       this.shell = shell;
       this.dep = dep;
+      this.grid = new SequenceGrid.Handle(dep);
     }
   }
 
@@ -81,11 +83,16 @@ final class RenderOps {
       }
       live.put(d, l);
     }
+    l.grid.check();
     l.dep.getViewer().flush();
     hideScrollBars(l.dep);
     FontAliases.apply(l.dep);
     l.dep.getFigure().validate();
-    return f.apply(l.dep, new DiagramSVGGenerator(l.dep));
+    try {
+      return f.apply(l.dep, new DiagramSVGGenerator(l.dep));
+    } finally {
+      l.grid.check();
+    }
   }
 
   /**
@@ -147,6 +154,7 @@ final class RenderOps {
   }
 
   private static void dispose(Live l) {
+    l.grid.dispose();
     try {
       l.dep.deactivate();
     } catch (RuntimeException e) {
