@@ -37,3 +37,12 @@ the bills of materials: the repository's SPDX document, the CycloneDX of what be
 installs, a scan of the whole image (OS packages included; also attached to the image as an attestation), Capella's own
 `bom.json`, and `capella-contents.txt`. The image carries `LICENSE`, `NOTICE`, `LICENSES/` and `capella-contents.txt`
 in `/usr/share/benchwrap/`; Capella and each add-on keep their own licence files under `/opt/capella`.
+
+The Papyrus puppet image (`tools/papyrus/docker`) draws its labels with Google's Croscore fonts 1.31 (Arimo,
+Cousine, Tinos; Copyright 2010-2014 Google Inc.) under the Apache License 2.0, the licence of benchwrap itself, downloaded
+from ChromiumOS' mirror and pinned by checksum (Ubuntu's `fonts-croscore` is a later release under the SIL OFL). It
+also carries, in `/usr/share/benchwrap/fonts`, Latin WOFF2 subsets of Arimo and Cousine, built by
+`tools/papyrus/docker/svg-fonts.sh` with all name records kept (copyright, trademark, licence) and a README that
+says what was changed (Apache-2.0 §4(b)); the licence text is in `/usr/share/benchwrap/LICENSES`. The puppet embeds
+the subsets in its SVG exports under their own names. `svg-fonts.sh` refuses a font whose licence record declares a
+Reserved Font Name.

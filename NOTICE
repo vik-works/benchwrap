@@ -30,3 +30,12 @@ The puppet container image is different: it contains Eclipse Capella and add-ons
 each under its own licence (EPL-2.0, EPL-1.0), downloaded from where
 their authors publish them. /usr/share/benchwrap/capella-contents.txt in the image
 lists them with their sources; their licence files remain in /opt/capella.
+
+The Papyrus puppet image (tools/papyrus/docker) contains Eclipse Papyrus and its
+SysML 1.6 add-on (EPL-2.0), listed in /usr/share/benchwrap/papyrus-contents.txt.
+It also contains the fonts its diagrams are drawn with, Arimo, Cousine and Tinos
+(Google's Croscore fonts 1.31, Copyright 2010-2014 Google Inc.; Arimo, Cousine and
+Tinos are trademarks of Google Inc.), licensed under the Apache License, Version
+2.0, and in /usr/share/benchwrap/fonts Latin subsets (WOFF2) of Arimo and
+Cousine that the puppet embeds in the SVG images it exports (see the README
+there).

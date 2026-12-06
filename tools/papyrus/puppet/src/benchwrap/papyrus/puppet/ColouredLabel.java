@@ -33,8 +33,11 @@ import org.eclipse.swt.widgets.Display;
  * machines: names the model marks as references (DB InfraGO's TextReferences annotation, see {@link TextReferences})
  * blue in the label's font, string literals red and {@code TRUE}/{@code FALSE} purple in the monospaced font,
  * operators and keywords ({@code := = <> <= >= AND OR NOT}) in the monospaced font in the label's colour, the rest
- * ({@code when(}, brackets, {@code /}, {@code entry}) plain. The monospaced font is "Liberation Mono" at the label
- * font's height (metric-compatible with the PDFs' Courier New, as "Liberation Sans" is with their Arial).
+ * ({@code when(}, brackets, {@code /}, {@code entry}) plain. The monospaced font is "Cousine" at the label font's
+ * height (Croscore, Apache-2.0: the PDFs' Courier New metrics, 600/1000 advances, as Arimo has their Arial's),
+ * "Liberation Mono" where that is not installed (the same metrics). A label font named "Liberation Sans/Mono/Serif"
+ * (older models' style sheets) is measured with its metric twin Arimo/Cousine/Tinos when AWT lacks it
+ * ({@link FontAliases}).
  *
  * <p>A {@link PapyrusWrappingLabel} as far as the edit parts and direct edit know ({@code getText()} is the label's
  * whole text), but it lays out and paints the text itself: its text flow is kept, invisible, for the text. Lines break
@@ -51,7 +54,9 @@ public class ColouredLabel extends PapyrusWrappingLabel {
   static final Color BLUE = new Color(0x00, 0x00, 0xFF);
   static final Color RED = new Color(0xE0, 0x00, 0x00);
   static final Color PURPLE = new Color(0x99, 0x00, 0x99);
-  static final String MONO = "Liberation Mono";
+  /** The monospaced fonts, the first one installed wins (SWT and AWT must both know it: they measure and draw). */
+  static final List<String> MONOS = List.of("Cousine", "Liberation Mono");
+  private static String mono;
 
   enum Kind {
     PLAIN, REF, LITERAL, BOOL, OP
@@ -439,14 +444,31 @@ public class ColouredLabel extends PapyrusWrappingLabel {
     }
   }
 
-  /** "Liberation Mono" at the height and style of the given font (kept for the process, like JFace's registries). */
+  /** The monospaced font at the height and style of the given font (kept for the process, like JFace's registries). */
   static Font mono(Font base) {
     FontData fd = base.getFontData()[0];
     String key = fd.getHeight() + "|" + fd.getStyle();
     synchronized (FONTS) {
       return FONTS.computeIfAbsent(key,
-          x -> new Font(Display.getDefault(), new FontData(MONO, fd.getHeight(), fd.getStyle())));
+          x -> new Font(Display.getDefault(), new FontData(monoFamily(), fd.getHeight(), fd.getStyle())));
     }
+  }
+
+  /** The first of {@link #MONOS} that both SWT (fontconfig) and AWT have; the last one otherwise. */
+  static synchronized String monoFamily() {
+    if (mono == null) {
+      mono = MONOS.get(MONOS.size() - 1);
+      for (String f : MONOS) {
+        boolean swt = Display.getDefault().getFontList(f, true).length > 0;
+        boolean awt = new java.awt.Font(f, java.awt.Font.PLAIN, 10).getFamily().equalsIgnoreCase(f);
+        if (swt && awt) {
+          mono = f;
+          break;
+        }
+      }
+      PuppetApplication.log("state machine labels: monospaced font " + mono);
+    }
+    return mono;
   }
 
   /**
@@ -463,8 +485,9 @@ public class ColouredLabel extends PapyrusWrappingLabel {
     java.awt.Font af = AWT_FONTS.computeIfAbsent(fd.getName() + "|" + fd.getStyle() + "|" + px, k -> {
       int style = ((fd.getStyle() & org.eclipse.swt.SWT.BOLD) != 0 ? java.awt.Font.BOLD : 0)
           | ((fd.getStyle() & org.eclipse.swt.SWT.ITALIC) != 0 ? java.awt.Font.ITALIC : 0);
-      java.awt.Font a = new java.awt.Font(fd.getName(), style, px);
-      return a.getFamily().equalsIgnoreCase(fd.getName()) ? a : null;
+      String name = FontAliases.awtFamily(fd.getName());
+      java.awt.Font a = name == null ? null : new java.awt.Font(name, style, px);
+      return a != null && a.getFamily().equalsIgnoreCase(name) ? a : null;
     });
     if (af == null || px <= 0) {
       return FigureUtilities.getTextWidth(s, f) * (px > 0 ? px / swtPx : 1);
