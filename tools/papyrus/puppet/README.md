@@ -66,7 +66,7 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `POST /create?parent&type[&name][&role]` | `{created:[id], element, interactions}` (new); `type` = an element type id from `/creatable` |
 | `GET /diagramKinds?id` | `{id, kinds:[{name, label, diagram:true, id, icon}]}` |
 | `POST /createDiagram?id&kind[&name]` | `{uid, name, kind, ms, elements, diagram, interactions}`; `kind` = name, id or short kind (`BlockDefinition`) |
-| `POST /drop?uid&id&target&x&y` | ToolResult + `placed`; `id` may be a comma list; `target` = view uid ("" = background); `x, y` absolute |
+| `POST /drop?uid&id&target&x&y[&classes]` | ToolResult + `placed`; `id` may be a comma list; `target` = view uid ("" = background); `x, y` absolute; `classes` (comma list) = Papyrus' "CSS class" style on every new view (see "Drop into a shape") |
 | `GET /palette?uid` | `{diagram, sections:[{id, label, icon, tools:[{name, label, kind: node\|edge, group, enabled, icon, doc}]}]}` |
 | `POST /tool?uid&tool` + `container?, x, y` or `source, target`; `name?` | ToolResult |
 | `GET /menu?where=tree\|diagram&target[&uid]` | `{ms, items:[{sep?, label, enabled, mode, icon, id?, children?}]}` (Capella's shape; see "Context menu" below); `target` = element or diagram uid (tree) or view uid (diagram) |
@@ -115,6 +115,25 @@ other .uml of the project holds its root through a containment `href`). `/set`, 
 an element of a read-only file (an import, a profile, a library) answer **403** `{error: "read-only: …", readOnly:
 {id, resource, kind}, trace, interactions}` before anything runs. Element lookup falls back from workspace files to
 profiles and libraries (ids there are their own xmi:ids, e.g. `SysML`).
+
+### Drop into a shape
+
+`/drop` with a `target` shape asks, in this order, the shape's list compartments (attributes, operations, enumeration
+literals, SysML's proxy ports …), its shape compartments (an IBD block's or part's structure), then the shape itself,
+and executes the first command that can execute: a property lands in a class's attributes, a reception in its
+operations, a literal in its enumeration, a part in the structure compartment, and a port on its block's (or part's,
+or port's) border, which Papyrus' structure compartment refuses (before, `/drop` asked only the first shape
+compartment, so ports could not be dropped onto an IBD's frame block, nor attributes into a BDD class). `/dropTargets`
+asks the same candidates. `classes` adds a `cssClass` `StringListValueStyle` to the new views (as `/sequenceViews`), in
+a second command of the same request (one undo step), for the project's style sheet: e.g. EULYNX's fills per element
+kind (`.eulynx-fill-00ff00 { fillColor: #00FF00; }`), as a client that builds diagrams from another tool's geometry
+gives them.
+
+Known limits met there (Papyrus 7.1, offscreen edit parts): a dropped AssociationClass fails in Papyrus'
+`CommonDeferredCreateConnectionViewCommand` (the new node's edit part is not in the viewer's registry yet when its
+link is created); a part of a part's type dropped into the part's structure compartment is refused (SysML IBD);
+`ResizablePortEditPart` sizes a port's figure from the notation only when the edit part is made (at least 20 px), so a
+resized port shows its size after the model is reopened.
 
 ### Layout (`LayoutOps`)
 
@@ -336,7 +355,8 @@ changes map to their diagram's uid. Read-only routes are not published.
   not grown or siblings pushed aside as in Capella); `portsSnapped` is 0. Edges not in the request are re-anchored
   by GMF.
 - `/drop`: only model elements (`id`); moving an existing view into another container (`element=`) is refused (400).
-- `/dropTargets`: for a model element (`id`), the background (`""`) and the shapes where Papyrus' drop would show it
+- `/dropTargets`: for a model element (`id`), the background (`""`) and the shapes where Papyrus' drop (into one of
+  their compartments or onto the shape, as `/drop` tries them) would show it
   (its owner's shape, or a part typed by its owner), asked of the edit parts without executing; drops Papyrus accepts
   that change the model instead (a Block on a part re-types the part) are left out. `element=`: always `[]`.
 - `/tool`: the IBD "Part" tool asks for the part's type in a dialog; headless, the dialog is cancelled and the tool
