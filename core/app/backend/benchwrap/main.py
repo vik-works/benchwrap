@@ -374,6 +374,19 @@ def svgmap(uid: str):
     return puppet("GET", "/svgmap", uid=uid)
 
 
+@app.get("/api/diagram/{uid}/edgeLabels")
+def edge_labels(uid: str):
+    """Where each edge's labels are drawn (absolute diagram coordinates, from the puppet's /notation), so a selected
+    edge can show its label too. Empty for a puppet without /notation."""
+    try:
+        n = puppet("GET", "/notation", uid=uid)
+    except HTTPException:
+        return []
+    edges = {e.get("uid") for e in n.get("edges", [])}
+    return [{"owner": l["owner"], "abs": l["abs"]} for l in n.get("labels", [])
+            if l.get("owner") in edges and l.get("abs") and l.get("visible") is not False]
+
+
 @app.get("/api/diagram/{uid}/scenario")
 def scenario(uid: str):
     """A scenario diagram as a step outline (read only): Capella's ordered semantic lists, not the picture."""

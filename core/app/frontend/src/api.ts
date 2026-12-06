@@ -514,6 +514,9 @@ export const api = {
     return { blob: await r.blob(), ms: r.headers.get('X-Puppet-Ms') }
   },
   map: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/map`).then(json<SvgMap>),
+  /** where each edge's labels are drawn (absolute diagram coordinates); [] without the tool's /notation */
+  edgeLabels: (uid: string) =>
+    apiFetch(`/api/diagram/${encodeURIComponent(uid)}/edgeLabels`).then(json<{ owner: string; abs: [number, number, number, number] }[]>),
   scenario: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/scenario`).then(json<ScenarioOutline>),
   elk: (uid: string) =>
     apiFetch(`/api/diagram/${encodeURIComponent(uid)}/elk`, mutating()).then(

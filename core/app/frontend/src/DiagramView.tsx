@@ -119,7 +119,11 @@ type Gesture = {
  */
 export function DiagramView(props: Props) {
   const { uid, version, selectedId, onPick, onLoaded, peers = [], cursors = [], onCursor, tool, busy } = props
-  const toolName = useTool().name
+  const toolInfo = useTool()
+  const toolName = toolInfo.name
+  const hasNotation = toolInfo.has('notation')
+  // where each edge's labels are drawn, so a selected edge shows its label too (tools with /notation)
+  const [edgeLabels, setEdgeLabels] = useState<{ owner: string; abs: [number, number, number, number] }[]>([])
   const [url, setUrl] = useState<string | null>(null)
   const [map, setMap] = useState<SvgMap | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -208,8 +212,8 @@ export function DiagramView(props: Props) {
       L.again = false
       setLoading(true)
       setError(null)
-      Promise.all([api.svg(uid), api.map(uid)])
-        .then(([svg, m]) => {
+      Promise.all([api.svg(uid), api.map(uid), hasNotation ? api.edgeLabels(uid).catch(() => []) : Promise.resolve([])])
+        .then(([svg, m, labels]) => {
           if (gen !== L.gen) return
           if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
           objectUrl.current = URL.createObjectURL(svg.blob)
@@ -223,6 +227,7 @@ export function DiagramView(props: Props) {
           prevOrigin.current = { uid, o: m.origin }
           mapOf.current = uid
           setMap(m)
+          setEdgeLabels(labels)
           setMulti((cur) => {
             const ids = new Set(m.elements.map((e) => e.uid))
             const kept = [...cur].filter((u) => ids.has(u))
@@ -251,7 +256,7 @@ export function DiagramView(props: Props) {
         })
     }
     load()
-  }, [uid, version])
+  }, [uid, version, hasNotation])
   useEffect(
     () => () => {
       const L = loader.current
@@ -1002,6 +1007,11 @@ export function DiagramView(props: Props) {
               return <line className="rubber" x1={fixed[0]} y1={fixed[1]} x2={pointer[0]} y2={pointer[1]} strokeWidth={2 / view.scale} />
             })()}
             {!tool && selected.map((e) => shape(e, e === selEl ? 'sel' : 'sel2', view.scale))}
+            {!tool && map && selected.filter((e) => e.kind === 'edge').flatMap((e) =>
+              edgeLabels.filter((l) => l.owner === e.uid).map((l, i) => (
+                <rect key={'lbl' + e.uid + i} className="sel-label" x={l.abs[0] - map.origin[0] - 3} y={l.abs[1] - map.origin[1] - 2}
+                  width={l.abs[2] + 6} height={l.abs[3] + 4} rx={3} strokeWidth={1.5 / Math.max(view.scale, 0.3)} />
+              )))}
             {!tool && selNote && shape(selNote, 'sel', view.scale)}
             {!tool && [...multi].map((u) => byUid.get(u)).filter((e) => e && !selected.includes(e)).map((e) => shape(e!, 'sel', view.scale))}
             {!tool && multi.size > 1 &&

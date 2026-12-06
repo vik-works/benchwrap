@@ -287,6 +287,7 @@ select.enum { font: inherit; font-size: 12px; padding: 1px 2px; border: 1px soli
 .diagram-editor { position: absolute; inset: 0; }
 .diagram-host:focus { outline: none; }
 .overlay .sel2 { fill: rgba(255, 122, 26, .05); stroke: var(--sel); stroke-dasharray: 4 3; }
+.overlay .sel-label { fill: rgba(255, 122, 26, .14); stroke: var(--sel); stroke-dasharray: 4 2; }
 .overlay .target { fill: rgba(30, 160, 90, .04); stroke: rgba(30, 160, 90, .45); stroke-dasharray: 3 3; }
 .overlay .target-on { fill: rgba(30, 160, 90, .12); stroke: #1ea05a; }
 .overlay .rubber { stroke: #1ea05a; stroke-dasharray: 6 4; }
