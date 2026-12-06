@@ -179,8 +179,13 @@ State machine texts are painted the way the published EULYNX specifications prin
 names the model marks as references blue `#0000FF` in the label's font; string literals red `#E00000` and
 `TRUE`/`FALSE` purple `#990099` in the monospaced font; operators and keywords (`:= = <> <= >= == != AND OR NOT XOR`)
 in the monospaced font, in the label's colour; the rest (`when(`, `)`, `[`, `]`, `/`, `entry`, `;`) plain. The label's
-font comes from the notation/CSS (the EULYNX stylesheet: "Liberation Sans", 7); the monospaced font is "Liberation
-Mono" at the same height (both metric-compatible with the PDFs' Arial and Courier New, and in the image).
+font comes from the notation/CSS (the model's style sheet, e.g. "Arimo", 7: Arial's metrics); the monospaced font
+is "Cousine" (Courier New's metrics, advances of 600/1000) at the same height, "Liberation Mono" where that is not
+installed (same metrics). The first of the two that both SWT and AWT know is used; the log says which ("state machine
+labels: monospaced font …"). The image has Google's Croscore fonts 1.31 (Arimo, Cousine, Tinos; Apache-2.0) and
+DejaVu, no Liberation: a style sheet that names "Liberation Sans/Mono/Serif" (older models) gets the metric twin
+Arimo/Cousine/Tinos (Liberation 2 is derived from them), through fontconfig for SWT and `FontAliases` for the
+figures' fonts, which the SVG export hands to AWT by name (AWT knows no alias and would write `'Dialog'`).
 
 - **Labels**: `Transition_GuardLabel` (trigger, guard and effect; `WrapGuardLabelEditPart`) and the texts inside a
   State (`ColouredStateLabels`, priority Highest, subclasses of the edit parts Papyrus uses):
@@ -204,9 +209,19 @@ Mono" at the same height (both metric-compatible with the PDFs' Arial and Courie
 - **Widths are measured for the SVG**: GMF's SVG export turns a 7 pt SWT font into an AWT font of `(int) (7 * 96 / 72)`
   = 9 px (not SWT's 9.33 px), so the runs are measured with AWT at that size (fractional metrics), else the runs of a
   line would drift apart in the SVG by 3–4 %. On an SWT canvas (not used headless) the text would be that much wider.
+- **Fonts travel with the SVG**: a viewer without Arimo or Cousine (a Mac, Windows) would draw the
+  runs in other fonts and leave gaps or overlaps between them. `/svg` therefore puts a `<style>` with `@font-face`
+  rules into the SVG, the fonts as data URIs, only for the families (and bold/italic only if) the SVG uses: Latin
+  WOFF2 subsets without hinting and without kerning/ligature tables (the runs are measured without kerning), built
+  into the image by `tools/papyrus/docker/svg-fonts.sh` into `/usr/share/benchwrap/fonts` (13–16 KB each, a state
+  machine diagram grows by ~40 KB). Each `font-family` names the family, then the embedded subset where its name
+  differs, then its metric twin as fallback (`'Arimo', Arial, Helvetica, sans-serif`; `'Cousine', 'Courier New',
+  Courier, monospace`; a text that still names `'Liberation Sans'` gets `'Liberation Sans', 'Arimo', Arial, …`).
+  Licence: Apache-2.0, like benchwrap; the subsets keep all name records (copyright, trademark, licence), and
+  `svg-fonts.sh` refuses a font whose licence record declares a Reserved Font Name. See `NOTICE`.
 - Texts are still centred in States (Papyrus' `CenteredWrappedLabel`) and use Papyrus' composition (`/entry …`, not
   the PDFs' `Entry/…`). A State drawn at the PDF's size can be too small for the monospaced runs (they are wider
-  than Liberation Sans): the text is clipped at the State's bottom, as Papyrus clips any overflowing text.
+  than Arimo): the text is clipped at the State's bottom, as Papyrus clips any overflowing text.
 
 ### Change feed
 

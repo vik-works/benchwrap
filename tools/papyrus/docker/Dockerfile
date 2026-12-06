@@ -19,12 +19,27 @@ FROM scratch AS downloads
 
 FROM ubuntu:22.04 AS runtime
 ENV DEBIAN_FRONTEND=noninteractive
-# GTK3 for SWT, Xvfb as the "screen", a fixed font set so label metrics are reproducible.
+# GTK3 for SWT, Xvfb as the "screen", a fixed font set so label metrics are reproducible: DejaVu as fontconfig's
+# fallback and, for the labels, Google's Croscore fonts 1.31 under the Apache License 2.0 (Arimo: Arial's metrics,
+# Cousine: Courier New's, Tinos: Times New Roman's), from ChromiumOS' mirror, pinned by checksum. Ubuntu's
+# fonts-croscore is a later release under the SIL OFL; Liberation 2 is derived from these.
+ARG CROSCORE=croscorefonts-1.31.0
+ARG CROSCORE_SHA256=672c3487883ec1ef83d9254240d4327b014212abc823d06d15816095867315e1
 RUN apt-get update && apt-get install -y --no-install-recommends \
       xvfb xauth libgtk-3-0 libxtst6 libwebkit2gtk-4.0-37 \
-      fonts-dejavu-core fonts-liberation fontconfig \
+      fonts-dejavu-core fontconfig bzip2 \
       curl ca-certificates procps \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL -o /tmp/croscore.tar.bz2 \
+      "https://commondatastorage.googleapis.com/chromeos-localmirror/distfiles/${CROSCORE}.tar.bz2" \
+    && echo "${CROSCORE_SHA256}  /tmp/croscore.tar.bz2" | sha256sum -c - \
+    && mkdir -p /usr/share/fonts/truetype/croscore \
+    && tar -xjf /tmp/croscore.tar.bz2 -C /usr/share/fonts/truetype/croscore --strip-components=1 \
+    && rm /tmp/croscore.tar.bz2
+# "Liberation Sans/Mono/Serif", which older models' style sheets name, are drawn with their metric twins Arimo,
+# Cousine and Tinos: fontconfig for SWT, the puppet for the figures' fonts (FontAliases).
+COPY tools/papyrus/docker/fonts-aliases.conf /etc/fonts/conf.d/30-benchwrap-aliases.conf
+RUN fc-cache -f && fc-list : family | grep -qx Arimo && fc-list : family | grep -qx Cousine
 
 FROM runtime AS papyrus
 ARG PAPYRUS_VERSION
@@ -38,6 +53,13 @@ COPY core/scripts/build-core.sh /src/core/scripts/
 COPY tools/papyrus/puppet /src/tools/papyrus/puppet
 COPY tools/papyrus/scripts/build-papyrus.sh /src/tools/papyrus/scripts/
 RUN PAPYRUS_HOME=/opt/papyrus bash /src/tools/papyrus/scripts/build-papyrus.sh
+
+# The fonts the SVG export embeds: Latin subsets as WOFF2 (tools/papyrus/docker/svg-fonts.sh), with their licences.
+FROM runtime AS svgfonts
+RUN apt-get update && apt-get install -y --no-install-recommends python3-fonttools python3-brotli \
+    && rm -rf /var/lib/apt/lists/*
+COPY tools/papyrus/docker/svg-fonts.sh /tmp/
+RUN bash /tmp/svg-fonts.sh /out
 
 FROM runtime
 ARG PAPYRUS_VERSION
@@ -58,6 +80,7 @@ RUN for j in /opt/papyrus/plugins/benchwrap.*.jar; do n=$(basename "$j" .jar); \
 COPY LICENSE NOTICE /usr/share/benchwrap/
 COPY LICENSES /usr/share/benchwrap/LICENSES
 COPY --from=papyrus /opt/papyrus-contents.txt /usr/share/benchwrap/papyrus-contents.txt
+COPY --from=svgfonts /out /usr/share/benchwrap/fonts
 
 COPY tools/papyrus/docker/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh && mkdir -p /workspace /models

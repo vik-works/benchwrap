@@ -83,6 +83,7 @@ final class RenderOps {
     }
     l.dep.getViewer().flush();
     hideScrollBars(l.dep);
+    FontAliases.apply(l.dep);
     l.dep.getFigure().validate();
     return f.apply(l.dep, new DiagramSVGGenerator(l.dep));
   }
@@ -164,8 +165,113 @@ final class RenderOps {
       gen.createSWTImageDescriptorForParts(parts, rect);
       ByteArrayOutputStream out = new ByteArrayOutputStream();
       gen.stream(out);
-      return out.toByteArray();
+      return withEmbeddedFonts(out.toByteArray());
     });
+  }
+
+  /** The image's fonts, each with the metric-compatible font a viewer more likely has, should the embedded one fail. */
+  private static final String[][] FALLBACKS = { { "Arimo", "Arial, Helvetica, sans-serif" },
+      { "Cousine", "'Courier New', Courier, monospace" },
+      { "Liberation Sans", "Arial, Helvetica, sans-serif" },
+      { "Liberation Mono", "'Courier New', Courier, monospace" } };
+  /**
+   * Where the image keeps the fonts to embed (tools/papyrus/docker/svg-fonts.sh): fonts.txt = family|embedded
+   * family|weight|style|file.
+   */
+  static final java.nio.file.Path FONT_DIR = java.nio.file.Path.of(System.getProperty("puppet.svgFonts",
+      "/usr/share/benchwrap/fonts"));
+
+  /** The embedded subsets of one family the SVG names: their family name and @font-face rules (weight/style). */
+  private static final class Face {
+    final String embedded;
+    final List<String> rules = new ArrayList<>();
+
+    Face(String embedded) {
+      this.embedded = embedded;
+    }
+  }
+
+  /** family -> its embedded subsets, read once; empty without the font directory. */
+  private static java.util.Map<String, Face> fontFaces;
+
+  /**
+   * Makes the SVG render as it was laid out on any machine: Batik names one family per text
+   * ({@code font-family="'Cousine'"}) and a viewer without that font would use another one with other advances,
+   * leaving gaps or overlaps between the coloured runs of a label (positioned for these metrics). So a
+   * {@code <style>} with {@code @font-face} rules carrying the fonts (Latin WOFF2 subsets, as data URIs) goes in,
+   * only for the families the SVG uses. Each {@code font-family} then lists the family, the embedded subset's name
+   * where it differs (a text that names "Liberation Sans" gets the Arimo subset), and the metric twin a viewer more
+   * likely has.
+   */
+  static byte[] withEmbeddedFonts(byte[] svg) {
+    String s = new String(svg, java.nio.charset.StandardCharsets.UTF_8);
+    StringBuilder css = new StringBuilder();
+    java.util.Map<String, Face> faces = fontFaces();
+    java.util.Set<String> families = new java.util.LinkedHashSet<>(faces.keySet());
+    for (String[] f : FALLBACKS) {
+      families.add(f[0]);
+    }
+    for (String fam : families) {
+      String attr = "font-family=\"'" + fam + "'\"";
+      if (!s.contains(attr)) {
+        continue;
+      }
+      Face face = faces.get(fam);
+      StringBuilder list = new StringBuilder("'").append(fam).append('\'');
+      if (face != null) {
+        for (String rule : face.rules) { // bold, italic only where some text is
+          if ((!rule.contains("font-weight:bold") || s.contains("font-weight=\"bold\""))
+              && (!rule.contains("font-style:italic") || s.contains("font-style=\"italic\""))) {
+            css.append(rule).append('\n');
+          }
+        }
+        if (!face.embedded.equals(fam)) {
+          list.append(", '").append(face.embedded).append('\'');
+        }
+      }
+      for (String[] f : FALLBACKS) {
+        if (f[0].equals(fam)) {
+          list.append(", ").append(f[1]);
+        }
+      }
+      s = s.replace(attr, "font-family=\"" + list + "\"");
+    }
+    if (css.length() > 0) {
+      int svgTag = s.indexOf("<svg");
+      int end = svgTag < 0 ? -1 : s.indexOf('>', svgTag);
+      if (end > 0) {
+        s = s.substring(0, end + 1) + "<style type=\"text/css\"><![CDATA[\n" + css + "]]></style>"
+            + s.substring(end + 1);
+      }
+    }
+    return s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+  }
+
+  private static synchronized java.util.Map<String, Face> fontFaces() {
+    if (fontFaces != null) {
+      return fontFaces;
+    }
+    java.util.Map<String, Face> out = new java.util.LinkedHashMap<>();
+    java.nio.file.Path index = FONT_DIR.resolve("fonts.txt");
+    try {
+      if (java.nio.file.Files.exists(index)) {
+        for (String line : java.nio.file.Files.readAllLines(index)) {
+          String[] p = line.split("\\|");
+          if (p.length != 5) {
+            continue;
+          }
+          byte[] font = java.nio.file.Files.readAllBytes(FONT_DIR.resolve(p[4]));
+          out.computeIfAbsent(p[0], k -> new Face(p[1])).rules.add("@font-face{font-family:'" + p[1]
+              + "';font-weight:" + p[2] + ";font-style:" + p[3] + ";src:url(data:font/woff2;base64,"
+              + java.util.Base64.getEncoder().encodeToString(font) + ") format('woff2');}");
+        }
+      }
+    } catch (java.io.IOException e) {
+      PuppetApplication.log("SVG fonts from " + FONT_DIR + ": " + e);
+    }
+    PuppetApplication.log("SVG export embeds the fonts " + out.keySet() + " (" + FONT_DIR + ")");
+    fontFaces = out;
+    return out;
   }
 
   /** The printable layers: the coordinate space of the SVG export (before cropping) and of notation bounds. */
