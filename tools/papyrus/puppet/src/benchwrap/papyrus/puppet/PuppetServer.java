@@ -33,7 +33,7 @@ final class PuppetServer implements Tool {
   /** What actually works here (the /capabilities contract agreed with the app). */
   static final List<String> FEATURES = List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes",
       "move", "delete", "creatable", "createDiagram", "drop", "palette", "resources", "notation", "layout", "route",
-      "menus");
+      "menus", "stmTexts");
   /** Routes whose transactions are consequences, never published as changes (and folded into the undo step before). */
   static final Set<String> READ_ONLY = Set.of("/palette", "/search", "/svg", "/svgmap", "/notation", "/tree", "/object",
       "/diagrams", "/icon", "/models", "/stats", "/health", "/save", "/changes", "/capabilities", "/creatable",
@@ -212,6 +212,14 @@ final class PuppetServer implements Tool {
     routes.put("/createDiagram", createDiagram);
     routes.put("/diagram", createDiagram); // the spike's name
     MenuOps.routes(routes); // /menu, /menuRun: the model explorer's context menu
+    // a state machine Transition's or State's texts with their references: GET reads, POST writes (StmTextOps)
+    routes.put("/stmTexts", r -> {
+      if ("POST".equalsIgnoreCase(r.exchange.getRequestMethod())) {
+        String body = r.body();
+        return Ui.call(() -> StmTextOps.post(r.model(), r.req("id"), body));
+      }
+      return Ui.call(() -> StmTextOps.get(r.model(), r.req("id")));
+    });
     routes.put("/palette", r -> Ui.call(() -> PaletteOps.palette(r.model(), r.req("uid"))));
     routes.put("/tool", r -> Ui.call(() -> PaletteOps.apply(r.model(), r.req("uid"), r.req("tool"), r.q)));
     routes.put("/dropTargets", r -> r.q.get("id") == null

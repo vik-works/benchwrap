@@ -109,6 +109,7 @@ Legend:
 |---|---|---|---|---|---|---|---|
 | `/menu` | GET | `where: tree\|diagram`, `target?`, `uid?` | `{ms, items:[{sep?, label, enabled, mode: run\|copy\|delete\|deleteFromDiagram\|select\|newDiagram\|rename\|sub\|desktop, checked, icon, id, children}]}` | `/api/menu` → ContextMenu (tree + diagram); agent `_creatable` agent.py:190 | **(W)** Capella: not in READ_ONLY; RO Papyrus | C / P | Capella: real SWT menus of Capella explorer/editor; modes by label (MenuOps.java:151-190, RUN list :185). Papyrus: the model explorer's menu built from its services (papyrus MenuOps.java), see tools/papyrus/puppet/README.md |
 | `/menuRun` | POST | `where, target?, uid?`, body `{path:[label,…], value?}` | `{changed, created[ids], selection[ids], text, interactions}` | `/api/menu/run` → menus; **agent create** agent.py:400 | W | C / P | Capella: clicks the SWT item. Papyrus: runs the item (`value` = the new name for mode `rename`) |
+| `/stmTexts` | GET / POST | `id` (Transition or State); POST body `{trigger?, guard?, effect?, entry?, do?, exit?}`, each `{text, refs:[{start,length,id}], kind?}` | GET: `{kind: transition\|state, …texts {text, refs:[{start,length,id,name,type}], host}, readOnly, candidates:[{id,name,metaclass,type,scope}]}`; POST: the same without candidates + `changed`, `noop` | `/api/stmTexts/{id}` (GET, POST; POST under the element's lease, 423) → Properties "Transition"/"State" (StmTexts.tsx, ExprField.tsx) | W (POST) | P | Papyrus only, feature `stmTexts`; the one route that dispatches on the method. UML as the EULYNX models hold it, references in DB InfraGO's TextReferences annotation: tools/papyrus/puppet/README.md "State machine texts" |
 | `/deleteElement` | POST | `id` | `{executed, interactions}` | `/api/element/{id}/delete` → tree delete; agent agent.py:420 | W | G | Capella `CapellaDeleteCommand` |
 | `/undoMine` | POST | header `X-Puppet-User`; `from?, to?` (a group of change-feed seqs) | `{undone, seq, how: stack\|inverse\|group, reason?, result?\|sets?}`; a group: `{group:{from, to, undone, seqs}, complete}` | `/api/undo` with user (with the user's latest scenario build as from/to) | W | G | feed op log + command stack (core `Undo`) |
 | `/undo` | POST | – | `{undone, label, housekeeping, interactions}` | `/api/undo` anonymous main.py:570 | W | G | command stack |
@@ -421,7 +422,7 @@ Inside the puppet, these Capella bindings carry over into anything copied as a t
 
 **Capella-only, not expected from Papyrus:** `/home`, `/scenario`, `/table*`, `/browse`, `/import*`. (`/menu` and
 `/menuRun` exist in the Papyrus puppet too, feature `menus`: the model explorer's menu rebuilt from Papyrus' services,
-see tools/papyrus/puppet/README.md.)
+see tools/papyrus/puppet/README.md. `/stmTexts`, feature `stmTexts`, is Papyrus-only: the texts of a state machine Transition or State with their references, for the properties' expression editor.)
 `/filters` and `/filter` stay optional. The concept maps loosely to Papyrus filters/layers.
 
 **Selecting tool-specific behaviour:**
