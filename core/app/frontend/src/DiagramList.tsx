@@ -24,7 +24,9 @@ export function DiagramList({ diagrams, openUid, onOpen, marks }: Props) {
   }, [diagrams, q])
   return (
     <div className="tree">
-      <input className="filter" placeholder="filter diagrams…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div className="tree-filter">
+        <input className="filter" placeholder="filter diagrams…" value={q} onChange={(e) => setQ(e.target.value)} />
+      </div>
       {groups.map(([kind, ds]) => (
         <div key={kind}>
           <div className="group">
