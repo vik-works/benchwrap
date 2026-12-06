@@ -109,6 +109,9 @@ footer {
 .chip .ico { margin: 0 1px; }
 .rep .label { color: var(--rep); }
 .group { padding: 10px 10px 3px; font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); letter-spacing: .3px; }
+/* a filter at the top of a scrolling list stays put while the list scrolls under it */
+.tree-filter { position: sticky; top: -4px; z-index: 2; background: var(--panel); padding-top: 4px; margin-top: -4px; }
+.tree-filter .filter { display: block; }
 .filter { margin: 8px 10px; width: calc(100% - 20px); padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; }
 
 .diagram-host { position: absolute; inset: 0; overflow: hidden; background:
