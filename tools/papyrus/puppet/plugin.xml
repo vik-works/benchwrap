@@ -39,4 +39,10 @@ SPDX-License-Identifier: Apache-2.0
          </object>
       </editpartProvider>
    </extension>
+   <!-- pseudostate names without Papyrus' leading blank; see PseudostateNameLabels -->
+   <extension point="org.eclipse.gmf.runtime.diagram.ui.editpolicyProviders" id="pseudostate-name-labels">
+      <editpolicyProvider class="benchwrap.papyrus.puppet.PseudostateNameLabels">
+         <Priority name="Lowest"/>
+      </editpolicyProvider>
+   </extension>
 </plugin>

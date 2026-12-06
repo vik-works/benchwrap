@@ -145,7 +145,11 @@ widths, label positions (against the edges as drawn).
 - **Pseudostate names**: `/notation` lists every pseudostate's name label (`Pseudostate_*FloatingNameLabel`, id
   `"<pseudostate view>:<viewType>"`) of a shown pseudostate, also with an empty name (Papyrus then draws a blank
   label; other labels with blank text are left out) or hidden (`visible: false`), and `/layout` moves it like any
-  node label (top-left, absolute).
+  node label (top-left, absolute). Its text is the bare name: Papyrus' `FloatingLabelHelper.getCustomLabel` writes
+  `" " + name` (a separator blank also when nothing precedes the name), so `" Initial0"` started one blank right of
+  the label's left edge, also in the SVG (Batik keeps the blank). `PseudostateNameLabels` (an edit policy provider)
+  replaces the floating label's mask policy on `Pseudostate_*FloatingNameLabel` edit parts by one that drops that one
+  leading blank after Papyrus has set the text (the name, direct edit and the label's position are untouched).
 - **State machines**: a State/StateMachine shape is a name-label zone over a region compartment, and Papyrus'
   `CustomStateNameEditPart.refreshVisuals` (and `CustomStateMachineNameEditPart`) re-imposes `shape height = label
   zone + compartment height` on every refresh, with an unprotected resize outside the command stack. A resize here
@@ -269,6 +273,8 @@ changes map to their diagram's uid. Read-only routes are not published.
   canonical strategy extension point of `org.eclipse.papyrus.infra.gmfdiag.canonical`),
   `PapyrusLabelEditPart.getPapyrusLabelLocator()` and `PapyrusLabelHelper` (infra.gmfdiag.common), GMF's internal
   `ForestRouter`/`OrthogonalRouter` classes (to report the drawn routing).
+- Pseudostate names: `FloatingLabelHelper`'s separator blank and `MaskManagedFloatingLabelEditPolicy` under the
+  role `IndirectMaskLabelEditPolicy.INDRIRECT_MASK_MANAGED_LABEL` (replaced through GMF's editpolicyProviders).
 - The wrap-width annotation is the EULYNX plugin's (`com.eulynx.papyrus.statemachine.labels.labelWidth`/`width`);
   with that plugin installed in the same runtime both edit part providers claim `Transition_GuardLabel` at priority
   Highest (theirs draws the text uncoloured; which one wins is up to GMF).
