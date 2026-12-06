@@ -217,6 +217,11 @@ class Manager:
         """Catalog models, plus any instance still running for a model removed from the catalog."""
         return [i for mid, i in self.instances.items() if mid in self.catalog.models or i.state in ACTIVE]
 
+    def listed(self, show: set[str] | frozenset[str] = frozenset()) -> list[Instance]:
+        """What the lobby page lists: the visible instances, an unlisted catalog entry (listed = false) only when the
+        page asks for it by id (?show=<id>). Its link and join work regardless."""
+        return [i for i in self.visible() if i.model.listed or i.model.id in show]
+
     def enabled(self) -> bool:
         return self.s.enabled_file.exists()
 

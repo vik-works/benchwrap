@@ -28,6 +28,7 @@
 #   share        "Share in the lobby": the session may show the model it made on its card (title, importer, source;
 #                never names), with a link to join; off until someone in the session switches it on (default: true
 #                when importers are set)
+#   listed       on the lobby page (default true); false: reached only by its link, <lobby>/?show=<id> or m/<id>/
 
 # environment for every backend the lobby starts (the lobby sets PUPPET_URL, PUPPET_MODEL, PUPPET_PROJECT,
 # PUPPET_MODEL_DIR and BENCHWRAP_PUBLIC=1 itself)

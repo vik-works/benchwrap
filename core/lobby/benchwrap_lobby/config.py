@@ -185,11 +185,12 @@ class Model:
     importers: list[str] = field(default_factory=list)  # importer ids offered (BENCHWRAP_IMPORTERS); "all" = every one
     empty: bool = False  # start without a model (BENCHWRAP_EMPTY): visitors make one with an importer
     share: bool = False  # "Share in the lobby": the card may show the model the session made (default: with importers)
+    listed: bool = True  # on the lobby page; an unlisted entry is reached by its link only (?show=<id>, m/<id>/)
 
 
 #: the keys a [[model]] entry may have (others are reported in the log: a typo must not go unnoticed)
 MODEL_KEYS = ("id", "title", "tool", "tool_version", "description", "image", "source", "project", "model", "mode",
-              "memory", "cpus", "history", "env", "podman_args", "download", "importers", "empty", "share")
+              "memory", "cpus", "history", "env", "podman_args", "download", "importers", "empty", "share", "listed")
 
 
 #: the catalog's [legal] keys (all optional; the web UI's Legal section shows only what is set)
@@ -245,7 +246,7 @@ def load_catalog(path: Path) -> Catalog:
             env={k: str(v) for k, v in (m.get("env") or {}).items()},
             podman_args=[str(a) for a in m.get("podman_args", [])],
             download=bool(m.get("download", False)), importers=list(importers), empty=empty,
-            share=bool(m.get("share", bool(importers))),
+            share=bool(m.get("share", bool(importers))), listed=bool(m.get("listed", True)),
         )
     legal_in = data.get("legal") or {}
     unknown = sorted(set(legal_in) - set(LEGAL_KEYS))

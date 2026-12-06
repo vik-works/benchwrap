@@ -47,6 +47,9 @@ const stateLabel: Record<LobbyModel['state'], string> = {
 }
 
 /** The link that joins a model's session: what the card's "Copy link" copies. */
+// an unlisted catalog entry shows on the lobby page only when the link names it: <lobby>/?show=<id>
+const show = new URLSearchParams(location.search).get('show')
+const modelsUrl = (api: string) => `${api}/models${show ? `?show=${encodeURIComponent(show)}` : ''}`
 const joinLink = (id: string) => new URL(`${lobbyRoot}m/${encodeURIComponent(id)}/`, location.href).href
 
 function CopyJoinLink({ id }: { id: string }) {
@@ -88,7 +91,7 @@ async function modelNow(id: string): Promise<LobbyModel | null> {
     if ('models' in d) return d.models.find((m) => m.id === id) ?? null
     return d
   }
-  const all = (await fetch(`${lobbyApi}/models`).then((x) => x.json())) as LobbyModels
+  const all = (await fetch(modelsUrl(lobbyApi)).then((x) => x.json())) as LobbyModels
   return all.models.find((m) => m.id === id) ?? null
 }
 
@@ -114,7 +117,7 @@ export function Lobby() {
   }, [])
 
   const load = useCallback(() => {
-    fetch(`${lobbyApi}/models`)
+    fetch(modelsUrl(lobbyApi))
       .then(async (r) => {
         if (r.status === 429) throw new Error('rate limited, retrying')
         if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
