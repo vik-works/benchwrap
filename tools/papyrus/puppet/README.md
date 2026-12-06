@@ -56,7 +56,7 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `POST /deleteElement?id` | `{executed, interactions}` (Papyrus edit service `DestroyElementRequest`; views go with it) |
 | `POST /delete?uid&element[&fromModel=false]` | ToolResult `{op, commandLabel, undoLabel, executed, noop, ms, added, removed, semanticDelta, dirty, interactions}` |
 | `POST /move?uid` body `{nodes:{viewUid:{x,y,w?,h?}}}` (absolute) | as `/layout` (nodes only) + `pinned:[]`; regions follow their state (see Layout) |
-| `GET /notation?uid` | `{diagram, uid, nodes:[{uid, kind: node\|port, name, visible, targetId, targetType, type, viewType, parent, border, abs[4], notation[4], frame[2]}], edges:[{uid, kind, name, targetId, targetType, viewType, source, target, routing, sourceAnchor, targetAnchor, bendpoints[[sx,sy,tx,ty]], points}], labels:[{id:"<owner>:<viewType>", uid, owner, viewType, text, offset[2], abs[4], width?}]}`; `abs`/`points` = drawn, absolute (svgmap box + `origin`); `notation` = stored Bounds (relative); `frame` = absolute origin of the Bounds' coordinate system |
+| `GET /notation?uid` | `{diagram, uid, nodes:[{uid, kind: node\|port, name, visible, targetId, targetType, type, viewType, parent, border, abs[4], notation[4], frame[2]}], edges:[{uid, kind, name, targetId, targetType, viewType, source, target, routing, sourceAnchor, targetAnchor, bendpoints[[sx,sy,tx,ty]], points}], labels:[{id:"<owner>:<viewType>", uid, owner, viewType, text, offset[2], abs[4], width?, visible?}]}`; `abs`/`points` = drawn, absolute (svgmap box + `origin`); `notation` = stored Bounds (relative); `frame` = absolute origin of the Bounds' coordinate system |
 | `POST /layout?uid` body `{nodes:{viewUid:{x,y,w?,h?}}, edges:{edgeUid:{points \| bendpoints, source?, target?, routing?}}, labels:{labelId:{x?,y?,w?}}}` (absolute) | `{nodes, shifted:[], edges, portsSnapped:0, labelsMoved, unknown, ms, dirty, applied:{edges:[{uid, points, routing}], labels:[{id, uid, abs, text}]}, regions, corrected?, interactions}` |
 | `POST /route?uid`, `POST /autoRoute?uid` | body and answer as `/layout`; `/autoRoute` is auxiliary: undone together with the request before it |
 | `POST /undo` | `{undone, label, housekeeping, operations, interactions}` |
@@ -139,9 +139,13 @@ widths, label positions (against the edges as drawn).
   `w` = wrap width (only `Transition_GuardLabel`; `null` or 0 removes it): stored as the annotation of DB InfraGO's
   EULYNX Papyrus plugin (source `com.eulynx.papyrus.statemachine.labels.labelWidth`, detail `width`), shown by
   `WrapGuardLabelEditPart` (registered for `Transition_GuardLabel` with priority Highest), which breaks the displayed
-  text at the same token boundaries as that plugin (whitespace, `&& || == != := <= >=`, brackets, dots, commas; a
-  longer unbreakable token stays wider). The guard text is never changed. A notation label width would not do:
-  Papyrus places edge labels with a non-resizable locator (size = preferred size).
+  text at token boundaries (see "State machine label colours"; a longer unbreakable token stays wider). The guard
+  text is never changed; `/notation`'s `text` is the label as painted, with these line breaks. A notation label width
+  would not do: Papyrus places edge labels with a non-resizable locator (size = preferred size).
+- **Pseudostate names**: `/notation` lists every pseudostate's name label (`Pseudostate_*FloatingNameLabel`, id
+  `"<pseudostate view>:<viewType>"`) of a shown pseudostate, also with an empty name (Papyrus then draws a blank
+  label; other labels with blank text are left out) or hidden (`visible: false`), and `/layout` moves it like any
+  node label (top-left, absolute).
 - **State machines**: a State/StateMachine shape is a name-label zone over a region compartment, and Papyrus'
   `CustomStateNameEditPart.refreshVisuals` (and `CustomStateMachineNameEditPart`) re-imposes `shape height = label
   zone + compartment height` on every refresh, with an unprotected resize outside the command stack. A resize here
@@ -164,6 +168,41 @@ widths, label positions (against the edges as drawn).
   region compartment, zero size at (−10,−10), and came back when deleted. Content dropped "into the region" by
   element id could land in them and vanish. `StateChildrenStrategy` (priority 100 for `StateEditPart`) leaves
   Regions to the region compartment.
+
+### State machine label colours
+
+State machine texts are painted the way the published EULYNX specifications print them (measured in the PDFs):
+names the model marks as references blue `#0000FF` in the label's font; string literals red `#E00000` and
+`TRUE`/`FALSE` purple `#990099` in the monospaced font; operators and keywords (`:= = <> <= >= == != AND OR NOT XOR`)
+in the monospaced font, in the label's colour; the rest (`when(`, `)`, `[`, `]`, `/`, `entry`, `;`) plain. The label's
+font comes from the notation/CSS (the EULYNX stylesheet: "Liberation Sans", 7); the monospaced font is "Liberation
+Mono" at the same height (both metric-compatible with the PDFs' Arial and Courier New, and in the image).
+
+- **Labels**: `Transition_GuardLabel` (trigger, guard and effect; `WrapGuardLabelEditPart`) and the texts inside a
+  State (`ColouredStateLabels`, priority Highest, subclasses of the edit parts Papyrus uses):
+  `Behavior_EntryBehaviorLabel`, `Behavior_ExitBehaviorLabel`, `Behavior_DoActivityBehaviorLabel`,
+  `Transition_InternalTransitionLabel`. Their figure is `ColouredLabel`, a `PapyrusWrappingLabel` (so direct edit,
+  `getText()` and Papyrus' layouts see a normal label) that lays the text out and paints it itself in runs (one
+  `drawString` per stretch of one kind, so the SVG has a `<text>` per run with its own `fill` and `font-family`).
+- **References** come from the model, not from guessing: DB InfraGO's EULYNX plugin keeps, on each element holding a
+  text, an EAnnotation `com.eulynx.papyrus.statemachine.labels.textReferences` with details `text` and `refs` (lines
+  `start:length:uri`). For a label, `TextReferences` reads it on the label's element, everything it contains (a
+  transition's guard specification and effect) and its triggers' events (a ChangeEvent's change expression), and
+  collects the referenced substrings; tokens equal to one of them (whole words, outside string literals) are blue.
+  This does not depend on how Papyrus composes the label (`when( … )`, `[…]`, `/…`, `/entry …`). A label whose hosts
+  carry no such annotation is drawn plain (a non-EULYNX model looks as Papyrus draws it).
+- **Wrapping**: at newlines (multi-line bodies) and, beyond the limit, after blanks, before `[`, after `/`, after `)`
+  or `]`; a chunk wider than the limit on its own breaks between any two tokens; wrapped lines drop leading blanks.
+  The limit is the smaller of the guard label's wrap width and the width the parent offers (the label's bounds when
+  painting), and the preferred size is computed by the same layout, so bounds and painting agree. Papyrus' State
+  layout (`AutomaticCompartmentLayoutManager`) asks for the height at the State's width − 40 and then gives the
+  label the full width; the label answers for the full width so that the height fits what it paints.
+- **Widths are measured for the SVG**: GMF's SVG export turns a 7 pt SWT font into an AWT font of `(int) (7 * 96 / 72)`
+  = 9 px (not SWT's 9.33 px), so the runs are measured with AWT at that size (fractional metrics), else the runs of a
+  line would drift apart in the SVG by 3–4 %. On an SWT canvas (not used headless) the text would be that much wider.
+- Texts are still centred in States (Papyrus' `CenteredWrappedLabel`) and use Papyrus' composition (`/entry …`, not
+  the PDFs' `Entry/…`). A State drawn at the PDF's size can be too small for the monospaced runs (they are wider
+  than Liberation Sans): the text is clipped at the State's bottom, as Papyrus clips any overflowing text.
 
 ### Change feed
 
@@ -222,13 +261,17 @@ changes map to their diagram's uid. Read-only routes are not published.
 - Layout (state machine diagram internals, `org.eclipse.papyrus.uml.diagram.statemachine`): `StateEditPart` /
   `StateMachineEditPart.getPrimaryShape()` and their compartment and name-label figures (label-zone measurement),
   the visual ids `*_NameLabel`, `*_RegionCompartment`, `Region_Shape`, `Transition_GuardLabel`, the region zone
-  annotation keys, `CustomTransitionGuardEditPart` (subclassed), `StateSemanticConnectionsStrategy` (subclassed,
+  annotation keys, `CustomTransitionGuardEditPart`, `Custom{Entry,Exit,DoActivity}StateBehavior*EditPart` and
+  `InternalTransitionEditPart` (subclassed; their figures replaced by `ColouredLabel`, which hides the
+  `WrappingLabel` text flow and sets its protected `preferredTextSize`), `AutomaticCompartmentLayoutManager`'s
+  width − 40 height query, GMF's SVG font size rule (`GraphicsToGraphics2DAdaptor.setFont`),
+  `StateSemanticConnectionsStrategy` (subclassed,
   canonical strategy extension point of `org.eclipse.papyrus.infra.gmfdiag.canonical`),
   `PapyrusLabelEditPart.getPapyrusLabelLocator()` and `PapyrusLabelHelper` (infra.gmfdiag.common), GMF's internal
   `ForestRouter`/`OrthogonalRouter` classes (to report the drawn routing).
 - The wrap-width annotation is the EULYNX plugin's (`com.eulynx.papyrus.statemachine.labels.labelWidth`/`width`);
   with that plugin installed in the same runtime both edit part providers claim `Transition_GuardLabel` at priority
-  Highest and render the same.
+  Highest (theirs draws the text uncoloured; which one wins is up to GMF).
 - Control mode: `ControlModeManager.getInstance().getControlCommand(new ControlModeRequest(domain, package, uri))`
   (`org.eclipse.papyrus.infra.services.controlmode`, public), no dialog; only the sample uses it.
 - Fragment and import classification is generic EMF (a resource root's `eContainer()` in another resource); the

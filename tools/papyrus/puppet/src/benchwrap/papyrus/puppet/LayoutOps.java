@@ -101,7 +101,12 @@ final class LayoutOps {
       for (Map.Entry<View, IGraphicalEditPart> en : parts(dep).entrySet()) {
         View v = en.getKey();
         IGraphicalEditPart ep = en.getValue();
-        if (!v.isVisible() || v instanceof Diagram || ep.getFigure() == null || !ep.getFigure().isShowing()) {
+        if (v instanceof Diagram || ep.getFigure() == null) {
+          continue;
+        }
+        boolean showing = v.isVisible() && ep.getFigure().isShowing();
+        boolean pseudoName = pseudostateNameLabel(v, ep);
+        if (!showing && !pseudoName) {
           continue;
         }
         if (ep instanceof ConnectionEditPart && v instanceof Edge && DiagramOps.isPrimary(v)) {
@@ -112,7 +117,7 @@ final class LayoutOps {
             && !(((Node) v).getLayoutConstraint() instanceof Bounds)) {
           String text = text(ep.getFigure());
           View owner = DiagramOps.primaryParent(v);
-          if (text == null || text.isBlank() || owner == null) {
+          if (owner == null || !pseudoName && (text == null || text.isBlank())) {
             continue;
           }
           Location l = (Location) ((Node) v).getLayoutConstraint();
@@ -122,6 +127,9 @@ final class LayoutOps {
           int w = WrapGuardLabelEditPart.width(v);
           if (w > 0) {
             m.put("width", w);
+          }
+          if (!showing) {
+            m.put("visible", false);
           }
           labels.add(m);
         }
@@ -950,9 +958,25 @@ final class LayoutOps {
     return b;
   }
 
+  /**
+   * A pseudostate's name label ({@code Pseudostate_*FloatingNameLabel}) on a shown pseudostate: listed by /notation
+   * also with an empty name or hidden (then {@code visible: false}), so that a layout can always place it.
+   */
+  private static boolean pseudostateNameLabel(View v, IGraphicalEditPart ep) {
+    View owner = v.eContainer() instanceof View ? (View) v.eContainer() : null;
+    return ep instanceof LabelEditPart && v instanceof Node && v.getType() != null
+        && v.getType().startsWith("Pseudostate_") && v.getType().endsWith("FloatingNameLabel")
+        && v.getElement() instanceof org.eclipse.uml2.uml.Pseudostate && owner != null && owner.isVisible()
+        && ep.getParent() instanceof IGraphicalEditPart
+        && ((IGraphicalEditPart) ep.getParent()).getFigure().isShowing();
+  }
+
   private static String text(IFigure fig) {
     if (fig == null) {
       return null;
+    }
+    if (fig instanceof ColouredLabel) {
+      return ((ColouredLabel) fig).getDisplayedText(); // as painted, with the wrap's line breaks
     }
     try {
       Object t = fig.getClass().getMethod("getText").invoke(fig);
