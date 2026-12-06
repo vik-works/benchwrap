@@ -28,14 +28,18 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchwrap_lobby import instances  # noqa: E402
-from benchwrap_lobby.config import load_settings  # noqa: E402
+from benchwrap_lobby.config import load_catalog, load_settings  # noqa: E402
 from benchwrap_lobby.instances import FRESH, RESUMED, RUNNING, STOPPED, Manager, RotatingLog, read_meta  # noqa: E402
 from benchwrap_lobby.main import create_app  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
 
+PUPPET_CALLS: list[str] = []
+
+
 def puppet_fake(request: httpx.Request) -> httpx.Response:
+    PUPPET_CALLS.append(request.url.path)
     if request.url.path == "/api/status":
         return httpx.Response(200, json={"ok": True})
     return httpx.Response(200, json={"status": "ok"})
@@ -364,6 +368,63 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         await self.mgr.prune()
         self.assertFalse(old.exists())
         self.assertTrue(new.exists())
+
+    async def switches(self, mid: str) -> str:
+        for _ in range(50):
+            text = self.mgr.backend_log(mid).read_text()
+            if "switches:" in text:
+                return text
+            await asyncio.sleep(0.05)
+        self.fail("the backend did not report its switches")
+
+    async def test_empty_session_with_importers_and_download(self):
+        """A catalog entry without a model: nothing copied, imported or opened; the backend starts empty with the
+        importers and "Download model" switched on, its import directory in the instance's work directory."""
+        cat = self.mgr.s.catalog
+        cat.write_text(cat.read_text() + '[[model]]\nid = "gamma"\ntool = "papyrus"\nempty = true\n'
+                       'importers = ["eulynx"]\ndownload = true\n')
+        st = cat.stat()
+        os.utime(cat, (st.st_atime, st.st_mtime + 5))
+        self.mgr.refresh_catalog()
+        PUPPET_CALLS.clear()
+        await self.start("gamma")
+        self.assertNotIn("/import", PUPPET_CALLS)
+        self.assertNotIn("/open", PUPPET_CALLS)
+        self.assertTrue((self.mgr.work_dir(self.mgr.instances["gamma"]) / "import").is_dir())
+        text = await self.switches("gamma")
+        self.assertIn("PUPPET_MODEL=None BENCHWRAP_EMPTY=1 BENCHWRAP_IMPORTERS=eulynx BENCHWRAP_DOWNLOAD=1", text)
+        # an ordinary entry gets none of these
+        await self.start("alpha")
+        self.assertIn("PUPPET_MODEL=alpha/m.aird BENCHWRAP_EMPTY=None BENCHWRAP_IMPORTERS=None BENCHWRAP_DOWNLOAD=None",
+                      await self.switches("alpha"))
+
+
+class CatalogKeys(unittest.TestCase):
+    def load(self, text: str):
+        d = Path(tempfile.mkdtemp(prefix="lobby-cat-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "catalog.toml").write_text(text)
+        return load_catalog(d / "catalog.toml")
+
+    def test_switches(self):
+        c = self.load('[[model]]\nid = "a"\nsource = "a"\nmodel = "/A/A.di"\ndownload = true\nimporters = "eulynx"\n')
+        m = c.models["a"]
+        self.assertEqual((m.download, m.importers, m.empty), (True, ["eulynx"], False))
+        m = self.load('[[model]]\nid = "b"\nempty = true\nimporters = ["eulynx"]\n').models["b"]
+        self.assertEqual((m.source, m.model, m.project, m.empty), (None, "", "model", True))
+
+    def test_refused(self):
+        with self.assertRaisesRegex(ValueError, "needs importers"):
+            self.load('[[model]]\nid = "b"\nempty = true\n')
+        with self.assertRaisesRegex(ValueError, "no source or model"):
+            self.load('[[model]]\nid = "b"\nempty = true\nimporters = ["x"]\nsource = "s"\n')
+        with self.assertRaisesRegex(ValueError, "list of importer ids"):
+            self.load('[[model]]\nid = "b"\nsource = "s"\nmodel = "m"\nimporters = [1]\n')
+
+    def test_unknown_key_is_reported(self):
+        with self.assertLogs("benchwrap.lobby", "WARNING") as logs:
+            self.load('[[model]]\nid = "a"\nsource = "a"\nmodel = "m"\ndownlaod = true\n')
+        self.assertIn("downlaod", logs.output[0])
 
 
 if __name__ == "__main__":

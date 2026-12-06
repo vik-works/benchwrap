@@ -32,4 +32,6 @@ class H(BaseHTTPRequestHandler):
 
 
 print("prewarm stamp:", os.environ.get("BENCHWRAP_PREWARM_STAMP"), flush=True)
+print("switches:", " ".join(f"{k}={os.environ.get(k)}" for k in (
+    "PUPPET_MODEL", "BENCHWRAP_EMPTY", "BENCHWRAP_IMPORTERS", "BENCHWRAP_DOWNLOAD")), flush=True)
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

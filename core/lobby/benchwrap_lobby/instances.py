@@ -366,13 +366,18 @@ class Manager:
 
     async def _bring_up(self, inst: Instance) -> None:
         m = inst.model
-        if not m.source.is_dir():
+        if not m.empty and not m.source.is_dir():
             raise StartError(f"model source missing: {m.source}")
         work = self.work_dir(inst)
         copy = work / m.project
-        kept = None if inst.fresh_next else self._resumable(work, m)
+        # an empty session (no model until a visitor makes one) always starts empty: nothing to resume
+        kept = None if inst.fresh_next or m.empty else self._resumable(work, m)
         inst.fresh_next = False
-        if kept:
+        if m.empty:
+            inst.copy, inst.created_at = FRESH, time.time()
+            await asyncio.to_thread(self._empty_work, work)
+            write_meta(work, created=inst.created_at, stopped=None)
+        elif kept:
             # as it was, .puppet/journal.jsonl included: the historian's exact record, committed with the history
             inst.copy, inst.created_at = RESUMED, kept["created"]
         else:
@@ -410,12 +415,13 @@ class Manager:
                 _, logs, _ = await self._podman("logs", "--tail", "20", inst.name)
                 raise StartError(f"puppet container {state.strip() or 'gone'}: {logs.strip()[-300:]}")
             await asyncio.sleep(2)
-        r = await self.http.post(f"{puppet}/import", params={"path": f"/models/{m.project}"})
-        if r.status_code >= 400:
-            raise StartError(f"puppet /import: {r.status_code} {r.text[:200]}")
-        r = await self.http.post(f"{puppet}/open", params={"model": m.model})
-        if r.status_code >= 400:
-            raise StartError(f"puppet /open: {r.status_code} {r.text[:200]}")
+        if not m.empty:
+            r = await self.http.post(f"{puppet}/import", params={"path": f"/models/{m.project}"})
+            if r.status_code >= 400:
+                raise StartError(f"puppet /import: {r.status_code} {r.text[:200]}")
+            r = await self.http.post(f"{puppet}/open", params={"model": m.model})
+            if r.status_code >= 400:
+                raise StartError(f"puppet /open: {r.status_code} {r.text[:200]}")
 
         # --- backend
         # the lobby's own BENCHWRAP_* settings are not the backend's; the catalog's backend env (e.g.
@@ -431,6 +437,16 @@ class Manager:
                # a backend with the assistant pre-warms the language model as it starts (agent.prewarm): at most once
                # per 10 min across all instances, through this shared stamp
                "BENCHWRAP_PREWARM_STAMP": str(self.s.state / "llm-prewarm")}
+        # the catalog's switches: "Download model", importers (whose projects go to <work>/import = /models/import),
+        # and a session that starts without a model
+        if m.download:
+            env["BENCHWRAP_DOWNLOAD"] = "1"
+        if m.importers:
+            env["BENCHWRAP_IMPORTERS"] = ",".join(m.importers)
+        if m.empty:
+            env["BENCHWRAP_EMPTY"] = "1"
+            env.pop("PUPPET_MODEL", None)
+            env.pop("PUPPET_PROJECT", None)
         env.pop("VIRTUAL_ENV", None)  # uv run in the backend's project, not the lobby's environment
         cmd = [a.format(port=inst.backend_port, id=m.id) for a in self.s.backend_cmd]
         # the backend's output, appended (a restart never truncates it) and rotated by size: _pump
@@ -469,6 +485,11 @@ class Manager:
             log.warning("backend log %s: %s", path.name, e)
         finally:
             out.close()
+
+    def _empty_work(self, work: Path) -> None:
+        if work.exists():
+            shutil.rmtree(work)
+        (work / "import").mkdir(parents=True)
 
     def _fresh_copy(self, m: Model, work: Path, copy: Path) -> None:
         if work.exists():
