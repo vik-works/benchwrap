@@ -53,5 +53,7 @@ Require-Bundle: benchwrap.puppet.core,
  org.eclipse.papyrus.infra.filters,
  org.eclipse.gmf.runtime.emf.commands.core,
  org.eclipse.papyrus.infra.gmfdiag.paletteconfiguration,
- org.eclipse.papyrus.infra.services.controlmode
+ org.eclipse.papyrus.infra.services.controlmode,
+ org.eclipse.papyrus.uml.diagram.common,
+ org.eclipse.papyrus.uml.diagram.statemachine
 Import-Package: com.sun.net.httpserver

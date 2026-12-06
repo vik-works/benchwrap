@@ -6,7 +6,24 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 A few files of the web frontend's build configuration come from the Vite project
 template (create-vite) and stay under the MIT License; REUSE.toml names them.
 
-This repository contains no third-party software. benchwrap works with modelling
+One source file of the Papyrus puppet is adapted from the EULYNX Papyrus Plugin
+(https://github.com/dbinfrago/eulynx-papyrus-plugin),
+Copyright DB InfraGO AG and contributors, licensed under the Apache License,
+Version 2.0. It says what was changed; REUSE.toml names both holders.
+
+    tools/papyrus/puppet/src/benchwrap/papyrus/puppet/WrapGuardLabelEditPart.java
+    (a transition label that wraps to a width stored on its view;
+    from their statemachine/width/WidthAwareTransitionGuardEditPart)
+
+The EULYNX Papyrus Plugin's NOTICE reads:
+
+    EULYNX Papyrus Plugin
+    Copyright DB InfraGO AG and contributors
+
+    This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+    It is developed and published by DB InfraGO AG.
+
+Apart from these, this repository contains no third-party software. benchwrap works with modelling
 tools installed separately: Eclipse Capella (EPL-2.0) and its add-ons.
 
 The puppet container image is different: it contains Eclipse Capella and add-ons,

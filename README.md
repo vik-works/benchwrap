@@ -188,6 +188,6 @@ The recording above shows Capella's In-Flight Entertainment System sample model 
 ## Trademarks
 
 Eclipse, Capella and Papyrus are trademarks of the Eclipse Foundation, Inc. All other product, project and model
-names on this page are trademarks of their respective owners. BenchWrap is an independent project: it is not
+names in this repository are trademarks of their respective owners. BenchWrap is an independent project: it is not
 affiliated with, endorsed by or supported by the Eclipse Foundation or any of those owners, and it uses these names
 only to say which tools it works with.

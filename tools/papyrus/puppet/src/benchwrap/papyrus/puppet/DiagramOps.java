@@ -9,22 +9,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-import org.eclipse.draw2d.IFigure;
-import org.eclipse.draw2d.geometry.PrecisionRectangle;
-import org.eclipse.draw2d.geometry.Rectangle;
 import org.eclipse.emf.common.command.BasicCommandStack;
 import org.eclipse.emf.common.command.Command;
 import org.eclipse.emf.common.command.CommandStack;
 import org.eclipse.emf.ecore.EObject;
 import org.eclipse.emf.ecore.resource.Resource;
-import org.eclipse.gmf.runtime.common.core.command.CompositeCommand;
 import org.eclipse.gmf.runtime.common.core.command.ICommand;
 import org.eclipse.gmf.runtime.diagram.core.commands.DeleteCommand;
-import org.eclipse.gmf.runtime.diagram.ui.commands.SetBoundsCommand;
-import org.eclipse.gmf.runtime.diagram.ui.editparts.IGraphicalEditPart;
-import org.eclipse.gmf.runtime.emf.core.util.EObjectAdapter;
 import org.eclipse.gmf.runtime.emf.type.core.requests.DestroyElementRequest;
-import org.eclipse.gmf.runtime.notation.Bounds;
 import org.eclipse.gmf.runtime.notation.Diagram;
 import org.eclipse.gmf.runtime.notation.Edge;
 import org.eclipse.gmf.runtime.notation.Node;
@@ -39,9 +31,8 @@ import benchwrap.puppet.core.ChangeFeed;
 
 /**
  * Diagram edits in the Capella puppet's route shapes: /delete (view from the diagram, or its element from the model),
- * /deleteElement, /move (absolute coordinates, written back as notation {@link Bounds} through GMF's
- * {@link SetBoundsCommand}). Results follow Capella's ToolResult ({op, commandLabel, undoLabel, executed, noop, ms,
- * added, removed, semanticDelta, dirty, interactions}) with view uids = GMF View xmi:ids.
+ * /deleteElement. Results follow Capella's ToolResult ({op, commandLabel, undoLabel, executed, noop, ms, added,
+ * removed, semanticDelta, dirty, interactions}) with view uids = GMF View xmi:ids. /move is {@link LayoutOps}.
  */
 final class DiagramOps {
 
@@ -208,59 +199,5 @@ final class DiagramOps {
     ChangeFeed.annotateTarget(id);
     ChangeFeed.annotate("summary", "Delete " + type + " “" + name + "” from the model");
     return Json.obj("executed", true, "interactions", Ui.drainEvents());
-  }
-
-  // ---------------------------------------------------------------- move
-
-  /**
-   * /move: body {@code {"nodes": {"<view uid>": {"x","y","w"?,"h"?}}}} in absolute diagram coordinates (svgmap +
-   * origin). Notation bounds are relative to the parent's content area; instead of re-deriving GMF's insets we measure
-   * each node's current absolute box on the offscreen figures and shift its Bounds by the difference. One command for
-   * all nodes. Papyrus has no pinning: {@code pinned} is always empty.
-   */
-  @SuppressWarnings("unchecked")
-  static Object move(String di, String uid, String body) {
-    ModelService.Session s = ModelService.session(di);
-    Diagram d = ModelService.diagram(s, uid);
-    Map<String, Object> in = (Map<String, Object>) Json.parse(body);
-    Map<String, Object> nodesIn = (Map<String, Object>) in.getOrDefault("nodes", Map.of());
-    long t0 = System.nanoTime();
-    List<String> unknown = new ArrayList<>();
-    CompositeCommand cc = new CompositeCommand("move");
-    RenderOps.withEditParts(s, d, (dep, gen) -> {
-      IFigure layer = RenderOps.layer(dep);
-      for (Map.Entry<String, Object> e : nodesIn.entrySet()) {
-        EObject o = d.eResource().getEObject(e.getKey());
-        Object ep = o == null ? null : dep.getViewer().getEditPartRegistry().get(o);
-        if (!(o instanceof Node) || !(((Node) o).getLayoutConstraint() instanceof Bounds)
-            || !(ep instanceof IGraphicalEditPart)) {
-          unknown.add(e.getKey());
-          continue;
-        }
-        Node n = (Node) o;
-        Map<String, Object> want = (Map<String, Object>) e.getValue();
-        PrecisionRectangle abs = RenderOps.absBox((IGraphicalEditPart) ep, layer);
-        Bounds b = (Bounds) n.getLayoutConstraint();
-        double x = num(want.get("x"), abs.preciseX());
-        double y = num(want.get("y"), abs.preciseY());
-        int nx = (int) Math.round(b.getX() + (x - abs.preciseX()));
-        int ny = (int) Math.round(b.getY() + (y - abs.preciseY()));
-        int w = want.get("w") == null ? b.getWidth() : (int) Math.round(num(want.get("w"), -1));
-        int h = want.get("h") == null ? b.getHeight() : (int) Math.round(num(want.get("h"), -1));
-        cc.add(new SetBoundsCommand(s.domain, "move", new EObjectAdapter(n), new Rectangle(nx, ny, w, h)));
-      }
-      return null;
-    });
-    int moved = cc.size();
-    if (moved > 0) {
-      s.stack().execute(GMFtoEMFCommandWrapper.wrap(cc.reduce()));
-    }
-    return Json.obj("nodes", moved, "shifted", List.of(), "edges", 0, "portsSnapped", 0, "labelsMoved", 0, "unknown",
-        unknown, "ms", (System.nanoTime() - t0) / 1_000_000, "dirty", dirty(s), "applied",
-        Json.obj("edges", Map.of()), "pinned", List.of(), "interactions", Ui.drainEvents());
-  }
-
-  private static double num(Object v, double dflt) {
-    return v instanceof Number ? ((Number) v).doubleValue() : v == null ? dflt : Double.parseDouble(String.valueOf(v));
   }
 }
