@@ -22,20 +22,25 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+import zipfile
 
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from benchwrap_lobby import instances  # noqa: E402
-from benchwrap_lobby.config import load_settings  # noqa: E402
+from benchwrap_lobby.config import load_catalog, load_settings  # noqa: E402
 from benchwrap_lobby.instances import FRESH, RESUMED, RUNNING, STOPPED, Manager, RotatingLog, read_meta  # noqa: E402
 from benchwrap_lobby.main import create_app  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 
 
+PUPPET_CALLS: list[str] = []
+
+
 def puppet_fake(request: httpx.Request) -> httpx.Response:
+    PUPPET_CALLS.append(request.url.path)
     if request.url.path == "/api/status":
         return httpx.Response(200, json={"ok": True})
     return httpx.Response(200, json={"status": "ok"})
@@ -364,6 +369,312 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         await self.mgr.prune()
         self.assertFalse(old.exists())
         self.assertTrue(new.exists())
+
+    async def switches(self, mid: str) -> str:
+        for _ in range(50):
+            text = self.mgr.backend_log(mid).read_text()
+            if "switches:" in text:
+                return text
+            await asyncio.sleep(0.05)
+        self.fail("the backend did not report its switches")
+
+    async def test_empty_session_with_importers_and_download(self):
+        """A catalog entry without a model: nothing copied, imported or opened; the backend starts empty with the
+        importers and "Download model" switched on, its import directory in the instance's work directory."""
+        cat = self.mgr.s.catalog
+        cat.write_text(cat.read_text() + '[[model]]\nid = "gamma"\ntool = "papyrus"\nempty = true\n'
+                       'importers = ["eulynx"]\ndownload = true\n')
+        st = cat.stat()
+        os.utime(cat, (st.st_atime, st.st_mtime + 5))
+        self.mgr.refresh_catalog()
+        PUPPET_CALLS.clear()
+        await self.start("gamma")
+        self.assertNotIn("/import", PUPPET_CALLS)
+        self.assertNotIn("/open", PUPPET_CALLS)
+        self.assertTrue((self.mgr.work_dir(self.mgr.instances["gamma"]) / "import").is_dir())
+        text = await self.switches("gamma")
+        self.assertIn("PUPPET_MODEL=None BENCHWRAP_EMPTY=1 BENCHWRAP_IMPORTERS=eulynx BENCHWRAP_DOWNLOAD=1", text)
+        # an ordinary entry gets none of these
+        await self.start("alpha")
+        self.assertIn("PUPPET_MODEL=alpha/m.aird BENCHWRAP_EMPTY=None BENCHWRAP_IMPORTERS=None BENCHWRAP_DOWNLOAD=None",
+                      await self.switches("alpha"))
+
+    async def test_unlisted_entry_only_by_its_link(self):
+        """listed = false keeps an entry off the lobby page; the page linked to it (?show=<id>) lists it, and it can be
+        started like any other."""
+        cat = self.mgr.s.catalog
+        cat.write_text(cat.read_text() + '[[model]]\nid = "delta"\ntool = "papyrus"\nempty = true\n'
+                       'importers = ["eulynx"]\nlisted = false\n')
+        st = cat.stat()
+        os.utime(cat, (st.st_atime, st.st_mtime + 5))
+        self.mgr.refresh_catalog()
+        ids = lambda xs: {i.model.id for i in xs}  # noqa: E731
+        self.assertIn("delta", ids(self.mgr.visible()))
+        self.assertNotIn("delta", ids(self.mgr.listed()))
+        self.assertIn("delta", ids(self.mgr.listed({"delta"})))
+        self.assertIn("alpha", ids(self.mgr.listed()))
+        await self.start("delta")
+        self.assertNotIn("delta", ids(self.mgr.listed()))
+
+    async def add_gamma(self):
+        cat = self.mgr.s.catalog
+        cat.write_text(cat.read_text() + '[[model]]\nid = "gamma"\ntool = "papyrus"\nempty = true\n'
+                       'importers = ["eulynx"]\ndownload = true\n')
+        st = cat.stat()
+        os.utime(cat, (st.st_atime, st.st_mtime + 5))
+        self.mgr.refresh_catalog()
+
+    def imported(self, shared: bool | None = True, title="Light Signal"):
+        """What an importer and "Share in the lobby" leave in an empty session's work directory."""
+        work = self.mgr.work_dir("gamma")
+        proj = work / "import" / "LightSignal"
+        proj.mkdir(parents=True, exist_ok=True)
+        (proj / ".project").write_text("<projectDescription><name>LightSignal</name></projectDescription>")
+        st = work / "backend-state"
+        st.mkdir(exist_ok=True)
+        rec = {"current": "/LightSignal/LightSignal.di",
+               "imported": {"/LightSignal/LightSignal.di": {"dir": str(proj), "container": "/models/import/LightSignal",
+                                                             "synced": False, "meta": {}}}}
+        if shared is not None:
+            rec["share"] = {"shared": shared, "model": "/LightSignal/LightSignal.di", "title": title,
+                            "importer": "EULYNX specification", "source": "Light Signal Eu.Doc.32 v4.3 (2.A)\u0007",
+                            "by": "Ann", "at": "2026-12-06T10:00:00"}
+        (st / "session.json").write_text(json.dumps(rec))
+        return proj
+
+    def session(self, **share_and_imported):
+        """Rewrite gamma's session record (share.model and the imported entry's dir, as a test needs them)."""
+        p = self.mgr.work_dir("gamma") / "backend-state" / "session.json"
+        rec = json.loads(p.read_text())
+        for k, v in share_and_imported.items():
+            if k == "dir":
+                rec["imported"]["/LightSignal/LightSignal.di"]["dir"] = v
+            else:
+                rec["share"][k] = v
+        p.write_text(json.dumps(rec))
+        self.mgr._shared_cache.clear()
+
+    async def download(self, mid="gamma") -> httpx.Response:
+        return await self.client.get(f"/lobby/api/models/{mid}/download")
+
+    async def test_shared_model_on_the_card(self):
+        """An empty session shares the model it made: the card shows its title, importer and source (plain text, no
+        names), only while sharing is on; the work is kept at a stop and resumed (also after a lobby restart)."""
+        await self.add_gamma()
+        await self.start("gamma")
+        self.assertIn("BENCHWRAP_LOBBY_SHARE", (await self.switches("gamma")) + "BENCHWRAP_LOBBY_SHARE")
+        desc = (await self.client.get("/lobby/api/models/gamma")).json()
+        self.assertNotIn("shared", desc)
+        self.imported(shared=False)
+        self.assertNotIn("shared", (await self.client.get("/lobby/api/models/gamma")).json())
+        self.imported(shared=True, title="Light   Signal " + "x" * 200)
+        sh = (await self.client.get("/lobby/api/models/gamma")).json()["shared"]
+        self.assertEqual(set(sh), {"title", "importer", "source", "at"})  # never who
+        self.assertTrue(sh["title"].startswith("Light Signal x") and len(sh["title"]) == 120)
+        self.assertEqual(sh["source"], "Light Signal Eu.Doc.32 v4.3 (2.A)")
+        # stop: kept (it has a project), still on the card; a join resumes it instead of starting empty
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle")
+        desc = (await self.client.get("/lobby/api/models/gamma")).json()
+        self.assertIn("kept", desc)
+        self.assertEqual(desc["shared"]["importer"], "EULYNX specification")
+        await self.mgr.shutdown()  # a lobby restart
+        self.mgr = Manager(self.mgr.s)
+        self.app.state.manager = self.mgr
+        self.assertIn("shared", self.mgr.describe(self.mgr.instances["gamma"]))
+        # a fresh start wipes the model and the card with it
+        self.mgr.instances["gamma"].fresh_next = True
+        self.assertNotIn("shared", self.mgr.describe(self.mgr.instances["gamma"]))
+
+    async def test_download_the_shared_model(self):
+        """The card's "Download (zip)": the shared model's project only (as the backend's download packs it), while
+        the instance runs (saved first) and while it is stopped with its work kept."""
+        await self.add_gamma()
+        await self.start("gamma")
+        proj = self.imported()
+        (proj / "LightSignal.di").write_text("<di/>")
+        (proj / "NOTICE").write_text("from a specification\n")
+        (proj / "css").mkdir()
+        (proj / "css" / "m.css").write_text("*{}")
+        for junk in (".git", ".puppet", ".metadata"):
+            (proj / junk).mkdir()
+            (proj / junk / "x").write_text("not the model")
+        (proj / "secret").symlink_to(self.mgr.work_dir("gamma") / "backend-state" / "session.json")
+        (proj / "outside").symlink_to(self.tmp, target_is_directory=True)
+        self.assertTrue((await self.client.get("/lobby/api/models/gamma")).json()["download"])
+        PUPPET_CALLS.clear()
+        r = await self.download()
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.headers["content-type"], "application/zip")
+        self.assertEqual(r.headers["content-disposition"], 'attachment; filename="LightSignal.zip"')
+        self.assertIn("/save", PUPPET_CALLS)
+        names = sorted(zipfile.ZipFile(__import__("io").BytesIO(r.content)).namelist())
+        self.assertEqual(names, ["LightSignal/.project", "LightSignal/LightSignal.di", "LightSignal/NOTICE",
+                                 "LightSignal/css/m.css"])
+        self.assertFalse(list(Path(tempfile.gettempdir()).glob("benchwrap-lobby-download-*")))
+        # stopped, its work kept: still on offer, from the kept files
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle")
+        self.assertTrue((await self.client.get("/lobby/api/models/gamma")).json()["download"])
+        PUPPET_CALLS.clear()
+        r = await self.download()
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertNotIn("/save", PUPPET_CALLS)
+        self.assertEqual(len(zipfile.ZipFile(__import__("io").BytesIO(r.content)).namelist()), 4)
+        # the size cap
+        self.mgr.s.download_max = 10
+        self.assertEqual((await self.download()).status_code, 413)
+        # gone with the work (a fresh start next): nothing to download
+        self.mgr.s.download_max = 1 << 30
+        self.mgr.instances["gamma"].fresh_next = True
+        self.assertNotIn("download", (await self.client.get("/lobby/api/models/gamma")).json())
+        self.assertEqual((await self.download()).status_code, 404)
+
+    async def test_download_only_when_shared_and_offered(self):
+        await self.add_gamma()
+        await self.start("gamma")
+        self.assertEqual((await self.download()).status_code, 404)  # nothing imported
+        self.imported(shared=False)
+        self.assertNotIn("download", (await self.client.get("/lobby/api/models/gamma")).json())
+        self.assertEqual((await self.download()).status_code, 404)  # imported, not shared
+        self.imported(shared=True)
+        self.assertEqual((await self.download()).status_code, 200)
+        # an entry without download = true: refused, and the card offers nothing
+        cat = self.mgr.s.catalog
+        cat.write_text(cat.read_text().replace("download = true\n", "download = false\n"))
+        st = cat.stat()
+        os.utime(cat, (st.st_atime, st.st_mtime + 10))
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle")  # a stopped instance takes the new definition
+        self.mgr.refresh_catalog()
+        self.assertIn("shared", (await self.client.get("/lobby/api/models/gamma")).json())
+        self.assertNotIn("download", (await self.client.get("/lobby/api/models/gamma")).json())
+        self.assertEqual((await self.download()).status_code, 403)
+        self.assertEqual((await self.download("nope")).status_code, 404)
+        # an ordinary entry (no share): nothing
+        await self.start("alpha")
+        self.assertEqual((await self.download("alpha")).status_code, 403)
+
+    async def test_download_path_safety(self):
+        """Only a project directly under the work's import directory, never the rest of the work directory, never
+        through a symbolic link, never what the session record names elsewhere."""
+        await self.add_gamma()
+        await self.start("gamma")
+        proj = self.imported()
+        work = self.mgr.work_dir("gamma")
+        self.assertEqual((await self.download()).status_code, 200)
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / ".project").write_text("x")
+        (work / "import" / "Link").symlink_to(elsewhere, target_is_directory=True)
+        for bad in (str(work / "backend-state"), str(work / "import"), str(work), str(elsewhere), "/etc",
+                    str(work / "import" / "Link"), str(work / "import" / ".." / "backend-state"), "import/LightSignal",
+                    str(work / "import" / "Missing")):
+            self.session(dir=bad)
+            r = await self.download()
+            self.assertEqual(r.status_code, 404, f"{bad}: {r.status_code}")
+        self.session(dir=str(proj))
+        self.assertEqual((await self.download()).status_code, 200)
+        self.session(model="/Other/Other.di")  # shared, but not a model the session made
+        self.assertEqual((await self.download()).status_code, 404)
+        self.session(model="/LightSignal/LightSignal.di")
+        # the import directory itself replaced by a link
+        shutil.move(str(work / "import"), str(self.tmp / "moved-import"))
+        (work / "import").symlink_to(self.tmp / "moved-import", target_is_directory=True)
+        self.session(dir=str(proj))
+        self.assertEqual((await self.download()).status_code, 404)
+
+    async def test_card_import_actions(self):
+        """The card's "New model from …": the catalog's phrase, the importer's label and choice parameters as the
+        backend reported them when it last ran (the lobby has no plugin)."""
+        cat = self.mgr.s.catalog
+        cat.write_text(cat.read_text() + '[[model]]\nid = "gamma"\ntool = "papyrus"\nempty = true\n'
+                       'importers = ["eulynx", "csv"]\nimporter_labels = { eulynx = "a EULYNX  specification" }\n')
+        st = cat.stat()
+        os.utime(cat, (st.st_atime, st.st_mtime + 5))
+        self.mgr.refresh_catalog()
+        self.assertEqual(self.mgr.describe(self.mgr.instances["gamma"])["importers"],
+                         [{"id": "eulynx", "phrase": "a EULYNX specification"}, {"id": "csv"}])
+        self.assertNotIn("importers", self.mgr.describe(self.mgr.instances["alpha"]))
+
+        def backend(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/api/importers":
+                return httpx.Response(200, json={"importers": [
+                    {"id": "eulynx", "label": "EULYNX specification", "tool": "papyrus", "params": [
+                        {"id": "spec", "type": "choice", "label": "Specification",
+                         "choices": [{"value": "light-signal", "label": "Light Signal Eu.Doc.32"}, {"label": "no value"}]},
+                        {"id": "pdf", "type": "file", "label": "or a PDF"}]},
+                    {"id": "bad id!", "label": "x"}]})
+            return puppet_fake(request)
+
+        await self.mgr.http.aclose()
+        self.mgr.http = httpx.AsyncClient(transport=httpx.MockTransport(backend))
+        await self.start("gamma")
+        for _ in range(100):
+            if (self.mgr.importers_dir / "gamma.json").exists():
+                break
+            await asyncio.sleep(0.05)
+        acts = (await self.client.get("/lobby/api/models/gamma")).json()["importers"]
+        self.assertEqual(acts, [{"id": "eulynx", "label": "EULYNX specification", "phrase": "a EULYNX specification",
+                                 "params": [{"id": "spec", "label": "Specification", "required": False,
+                                             "choices": [{"value": "light-signal", "label": "Light Signal Eu.Doc.32"}]}]},
+                                {"id": "csv"}])
+        # remembered after a stop (the card of a stopped entry still preselects)
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle", keep=False)
+        self.assertEqual((await self.client.get("/lobby/api/models/gamma")).json()["importers"], acts)
+
+    async def test_empty_session_resumes_its_import(self):
+        await self.add_gamma()
+        await self.start("gamma")
+        self.imported()
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle")
+        d = await self.start("gamma")
+        self.assertEqual(d["copy"], RESUMED)
+        self.assertTrue((self.mgr.work_dir("gamma") / "import" / "LightSignal" / ".project").is_file())
+        # without an import, an empty session starts empty again
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle", keep=False)
+        self.assertEqual((await self.start("gamma"))["copy"], FRESH)
+        self.assertFalse((self.mgr.work_dir("gamma") / "import" / "LightSignal").exists())
+
+    async def test_upload_limit_only_on_the_import_route(self):
+        await self.start()
+        await self.switches("alpha")  # the fake backend listens (the mocked /api/status does not wait for it)
+        big = b"%PDF-" + b"x" * (3 * 1024 * 1024)
+        r = await self.client.post("/m/alpha/api/importers/eulynx/jobs?file=pdf", content=big,
+                                   headers={"content-type": "application/pdf"})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = await self.client.post("/m/alpha/api/set", content=big, headers={"content-type": "application/json"})
+        self.assertEqual(r.status_code, 413)
+        self.mgr.s.upload_limit = 1024 * 1024
+        r = await self.client.post("/m/alpha/api/importers/eulynx/jobs?file=pdf", content=big,
+                                   headers={"content-type": "application/pdf"})
+        self.assertEqual(r.status_code, 413)
+        self.assertIn("1 MB", r.json()["error"])
+
+
+class CatalogKeys(unittest.TestCase):
+    def load(self, text: str):
+        d = Path(tempfile.mkdtemp(prefix="lobby-cat-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        (d / "catalog.toml").write_text(text)
+        return load_catalog(d / "catalog.toml")
+
+    def test_switches(self):
+        c = self.load('[[model]]\nid = "a"\nsource = "a"\nmodel = "/A/A.di"\ndownload = true\nimporters = "eulynx"\n')
+        m = c.models["a"]
+        self.assertEqual((m.download, m.importers, m.empty), (True, ["eulynx"], False))
+        m = self.load('[[model]]\nid = "b"\nempty = true\nimporters = ["eulynx"]\n').models["b"]
+        self.assertEqual((m.source, m.model, m.project, m.empty), (None, "", "model", True))
+
+    def test_refused(self):
+        with self.assertRaisesRegex(ValueError, "needs importers"):
+            self.load('[[model]]\nid = "b"\nempty = true\n')
+        with self.assertRaisesRegex(ValueError, "no source or model"):
+            self.load('[[model]]\nid = "b"\nempty = true\nimporters = ["x"]\nsource = "s"\n')
+        with self.assertRaisesRegex(ValueError, "list of importer ids"):
+            self.load('[[model]]\nid = "b"\nsource = "s"\nmodel = "m"\nimporters = [1]\n')
+
+    def test_unknown_key_is_reported(self):
+        with self.assertLogs("benchwrap.lobby", "WARNING") as logs:
+            self.load('[[model]]\nid = "a"\nsource = "a"\nmodel = "m"\ndownlaod = true\n')
+        self.assertIn("downlaod", logs.output[0])
 
 
 if __name__ == "__main__":

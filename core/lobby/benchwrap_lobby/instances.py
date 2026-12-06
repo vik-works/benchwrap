@@ -26,7 +26,8 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import shutil
 import signal
 import socket
@@ -43,6 +44,7 @@ log = logging.getLogger("benchwrap.lobby")
 
 LABEL = "benchwrap.lobby=1"
 META = "lobby.json"  # in an instance's work directory: {"created", "stopped" (null while running), "archived"}
+SESSION = "session.json"  # in an instance's backend-state/: the backend's session record (imported models, "share")
 FRESH, RESUMED = "fresh", "resumed"
 #: proxied backend routes that are not activity: what an open tab does by itself (heartbeats, polls, the event stream).
 BACKGROUND = ("/api/presence", "/api/lock", "/api/agent", "/api/status", "/api/events")
@@ -75,10 +77,11 @@ class Instance:
     fresh_next: bool = False  # the next start wipes the kept work (an explicit "start from a fresh copy")
     names: dict[str, str] = field(default_factory=dict)  # client id -> display name (X-User), for sessions.json
     log_task: asyncio.Task | None = None
+    prefix: str = "bw-"  # Settings.container_prefix
 
     @property
     def name(self) -> str:
-        return f"bw-{self.model.id}"
+        return f"{self.prefix}{self.model.id}"
 
     def users(self, window: float) -> int:
         now = time.monotonic()
@@ -115,6 +118,14 @@ def _set_pdeathsig() -> None:
 
 def _iso(t: float | None) -> str | None:
     return datetime.fromtimestamp(t, timezone.utc).isoformat(timespec="seconds") if t else None
+
+
+def _text(v, limit: int) -> str | None:
+    """Plain one-line text of at most limit characters (what a card may show), or None."""
+    if not isinstance(v, str):
+        return None
+    v = " ".join("".join(c for c in v if c.isprintable()).split())
+    return (v[:limit - 1] + "…" if len(v) > limit else v) or None
 
 
 def _stamp(t: float) -> str:
@@ -171,12 +182,18 @@ class Manager:
     def __init__(self, settings: Settings):
         self.s = settings
         self.catalog: Catalog = load_catalog(settings.catalog)
-        self.instances: dict[str, Instance] = {m.id: Instance(m) for m in self.catalog.models.values()}
+        self.instances: dict[str, Instance] = {m.id: self._instance(m) for m in self.catalog.models.values()}
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(10, read=300))
         self.instances_dir = settings.state / "instances"
         self.run_dir = settings.state / "run"
         self.log_dir = settings.state / "logs"
         self._reaper: asyncio.Task | None = None
+        self._shared_cache: dict[str, tuple[float, dict | None]] = {}
+        self.importers_dir = settings.state / "importers"
+        self._importers_cache: dict[str, tuple[float, list]] = {}
+
+    def _instance(self, m: Model) -> Instance:
+        return Instance(m, prefix=self.s.container_prefix)
 
     # ------------------------------------------------------------ catalog / switch
 
@@ -194,7 +211,7 @@ class Manager:
         for m in cat.models.values():
             inst = self.instances.get(m.id)
             if inst is None:
-                self.instances[m.id] = Instance(m)
+                self.instances[m.id] = self._instance(m)
             elif inst.state in (STOPPED, ERROR):
                 inst.model = m
         log.info("catalog reloaded: %s", ", ".join(cat.models))
@@ -202,6 +219,11 @@ class Manager:
     def visible(self) -> list[Instance]:
         """Catalog models, plus any instance still running for a model removed from the catalog."""
         return [i for mid, i in self.instances.items() if mid in self.catalog.models or i.state in ACTIVE]
+
+    def listed(self, show: set[str] | frozenset[str] = frozenset()) -> list[Instance]:
+        """What the lobby page lists: the visible instances, an unlisted catalog entry (listed = false) only when the
+        page asks for it by id (?show=<id>). Its link and join work regardless."""
+        return [i for i in self.visible() if i.model.listed or i.model.id in show]
 
     def enabled(self) -> bool:
         return self.s.enabled_file.exists()
@@ -226,7 +248,167 @@ class Manager:
         kept = self.kept(inst)
         if kept:
             d["kept"] = {"stoppedAt": _iso(kept["stopped"]), "until": _iso(kept["until"])}
+        if m.share and (inst.state in ACTIVE or kept):
+            shared = self.shared(inst)
+            if shared:
+                d["shared"] = shared
+                # the card's "Download (zip)": the shared model's project, from the work directory (download())
+                if m.download and (inst.state == RUNNING or kept):
+                    d["download"] = True
+        if m.importers:
+            d["importers"] = self.importers(inst)
         return d
+
+    # ------------------------------------------------------------ the card's "New model from …"
+
+    def importers(self, inst: Instance) -> list[dict]:
+        """The card's import actions: per importer id of the catalog entry {id, phrase? (the catalog's
+        importer_labels: "New model from <phrase>…"), label?, params? (choice parameters, so that the card can
+        preselect one)}. The label and the parameters are what the entry's backend reported the last time it ran
+        (learn_importers): the lobby has no plugin installed. "all" lists what the backend reported."""
+        m = inst.model
+        known = {x["id"]: x for x in self._learned(m.id)}
+        ids = list(known) if "all" in m.importers else [i for i in m.importers if i != "all"]
+        out = []
+        for i in ids:
+            d = {"id": i, **{k: v for k, v in known.get(i, {}).items() if k in ("label", "params")}}
+            if m.importer_labels.get(i):
+                d["phrase"] = m.importer_labels[i]
+            out.append(d)
+        return out
+
+    def _learned(self, mid: str) -> list[dict]:
+        p = self.importers_dir / f"{mid}.json"
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            return []
+        hit = self._importers_cache.get(mid)
+        if hit and hit[0] == mtime:
+            return hit[1]
+        try:
+            out = json.loads(p.read_text(encoding="utf-8"))
+            out = out if isinstance(out, list) else []
+        except (OSError, ValueError):
+            out = []
+        self._importers_cache[mid] = (mtime, out)
+        return out
+
+    async def learn_importers(self, inst: Instance) -> None:
+        """Remember what the running backend offers (GET /api/importers): each importer's label and its choice
+        parameters (id, label, the choices' values and labels), as plain short text, for the card."""
+        m = inst.model
+        try:
+            r = await self.http.get(f"http://127.0.0.1:{inst.backend_port}/api/importers", timeout=20)
+            items = r.json().get("importers") if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            items = None
+        if not isinstance(items, list):
+            return
+        out = []
+        for it in items[:20]:
+            if not isinstance(it, dict) or not isinstance(it.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", it["id"]):
+                continue
+            params = []
+            for p in it.get("params") or []:
+                if not isinstance(p, dict) or p.get("type") != "choice" or not isinstance(p.get("id"), str):
+                    continue
+                choices = [{"value": c["value"][:120], "label": _text(c.get("label"), 120) or c["value"][:120]}
+                           for c in (p.get("choices") or [])[:200]
+                           if isinstance(c, dict) and isinstance(c.get("value"), str) and c["value"]]
+                if choices:
+                    params.append({"id": p["id"][:80], "label": _text(p.get("label"), 80) or p["id"][:80],
+                                   "required": bool(p.get("required")), "choices": choices})
+            out.append({"id": it["id"], **({"label": _text(it.get("label"), 80)} if _text(it.get("label"), 80) else {}),
+                        **({"params": params} if params else {})})
+        try:
+            self.importers_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.importers_dir / f"{m.id}.json.tmp"
+            tmp.write_text(json.dumps(out), encoding="utf-8")
+            tmp.replace(self.importers_dir / f"{m.id}.json")
+        except OSError as e:
+            log.warning("importers id=%s not recorded: %s", m.id, e)
+
+    # ------------------------------------------------------------ the card's "Download (zip)"
+
+    def shared_project(self, inst: Instance) -> tuple[Path, str, str | None] | None:
+        """The shared model's project directory in the work directory, the zip's top folder (the Eclipse project, as
+        the backend's download names it) and the model handle; None unless the card shows a shared model whose files
+        are where they must be: an imported project directly under <work>/import, or (a session with a model of its
+        own) the copy <work>/<project>. Never anything else of the work directory (backend-state, the lobby's
+        records), and no symbolic link on the way."""
+        m = inst.model
+        if not m.share or not self.shared(inst):
+            return None
+        work = self.work_dir(inst)
+        try:
+            rec = json.loads((work / "backend-state" / SESSION).read_text(encoding="utf-8"))
+            share = rec.get("share") or {}
+            handle = share.get("model") if isinstance(share.get("model"), str) else None
+            imported = rec.get("imported") or {}
+            entry = imported.get(handle) if handle and isinstance(imported, dict) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+        root = work.resolve()
+        if isinstance(entry, dict):
+            if entry.get("synced") or not isinstance(entry.get("dir"), str):
+                return None
+            d, parent = Path(entry["dir"]), root / "import"
+            if not d.is_absolute():
+                return None
+        elif not m.empty and (not handle or handle == m.model):
+            d, parent = work / m.project, root
+        else:
+            return None
+        try:
+            if d.is_symlink() or (work / "import").is_symlink():
+                return None
+            r = d.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if r.parent != parent or not r.is_dir() or r.name in ("backend-state", "import"):
+            return None
+        parts = PurePosixPath(handle.lstrip("/")).parts if handle else ()
+        top = parts[0] if parts else r.name
+        return r, top, handle
+
+    async def save_for_download(self, inst: Instance, handle: str | None) -> None:
+        """A running instance writes the model to disk first (best effort: a model that is not open is on disk)."""
+        if inst.state != RUNNING or not inst.puppet_port:
+            return
+        try:
+            await self.http.post(f"http://127.0.0.1:{inst.puppet_port}/save",
+                                 params={"model": handle or inst.model.model}, timeout=30)
+        except httpx.HTTPError as e:
+            log.warning("save before download id=%s: %s", inst.model.id, e)
+
+    # ------------------------------------------------------------ "Share in the lobby"
+
+    def shared(self, inst: Instance) -> dict | None:
+        """What the session chose to show on its card: the model it made (an importer's), as its backend records it in
+        <work>/backend-state/session.json ({"share": {"shared": true, "title", "source", "importer", "at"}}). Only
+        these fields, as plain short text; nothing while sharing is off. The file goes with the work directory (a
+        fresh copy, the retention), so a card never outlives its model; it survives a lobby restart with the work."""
+        p = self.work_dir(inst) / "backend-state" / SESSION
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            return None
+        hit = self._shared_cache.get(inst.model.id)
+        if hit and hit[0] == mtime:
+            return hit[1]
+        out = None
+        try:
+            share = json.loads(p.read_text(encoding="utf-8")).get("share") or {}
+            if isinstance(share, dict) and share.get("shared") is True and _text(share.get("title"), 120):
+                out = {k: v for k, v in (("title", _text(share.get("title"), 120)),
+                                         ("source", _text(share.get("source"), 240)),
+                                         ("importer", _text(share.get("importer"), 80)),
+                                         ("at", _text(share.get("at"), 40))) if v}
+        except (OSError, ValueError, AttributeError):
+            out = None
+        self._shared_cache[inst.model.id] = (mtime, out)
+        return out
 
     # ------------------------------------------------------------ kept work (resume)
 
@@ -243,7 +425,7 @@ class Manager:
     def _resumable(self, work: Path, m: Model, now: float | None = None) -> dict | None:
         now = time.time() if now is None else now
         meta = read_meta(work)
-        if not meta or not meta.get("stopped") or not (work / m.project).is_dir():
+        if not meta or not meta.get("stopped") or not self._has_model(work, m):
             return None
         stopped, created = float(meta["stopped"]), float(meta.get("created") or meta["stopped"])
         until = stopped + self.s.retain
@@ -252,6 +434,14 @@ class Manager:
         if now >= until:
             return None
         return {"stopped": stopped, "until": until, "created": created}
+
+    @staticmethod
+    def _has_model(work: Path, m: Model) -> bool:
+        """The work has a model to resume: the copy, or (an empty session) a project an importer made."""
+        if m.empty:
+            imp = work / "import"
+            return imp.is_dir() and any((d / ".project").is_file() for d in imp.iterdir() if d.is_dir())
+        return (work / m.project).is_dir()
 
     # ------------------------------------------------------------ lifecycle
 
@@ -290,7 +480,7 @@ class Manager:
         rc, out, _ = await self._podman("ps", "-a", "--filter", f"label={LABEL}", "--format", "{{.Names}}")
         if rc == 0:
             for name in out.split():
-                if name.startswith("bw-") and name not in PROTECTED_CONTAINERS:
+                if name.startswith(self.s.container_prefix) and name not in PROTECTED_CONTAINERS:
                     log.info("leftover container %s: removing", name)
                     await self._podman("rm", "-f", "-t", "5", name)
         # work directories: a copy that was running when the lobby died counts as stopped now (kept for a resume); the
@@ -361,18 +551,28 @@ class Manager:
         write_meta(self.work_dir(inst), created=inst.created_at, stopped=None)
         inst.state = RUNNING
         inst.touch()
+        if m.importers:
+            asyncio.create_task(self.learn_importers(inst))
         log.info("running id=%s puppet=:%s backend=:%s copy=%s in %.0fs", m.id, inst.puppet_port, inst.backend_port,
                  inst.copy, time.monotonic() - t0)
 
     async def _bring_up(self, inst: Instance) -> None:
         m = inst.model
-        if not m.source.is_dir():
+        if not m.empty and not m.source.is_dir():
             raise StartError(f"model source missing: {m.source}")
         work = self.work_dir(inst)
         copy = work / m.project
+        # an empty session (no model until a visitor makes one) resumes what an importer made in it (its backend opens
+        # that model again, backend-state/session.json); without that it starts empty
         kept = None if inst.fresh_next else self._resumable(work, m)
         inst.fresh_next = False
-        if kept:
+        if m.empty and not kept:
+            if work.exists():
+                await self.archive(inst, "wipe")
+            inst.copy, inst.created_at = FRESH, time.time()
+            await asyncio.to_thread(self._empty_work, work)
+            write_meta(work, created=inst.created_at, stopped=None)
+        elif kept:
             # as it was, .puppet/journal.jsonl included: the historian's exact record, committed with the history
             inst.copy, inst.created_at = RESUMED, kept["created"]
         else:
@@ -410,12 +610,13 @@ class Manager:
                 _, logs, _ = await self._podman("logs", "--tail", "20", inst.name)
                 raise StartError(f"puppet container {state.strip() or 'gone'}: {logs.strip()[-300:]}")
             await asyncio.sleep(2)
-        r = await self.http.post(f"{puppet}/import", params={"path": f"/models/{m.project}"})
-        if r.status_code >= 400:
-            raise StartError(f"puppet /import: {r.status_code} {r.text[:200]}")
-        r = await self.http.post(f"{puppet}/open", params={"model": m.model})
-        if r.status_code >= 400:
-            raise StartError(f"puppet /open: {r.status_code} {r.text[:200]}")
+        if not m.empty:
+            r = await self.http.post(f"{puppet}/import", params={"path": f"/models/{m.project}"})
+            if r.status_code >= 400:
+                raise StartError(f"puppet /import: {r.status_code} {r.text[:200]}")
+            r = await self.http.post(f"{puppet}/open", params={"model": m.model})
+            if r.status_code >= 400:
+                raise StartError(f"puppet /open: {r.status_code} {r.text[:200]}")
 
         # --- backend
         # the lobby's own BENCHWRAP_* settings are not the backend's; the catalog's backend env (e.g.
@@ -431,6 +632,18 @@ class Manager:
                # a backend with the assistant pre-warms the language model as it starts (agent.prewarm): at most once
                # per 10 min across all instances, through this shared stamp
                "BENCHWRAP_PREWARM_STAMP": str(self.s.state / "llm-prewarm")}
+        # the catalog's switches: "Download model", importers (whose projects go to <work>/import = /models/import),
+        # and a session that starts without a model
+        if m.download:
+            env["BENCHWRAP_DOWNLOAD"] = "1"
+        if m.importers:
+            env["BENCHWRAP_IMPORTERS"] = ",".join(m.importers)
+        if m.share:
+            env["BENCHWRAP_LOBBY_SHARE"] = "1"  # the workbench offers "Share in the lobby" (shared(): the card)
+        if m.empty:
+            env["BENCHWRAP_EMPTY"] = "1"
+            env.pop("PUPPET_MODEL", None)
+            env.pop("PUPPET_PROJECT", None)
         env.pop("VIRTUAL_ENV", None)  # uv run in the backend's project, not the lobby's environment
         cmd = [a.format(port=inst.backend_port, id=m.id) for a in self.s.backend_cmd]
         # the backend's output, appended (a restart never truncates it) and rotated by size: _pump
@@ -469,6 +682,11 @@ class Manager:
             log.warning("backend log %s: %s", path.name, e)
         finally:
             out.close()
+
+    def _empty_work(self, work: Path) -> None:
+        if work.exists():
+            shutil.rmtree(work)
+        (work / "import").mkdir(parents=True)
 
     def _fresh_copy(self, m: Model, work: Path, copy: Path) -> None:
         if work.exists():

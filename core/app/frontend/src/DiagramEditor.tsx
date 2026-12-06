@@ -46,6 +46,8 @@ type Props = {
   onCopyLink?: (semanticId: string | null) => void
   /** what the user sees of the diagram (the assistant's context) */
   onSeen?: (s: { inView: string[] | null; selected: string[] }) => void
+  /** the diagram could not be loaded (e.g. it is gone) */
+  onLoadError?: (error: string) => void
 }
 
 /** Not a Sirius tool: a GMF note, available on every diagram (like the desktop palette's Note). */
@@ -274,7 +276,7 @@ export function DiagramEditor(props: Props) {
       }
       if (r.created?.length) onSelect(r.created[0])
       else if (path[0].startsWith('Show Related') && r.selection.length) onSelect(r.selection[0])
-      return describeRun(path, r)
+      return describeRun(path, r, toolInfo.name)
     })
   }
 
@@ -495,6 +497,7 @@ export function DiagramEditor(props: Props) {
                 ]
               : undefined
           }
+          toolName={toolInfo.name}
           onPick={onMenuPick}
           onClose={() => setMenu(null)}
         />

@@ -155,6 +155,7 @@ final class ChangeRecorder {
           f = (st == null ? raw.eClass().getName() : st.getName()) + "::" + f;
         }
         objects.computeIfAbsent(id, k -> new LinkedHashSet<>()).add(f);
+        textOwner(o, objects);
         if (raw == o || UMLUtil.getStereotype(raw) != null) {
           describe(n, o, id, f, details);
         }
@@ -187,6 +188,28 @@ final class ChangeRecorder {
     }
     batch.structural = structural[0];
     ChangeFeed.record(s.di, batch);
+  }
+
+  /**
+   * A change inside a state machine Transition's or State's own texts (its guard and specification, effect, triggers,
+   * entry/do/exit behaviours, their annotations) is also a change of that Transition or State: its label shows them,
+   * and its version must move. Reported under the feature holding the part ("ownedRule", "effect", "trigger", ...).
+   * Not across regions: a substate's change is no change of the state that contains it.
+   */
+  private static void textOwner(EObject o, Map<String, Set<String>> objects) {
+    EObject child = o;
+    for (EObject c = o.eContainer(); c != null; child = c, c = c.eContainer()) {
+      if (c instanceof org.eclipse.uml2.uml.Region || c instanceof org.eclipse.uml2.uml.Package) {
+        return;
+      }
+      if (c instanceof org.eclipse.uml2.uml.Transition || c instanceof org.eclipse.uml2.uml.State) {
+        String id = ModelService.id(c);
+        if (id != null && child.eContainingFeature() != null) {
+          objects.computeIfAbsent(id, k -> new LinkedHashSet<>()).add(child.eContainingFeature().getName());
+        }
+        return;
+      }
+    }
   }
 
   private static void describe(Notification n, EObject o, String id, String f, List<Map<String, Object>> out) {

@@ -93,6 +93,18 @@ final class StackGroups {
           added.add(op);
         }
       }
+      if (!added.isEmpty() && "/autoRoute".equals(route)) {
+        // auxiliary (contract §1.4): undone together with the request before it, never on its own
+        IUndoableOperation[] h = undoHistory(s);
+        Group prev = h.length > added.size() ? groupOf.get(h[h.length - added.size() - 1]) : null;
+        if (prev != null && !prev.housekeeping) {
+          prev.ops.addAll(added);
+          for (IUndoableOperation op : added) {
+            groupOf.put(op, prev);
+          }
+          continue;
+        }
+      }
       if (!added.isEmpty()) {
         Group g = new Group(route, housekeeping, added);
         g.inverse = pendingInverse;

@@ -165,6 +165,8 @@ Documentation:
 - [Puppet API](core/docs/puppet-api.md): the HTTP contract each tool's puppet implements
 - [The demo lobby](core/docs/lobby.md) and [deploying a public demo](core/docs/deploy.md)
 - [Scenario language](core/docs/scenario-dsl.md): the text form the assistant uses to write scenarios
+- [Importers](core/docs/importers.md): plugins that make a new model from a document ("New model from…"), and
+  "Download model"
 - [Licence, third-party content and releases](core/docs/licensing-and-releases.md)
 
 ## Contributing and security
@@ -186,6 +188,6 @@ The recording above shows Capella's In-Flight Entertainment System sample model 
 ## Trademarks
 
 Eclipse, Capella and Papyrus are trademarks of the Eclipse Foundation, Inc. All other product, project and model
-names on this page are trademarks of their respective owners. BenchWrap is an independent project: it is not
+names in this repository are trademarks of their respective owners. BenchWrap is an independent project: it is not
 affiliated with, endorsed by or supported by the Eclipse Foundation or any of those owners, and it uses these names
 only to say which tools it works with.

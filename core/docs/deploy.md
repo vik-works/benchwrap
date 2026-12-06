@@ -113,12 +113,26 @@ which allows chat completions and the model list only and adds the inference ser
 account cannot read. Set `AGENT_LABEL` to what visitors should read about where it runs; the public UI never names the
 model.
 
-## 10. Reporter (optional)
+## 10. Importers and downloads (optional)
+
+"New model from…" runs importer plugins ([importers.md](importers.md)): install the plugin into the backend's venv
+after building it (`uv pip install --python /srv/benchwrap/core/app/backend/.venv/bin/python <plugin>`; a later
+`uv sync` removes it again unless it runs with `--inexact`) and name it in the catalog entry (`importers = [...]`,
+with `empty = true` for a session that starts without a model). A plugin runs inside the backend, as the service
+account, on input visitors choose: review it like the backend's own code. Uploads stay off in public unless
+`BENCHWRAP_IMPORT_UPLOADS=1` (catalog, `[backend.env]`); the lobby caps them at `BENCHWRAP_UPLOAD_LIMIT` (25 MB; the
+import route only, every other body stays under `BENCHWRAP_BODY_LIMIT`), the backend at `BENCHWRAP_IMPORT_MAX_UPLOAD`
+(20 MB in public), and Caddy at whatever its `request_body` says for that path (the example sets none for the lobby).
+"Share in the lobby" (`share`, default on with importers) lets a session put the model it made on its lobby card
+(title, importer, source document; never names), until someone switches it off or the work expires. A plugin that downloads its sources needs the egress firewall to let it through, or its sources fetched in
+advance. `download = true` adds "Download model" (the project as a zip).
+
+## 11. Reporter (optional)
 
 "Report an issue", relayed to a Matrix room: `core/reporter/SETUP.md`, unit
 `core/reporter/benchwrap-reporter.service.example`.
 
-## 11. Operating it
+## 12. Operating it
 
 - Switches: `demo-switch benchwrap off` (the proxy: nothing reaches the lobby) and `benchwrap-demo off` (the lobby:
   stops the instances).

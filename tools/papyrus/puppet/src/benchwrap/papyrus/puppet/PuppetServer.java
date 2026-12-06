@@ -32,11 +32,12 @@ final class PuppetServer implements Tool {
   static final String TOOL_VERSION = "7.1.0";
   /** What actually works here (the /capabilities contract agreed with the app). */
   static final List<String> FEATURES = List.of("tree", "object", "search", "diagrams", "svg", "set", "undo", "changes",
-      "move", "delete", "creatable", "createDiagram", "drop", "palette", "resources");
+      "move", "delete", "creatable", "createDiagram", "drop", "palette", "resources", "notation", "layout", "route",
+      "menus", "stmTexts", "sequenceViews", "diagramFrame");
   /** Routes whose transactions are consequences, never published as changes (and folded into the undo step before). */
   static final Set<String> READ_ONLY = Set.of("/palette", "/search", "/svg", "/svgmap", "/notation", "/tree", "/object",
       "/diagrams", "/icon", "/models", "/stats", "/health", "/save", "/changes", "/capabilities", "/creatable",
-      "/diagramKinds", "/toolTargets", "/dropTargets", "/stack");
+      "/diagramKinds", "/toolTargets", "/dropTargets", "/stack", "/menu");
 
   private PuppetServer() {
   }
@@ -190,8 +191,16 @@ final class PuppetServer implements Tool {
         !"false".equals(r.q.get("fromModel")))));
     routes.put("/move", r -> {
       String body = r.body();
-      return Ui.call(() -> DiagramOps.move(r.model(), r.req("uid"), body));
+      return Ui.call(() -> LayoutOps.apply(r.model(), r.req("uid"), body, "move"));
     });
+    routes.put("/notation", r -> Ui.call(() -> LayoutOps.notation(r.model(), r.req("uid"))));
+    // /layout, /route, /autoRoute: one body shape (LayoutOps.apply); /autoRoute joins the undo step before it
+    for (String p : List.of("/layout", "/route", "/autoRoute")) {
+      routes.put(p, r -> {
+        String body = r.body();
+        return Ui.call(() -> LayoutOps.apply(r.model(), r.req("uid"), body, p.substring(1)));
+      });
+    }
     routes.put("/undo", r -> Ui.call(() -> ModelService.undo(r.model())));
     routes.put("/stack", r -> Ui.call(() -> StackGroups.describe(ModelService.session(r.model()))));
     routes.put("/creatable", r -> Ui.call(() -> CreateOps.creatable(r.model(), r.req("id"))));
@@ -202,6 +211,28 @@ final class PuppetServer implements Tool {
         ? r.req("id") : r.req("owner"), r.req("kind"), r.q.get("name")));
     routes.put("/createDiagram", createDiagram);
     routes.put("/diagram", createDiagram); // the spike's name
+    MenuOps.routes(routes); // /menu, /menuRun: the model explorer's context menu
+    // a state machine Transition's or State's texts with their references: GET reads, POST writes (StmTextOps)
+    routes.put("/stmTexts", r -> {
+      if ("POST".equalsIgnoreCase(r.exchange.getRequestMethod())) {
+        String body = r.body();
+        return Ui.call(() -> StmTextOps.post(r.model(), r.req("id"), body));
+      }
+      return Ui.call(() -> StmTextOps.get(r.model(), r.req("id")));
+    });
+    // sequence diagrams: show an Interaction's existing lifelines, fragments and messages where asked (SequenceOps)
+    routes.put("/sequenceViews", r -> {
+      String body = r.body();
+      return Ui.call(() -> SequenceOps.views(r.model(), r.req("uid"), body));
+    });
+    // a diagram's SysML frame (DB InfraGO's EULYNX plugin's notation): GET reads, POST adds, changes or removes it
+    routes.put("/diagramFrame", r -> {
+      if ("POST".equalsIgnoreCase(r.exchange.getRequestMethod())) {
+        String body = r.body();
+        return Ui.call(() -> FrameOps.post(r.model(), r.req("uid"), body));
+      }
+      return Ui.call(() -> FrameOps.get(r.model(), r.req("uid")));
+    });
     routes.put("/palette", r -> Ui.call(() -> PaletteOps.palette(r.model(), r.req("uid"))));
     routes.put("/tool", r -> Ui.call(() -> PaletteOps.apply(r.model(), r.req("uid"), r.req("tool"), r.q)));
     routes.put("/dropTargets", r -> r.q.get("id") == null
@@ -214,7 +245,8 @@ final class PuppetServer implements Tool {
       }
       return Ui.call(() -> EditOps.dropRoute(r.model(), r.req("uid"),
           r.q.containsKey("target") ? r.q.get("target") : r.q.get("into"),
-          r.q.containsKey("id") ? r.req("id") : r.req("elements"), Server.intParam(r.q, "x", 40), Server.intParam(r.q, "y", 40)));
+          r.q.containsKey("id") ? r.req("id") : r.req("elements"), Server.intParam(r.q, "x", 40), Server.intParam(r.q, "y", 40),
+          r.q.get("classes")));
     });
   }
 }

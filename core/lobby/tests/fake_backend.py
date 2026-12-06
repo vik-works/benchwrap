@@ -15,6 +15,13 @@ class H(BaseHTTPRequestHandler):
     def _ok(self):
         n = int(self.headers.get("content-length") or 0)
         body = self.rfile.read(n) if n else b""
+        if "chunked" in (self.headers.get("transfer-encoding") or ""):  # the lobby streams an upload
+            while (size := int(self.rfile.readline().split(b";")[0] or b"0", 16)):
+                body += self.rfile.read(size)
+                self.rfile.readline()
+            self.rfile.readline()
+        if len(body) > 1000:
+            body = f"<{len(body)} bytes>".encode()
         print(self.command, self.path, body.decode(errors="replace"), flush=True)
         if self.path.startswith("/api/agent/plan"):
             time.sleep(2)
@@ -32,4 +39,6 @@ class H(BaseHTTPRequestHandler):
 
 
 print("prewarm stamp:", os.environ.get("BENCHWRAP_PREWARM_STAMP"), flush=True)
+print("switches:", " ".join(f"{k}={os.environ.get(k)}" for k in (
+    "PUPPET_MODEL", "BENCHWRAP_EMPTY", "BENCHWRAP_IMPORTERS", "BENCHWRAP_DOWNLOAD")), flush=True)
 ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()

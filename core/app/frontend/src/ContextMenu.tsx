@@ -14,12 +14,14 @@ export type ExtraItem = { label: string; icon?: React.ReactNode; onPick: () => v
 
 type Props = MenuRequest & {
   extra?: ExtraItem[]
+  /** the tool's name, for the notes and tips ("Capella", "Papyrus") */
+  toolName?: string
   onPick: (path: string[], item: ToolMenuItem) => void
   onClose: () => void
 }
 
-const DESKTOP_TIP = 'Opens a Capella dialog or view: needs a desktop Capella session (not in the browser yet)'
-const OFF_TIP = 'Capella has this disabled here'
+const desktopTip = (tool: string) => `Opens a ${tool} dialog or view: needs a desktop ${tool} session (not in the browser yet)`
+const offTip = (tool: string) => `${tool} has this disabled here`
 /** when a finger last touched a menu: the browser then also sends emulated mouse hovers, which must not open submenus */
 let touchedAt = 0
 
@@ -27,7 +29,7 @@ let touchedAt = 0
  * Capella's own context menu for a tree element or a diagram view, as the puppet reads it from the real workbench:
  * same items, same order, same enablement. What the browser can't do yet stays visible, greyed, with a lock.
  */
-export function ContextMenu({ x, y, title, target, extra, onPick, onClose }: Props) {
+export function ContextMenu({ x, y, title, target, extra, toolName = 'Capella', onPick, onClose }: Props) {
   const [items, setItems] = useState<ToolMenuItem[] | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const box = useRef<HTMLDivElement>(null)
@@ -97,13 +99,13 @@ export function ContextMenu({ x, y, title, target, extra, onPick, onClose }: Pro
         </ul>
       )}
       {err && <div className="cmenu-note error">{err}</div>}
-      {!items && !err && <div className="cmenu-note muted">asking Capella…</div>}
-      {items && <MenuList items={items} path={[]} onPick={onPick} />}
+      {!items && !err && <div className="cmenu-note muted">asking {toolName}…</div>}
+      {items && <MenuList items={items} path={[]} tool={toolName} onPick={onPick} />}
     </div>
   )
 }
 
-function MenuList({ items, path, onPick }: { items: ToolMenuItem[]; path: string[]; onPick: Props['onPick'] }) {
+function MenuList({ items, path, tool, onPick }: { items: ToolMenuItem[]; path: string[]; tool: string; onPick: Props['onPick'] }) {
   const [open, setOpen] = useState<string | null>(null)
   return (
     <ul className="cmenu-list">
@@ -111,21 +113,21 @@ function MenuList({ items, path, onPick }: { items: ToolMenuItem[]; path: string
         it.sep ? (
           <li key={i} className="cmenu-sep" />
         ) : (
-          <Item key={it.label + i} it={it} path={[...path, it.label]} open={open === it.label} setOpen={setOpen} onPick={onPick} />
+          <Item key={it.label + i} it={it} path={[...path, it.label]} tool={tool} open={open === it.label} setOpen={setOpen} onPick={onPick} />
         ),
       )}
     </ul>
   )
 }
 
-function Item({ it, path, open, setOpen, onPick }: { it: ToolMenuItem; path: string[]; open: boolean; setOpen: (l: string | null) => void; onPick: Props['onPick'] }) {
+function Item({ it, path, tool, open, setOpen, onPick }: { it: ToolMenuItem; path: string[]; tool: string; open: boolean; setOpen: (l: string | null) => void; onPick: Props['onPick'] }) {
   const desktop = it.mode === 'desktop'
   const usable = it.enabled && !desktop
   const sub = !!it.children?.length
   return (
     <li
       className={'cmenu-item' + (usable ? '' : ' off') + (desktop ? ' desktop' : '') + (open ? ' open' : '')}
-      title={desktop ? DESKTOP_TIP : !it.enabled ? OFF_TIP : undefined}
+      title={desktop ? desktopTip(tool) : !it.enabled ? offTip(tool) : undefined}
       // hover opens submenus for a mouse only: on touch the tap that emulates the hover would close it again
       onPointerEnter={(e) => e.pointerType === 'mouse' && Date.now() - touchedAt > 1500 && setOpen(sub && it.enabled ? it.label : null)}
       onClick={(e) => {
@@ -138,12 +140,12 @@ function Item({ it, path, open, setOpen, onPick }: { it: ToolMenuItem; path: str
       <span className="cmenu-label">{it.label}</span>
       {desktop && <Lock size={11} className="cmenu-lock" />}
       {sub && <ChevronRight size={13} className="cmenu-more" />}
-      {sub && open && <SubMenu items={it.children!} path={path} onPick={onPick} />}
+      {sub && open && <SubMenu items={it.children!} path={path} tool={tool} onPick={onPick} />}
     </li>
   )
 }
 
-function SubMenu({ items, path, onPick }: { items: ToolMenuItem[]; path: string[]; onPick: Props['onPick'] }) {
+function SubMenu({ items, path, tool, onPick }: { items: ToolMenuItem[]; path: string[]; tool: string; onPick: Props['onPick'] }) {
   const ref = useRef<HTMLDivElement>(null)
   const [flip, setFlip] = useState({ x: false, dy: 0 })
   useLayoutEffect(() => {
@@ -153,16 +155,16 @@ function SubMenu({ items, path, onPick }: { items: ToolMenuItem[]; path: string[
   }, [])
   return (
     <div ref={ref} className={'cmenu cmenu-sub' + (flip.x ? ' flip' : '')} style={{ marginTop: flip.dy }} onClick={(e) => e.stopPropagation()}>
-      <MenuList items={items} path={path} onPick={onPick} />
+      <MenuList items={items} path={path} tool={tool} onPick={onPick} />
     </div>
   )
 }
 
-/** What a Capella run reported, as one status line (a dialog Capella opened was cancelled: say so). */
-export function describeRun(path: string[], r: MenuRunResult): string {
+/** What a run reported, as one status line (a dialog the tool opened was cancelled: say so). */
+export function describeRun(path: string[], r: MenuRunResult, toolName = 'Capella'): string {
   const what = path.join(' ▸ ')
   const dialogs = (r.interactions ?? []).filter((i) => i.type === 'dialog') as { title?: string }[]
-  if (dialogs.length) return `${what}: Capella opened “${dialogs[0].title ?? 'a dialog'}”, which the browser can't answer yet; cancelled`
+  if (dialogs.length) return `${what}: ${toolName} opened “${dialogs[0].title ?? 'a dialog'}”, which the browser can't answer yet; cancelled`
   if (r.created?.length) return `${what}: created ${r.created.length === 1 ? 'one element' : `${r.created.length} elements`}`
   return r.changed ? `${what}: done` : `${what}: nothing changed`
 }

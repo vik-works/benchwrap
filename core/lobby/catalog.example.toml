@@ -20,6 +20,18 @@
 #   history      git-init the copy when the source has no repository, so the backend's historian commits (default true)
 #   env          extra environment for this model's backend
 #   podman_args  extra podman run arguments (list)
+#   download     "Download model" in the workbench: the model's project as a zip; with share, also "Download (zip)" on
+#                the card of a shared model (default false)
+#   importers    importer plugins offered ("New model from…", core/docs/importers.md): a list of ids, or ["all"]; the
+#                plugins must be installed in the backend's environment. The card offers each as its primary action.
+#   importer_labels  the card's wording per importer id: "New model from <phrase>…", e.g.
+#                { eulynx = "a EULYNX specification" } (default: the importer's label, once its backend has run)
+#   empty        start without a model (no source, model or project): visitors make one with an importer; a stop
+#                keeps the imported project and the next join resumes it (within the retention)
+#   share        "Share in the lobby": the session may show the model it made on its card (title, importer, source;
+#                never names), with a link to join; off until someone in the session switches it on (default: true
+#                when importers are set)
+#   listed       on the lobby page (default true); false: reached only by its link, <lobby>/?show=<id> or m/<id>/
 
 # environment for every backend the lobby starts (the lobby sets PUPPET_URL, PUPPET_MODEL, PUPPET_PROJECT,
 # PUPPET_MODEL_DIR and BENCHWRAP_PUBLIC=1 itself)
@@ -59,3 +71,16 @@ image = "papyrus-puppet:latest"
 source = "/srv/benchwrap/pristine/papyrus/SysMLDemo"
 model = "/SysMLDemo/SysMLDemo.di"
 memory = "2g"
+
+# A session that starts empty: visitors make a model with an importer plugin, then download it.
+# [[model]]
+# id = "from-document"
+# title = "New model from a document (Papyrus)"
+# tool = "papyrus"
+# description = "Starts empty: make a SysML model from a published specification, watch its diagrams appear."
+# image = "papyrus-puppet:latest"
+# empty = true
+# importers = ["my-importer"]
+# importer_labels = { my-importer = "a published specification" }
+# download = true
+# memory = "3g"

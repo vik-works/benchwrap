@@ -55,7 +55,24 @@ export type ObjectProps = {
   /** URI of the file it lives in, and whether that file is read-only in this model (feature "resources") */
   resource?: string | null
   readOnly?: boolean
+  /** the element's metaclass (Papyrus: "Transition", "State"; type may be a stereotype) */
+  metaclass?: string
 }
+
+/** A reference inside a state machine text: length characters from start are the name of element id. */
+export type StmRef = { start: number; length: number; id: string | null; name?: string | null; type?: string | null }
+/** One text of a transition or state (feature "stmTexts"); host = the element holding it (none: no such part yet). */
+export type StmText = { text: string; refs: StmRef[]; host?: string | null }
+export type StmTrigger = StmText & { kind: 'change' | 'signal' | 'time' | 'call' | 'other' | 'none'; event?: string; more?: number }
+export type StmTransition = { id: string; source: Ref | null; target: Ref | null; internal: boolean; trigger: StmTrigger; guard: StmText; effect: StmText }
+/** A name usable in the texts: the owning block's ports, properties, operations, the model's signals, "External" elements. */
+export type StmCandidate = { id: string; name: string; metaclass: string; type: string | null; scope: 'block' | 'signal' | 'external' }
+export type StmTexts = (
+  | ({ kind: 'transition'; readOnly: boolean } & StmTransition)
+  | { kind: 'state'; id: string; name: string | null; readOnly: boolean; entry: StmText; do: StmText; exit: StmText; internal: StmTransition[] }
+) & { candidates?: StmCandidate[]; changed?: string[]; noop?: boolean }
+export type StmPart = 'trigger' | 'guard' | 'effect' | 'entry' | 'do' | 'exit'
+export type StmEdit = { text: string; refs: { start: number; length: number; id: string }[]; kind?: 'change' | 'signal' | 'none' }
 
 /** One file of the model federation (/api/resources). */
 export type ResourceKind = 'model' | 'fragment' | 'import' | 'profile' | 'library' | 'diagrams'
@@ -159,7 +176,14 @@ export type Capabilities = {
 }
 
 export type Status = {
-  ok: boolean; puppet: string; tool?: string; model?: string; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing'
+  /** model: null while a session started empty (BENCHWRAP_EMPTY) has no model yet */
+  ok: boolean; puppet: string; tool?: string; model?: string | null; error?: string; capabilities?: Capabilities; feed?: 'ok' | 'down' | 'missing'
+  /** importers are offered (BENCHWRAP_IMPORTERS and an installed plugin for this tool): "New model from…" */
+  importers?: boolean
+  /** "Download model" (BENCHWRAP_DOWNLOAD), and a model is open */
+  download?: boolean
+  /** "Share in the lobby" is offered (BENCHWRAP_LOBBY_SHARE, set by the lobby), and a model is open */
+  share?: boolean
   /** BENCHWRAP_PUBLIC: a public sandbox, some routes are refused (403) */
   public?: boolean
   /** the modelling assistant: offered by this deployment, and its language model answering right now */
@@ -220,8 +244,61 @@ export type SetResult =
 
 export type Peer = { client: string; user: string; diagram: string | null; selection: string | null; selectionName: string | null; since: number }
 
+/** An importer's parameter (core/docs/importers.md) */
+export type ImporterParam = {
+  id: string
+  label: string
+  type: 'choice' | 'file' | 'text'
+  required: boolean
+  help?: string
+  default?: string
+  accept?: string
+  placeholder?: string
+  choices?: { value: string; label: string; description?: string }[]
+}
+export type ImporterInfo = { id: string; label: string; tool: string; description: string; params: ImporterParam[]; postOpen: boolean }
+/** One stage of an import job: phase run (the importer), open (the core: import, open, switch), post (after opening) */
+export type ImportEvent = {
+  stage: string
+  status: 'running' | 'done' | 'failed' | 'warning'
+  phase: 'run' | 'open' | 'post'
+  message?: string
+  counts?: Record<string, number | string>
+  time: number
+}
+export type ImportJob = {
+  id: string
+  importer: string
+  label: string
+  user: string | null
+  state: 'running' | 'opening' | 'post' | 'done' | 'failed' | 'cancelled'
+  events: ImportEvent[]
+  error: string | null
+  model: string | null
+  project: string | null
+  /** what the importer says about the model (ctx.meta): its title and source document */
+  meta?: { title?: string; source?: string }
+  started: number
+  finished: number | null
+}
+/** an import job that has not finished yet */
+export const jobRunning = (j: ImportJob | null | undefined) => !!j && j.finished == null
+/** "Share in the lobby": whether the session's lobby card shows the open model, and what it would show */
+export type ShareState = {
+  available: boolean
+  shared: boolean
+  title?: string
+  source?: string
+  importer?: string
+  at?: string
+  suggested: { model: string | null; title: string; source: string; importer: string }
+}
+export type Importers = { importers: ImporterInfo[]; uploads: boolean; maxUpload: number; job: ImportJob | null }
+
 export type ChangeEvent =
   | { type: 'reset' }
+  | { type: 'import'; job: ImportJob }
+  | { type: 'share'; share: ShareState; by: string | null }
   | { type: 'model'; model: string; previous: string | null }
   | { type: 'presence'; peers: Peer[] }
   | { type: 'locks'; locks: Lock[] }
@@ -287,15 +364,16 @@ export type ScenarioOutline = {
 }
 
 /**
- * One item of Capella's own context menu (read from the real widgets). mode: what the browser does with it:
- * run / copy: fired in Capella as is; delete / deleteFromDiagram / select / newDiagram: the browser's own flow;
- * sub: a submenu; desktop: opens a Capella dialog or view, needs a desktop session.
+ * One item of the tool's own context menu (Capella: read from the real widgets; Papyrus: the model explorer's menu,
+ * built from the same services). mode: what the browser does with it: run / copy: fired in the tool as is;
+ * delete / deleteFromDiagram / select / newDiagram: the browser's own flow; rename: the browser asks for the name and
+ * runs the item with it; sub: a submenu; desktop: opens a dialog or view of the tool, needs a desktop session.
  */
 export type ToolMenuItem = {
   sep?: true
   label: string
   enabled: boolean
-  mode: 'run' | 'copy' | 'delete' | 'deleteFromDiagram' | 'select' | 'newDiagram' | 'sub' | 'desktop'
+  mode: 'run' | 'copy' | 'delete' | 'deleteFromDiagram' | 'select' | 'newDiagram' | 'rename' | 'sub' | 'desktop'
   checked?: boolean
   /** Capella's image for the item, served at /api/icon/<key> */
   icon?: string | null
@@ -424,6 +502,22 @@ export const api = {
   resources: () => apiFetch('/api/resources').then(json<Resources>),
   models: () => apiFetch('/api/models').then(json<{ model: string; models: RootModel[] }>),
   openModel: (model: string) => post<{ model: string; previous: string; switched: boolean }>('/api/model/open', { model }),
+  importers: () => apiFetch('/api/importers').then(json<Importers>),
+  /** start an import: the file (if any) is the request body, the other parameters go in the query */
+  startImport: async (id: string, params: Record<string, string>, file?: { param: string; file: File }) => {
+    const url = `/api/importers/${encodeURIComponent(id)}/jobs`
+    if (!file) return post<{ job: ImportJob }>(url, { params })
+    const q = new URLSearchParams({ params: JSON.stringify(params), file: file.param })
+    const r = await apiFetch(`${url}?${q}`, {
+      method: 'POST',
+      headers: { ...who(), 'Content-Type': file.file.type && file.file.type !== 'application/json' ? file.file.type : 'application/octet-stream', 'X-Upload-Name': encodeURIComponent(file.file.name) },
+      body: file.file,
+    })
+    return json<{ job: ImportJob }>(r)
+  },
+  cancelImport: () => post<{ cancelling: string }>('/api/importers/job/cancel', {}),
+  share: () => apiFetch('/api/share').then(json<ShareState>),
+  setShare: (shared: boolean, title?: string) => post<ShareState>('/api/share', { shared, ...(title ? { title } : {}) }),
   treeFilters: () => apiFetch('/api/treeFilters').then(json<TreeFilter[]>),
   object: (id: string, filters?: string) =>
     apiFetch(`/api/object/${encodeURIComponent(id)}${filters !== undefined ? `?${new URLSearchParams({ filters })}` : ''}`).then(
@@ -437,6 +531,9 @@ export const api = {
     return { blob: await r.blob(), ms: r.headers.get('X-Puppet-Ms') }
   },
   map: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/map`).then(json<SvgMap>),
+  /** where each edge's labels are drawn (absolute diagram coordinates); [] without the tool's /notation */
+  edgeLabels: (uid: string) =>
+    apiFetch(`/api/diagram/${encodeURIComponent(uid)}/edgeLabels`).then(json<{ owner: string; abs: [number, number, number, number] }[]>),
   scenario: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/scenario`).then(json<ScenarioOutline>),
   elk: (uid: string) =>
     apiFetch(`/api/diagram/${encodeURIComponent(uid)}/elk`, mutating()).then(
@@ -544,8 +641,12 @@ export const api = {
     if (t.where === 'diagram') q.set('diagram', t.diagram)
     return apiFetch(`/api/menu?${q}`, { headers: who() }).then(json<{ ms: number; items: ToolMenuItem[] }>)
   },
-  menuRun: (t: MenuTarget, path: string[]) =>
-    post<MenuRunResult>('/api/menu/run', { ...t, targetId: t.where === 'tree' ? t.target : t.targetId, path }),
+  /** value: what the item needs from the user (mode rename: the new name) */
+  menuRun: (t: MenuTarget, path: string[], value?: string) =>
+    post<MenuRunResult>('/api/menu/run', { ...t, targetId: t.where === 'tree' ? t.target : t.targetId, path, ...(value !== undefined ? { value } : {}) }),
+  stmTexts: (id: string) => apiFetch(`/api/stmTexts/${encodeURIComponent(id)}`).then(json<StmTexts>),
+  /** one undo step; 423 (someone else's lease) arrives as an Error */
+  stmTextsSet: (id: string, edits: Partial<Record<StmPart, StmEdit>>) => post<StmTexts>(`/api/stmTexts/${encodeURIComponent(id)}`, edits),
   deleteElement: (id: string) => post<{ executed: boolean; interactions?: Interaction[] }>(`/api/element/${encodeURIComponent(id)}/delete`, {}),
   tableCell: (uid: string, body: { line: string; column: string; value: string }) => post<{ executed: boolean }>(`/api/table/${encodeURIComponent(uid)}/cell`, body),
   filters: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/filters`).then(json<DiagramFilterState>),

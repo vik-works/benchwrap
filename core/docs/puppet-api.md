@@ -66,7 +66,7 @@ Legend:
 | `/diagrams` | GET | – | `[{uid, name, kind, diagram:bool, loaded, targetId, icon}]` (`diagram:false` = table) | `/api/diagrams` → App/DiagramList; historian names main.py:752 | RO | GS | `DRepresentationDescriptor`s |
 | `/svg` | GET | `uid` | `image/svg+xml` (export, cropped, no scaling) | `/api/diagram/{uid}/svg` → DiagramView | RO | GS | `DialectUIManager.export` (ModelService.java:169-187) |
 | `/svgmap` | GET | `uid` | `{width, height, origin:[x,y], elements:[MapElement]}` (§2.8) | `/api/diagram/{uid}/map` → DiagramView hit-testing | RO | GS | GMF figures + Sirius `DDiagramElement` uids; Part→type (LayoutOps.java:291) is Capella |
-| `/notation` | GET | `uid` | `{diagram, uid, nodes:[{uid,kind,mapping,name,visible,targetId,targetType,viewType,parent,border,pinned?,notation[4],abs[4],frame}], edges:[{uid,…,source,target,routing,sourceAnchor,targetAnchor,bendpoints,points}], labels:[{id:"<owner>:<viewType>",owner,viewType,text,offset,abs}]}` | backend only: elk main.py:162, auto_route :327, route_all :349 | RO | GS | GMF notation + Sirius uids/mappings |
+| `/notation` | GET | `uid` | `{diagram, uid, nodes:[{uid,kind,mapping,name,visible,targetId,targetType,viewType,parent,border,pinned?,notation[4],abs[4],frame}], edges:[{uid,…,source,target,routing,sourceAnchor,targetAnchor,bendpoints,points}], labels:[{id:"<owner>:<viewType>",owner,viewType,text,offset,abs}]}`. Papyrus: same shape without `mapping`/`pinned`; `targetType` = metaclass, `routing` = what the figure draws (`oblique`\|`rectilinear`\|`tree`), labels add `uid` (the label view) and `width` (wrap width, if set) | backend only: elk main.py:162, auto_route :327, route_all :349 | RO | GS | GMF notation + Sirius uids/mappings |
 | `/elements` | GET | `uid` | `[{uid, kind (Sirius EClass), mapping, name, visible, targetId, targetType, parent, source?, target?, gmf}]` | agent `current_diagram` agent.py:200; scripts | RO | GS | Sirius `DDiagramElement` dump (debug-grade) |
 | `/scenario` | GET | `uid` | `{id,name,kind,diagram,precondition,postcondition,lifelines[],rows[],messages,unmapped[]}` | `/api/diagram/{uid}/scenario` → ScenarioOutline | RO | C | Capella `Scenario` |
 | `/table` | GET | `uid` | `{uid,name,kind: cross\|edition,description,headerWidth,editableCells,hint,columns[],lines[{…,cells[]}]}` | `/api/table/{uid}` → TableView | RO | C | Sirius tables (Capella matrices) |
@@ -85,7 +85,7 @@ Legend:
 | `/delete` | POST | `uid, element` (view uid), `fromModel=true`, `via?`, `dialogs?` | ToolResult | `/api/diagram/{uid}/delete` main.py:407 → Delete dialog | W | GS | Sirius hide; model delete via Capella `CapellaDeleteCommand` |
 | `/directEdit` | POST | `uid, element, text` | ToolResult | `/api/diagram/{uid}/rename` main.py:397 → F2 | W | GS | Sirius direct-edit tool |
 | `/move` | POST | `uid`, body `{nodes:{uid:{x,y,w?,h?}}}` (abs) | layout result + `pinned` (moved boxes get pinned) | `/api/diagram/{uid}/move` main.py:313 (+auto_route) → drag/resize | W | GS | GMF Bounds + Sirius pin |
-| `/layout` | POST | `uid`, body `{nodes:{uid:{x,y,w?,h?}}, edges:{uid:{points}}, labels:{id:{x,y}}}` (abs) | `{nodes, shifted[], edges, portsSnapped, labelsMoved, unknown[], ms, dirty, applied:{edges}, interactions}` | `/api/diagram/{uid}/elk` main.py:170 → ELK button | W | GS | GMF Bounds/bendpoints/anchors, Sirius uids |
+| `/layout` | POST | `uid`, body `{nodes:{uid:{x,y,w?,h?}}, edges:{uid:{points}}, labels:{id:{x,y}}}` (abs; `points` = the whole polyline, first/last on the boxes). Papyrus also takes per edge `routing` (`rectilinear`\|`oblique`\|`tree`; `manhattan`/`straight` accepted) and, instead of `points`, `bendpoints` (interior) with optional `source`/`target` end points (else computed on the boxes); per label `w` (wrap width, transition guard labels) and the label view's own uid as id | `{nodes, shifted[], edges, portsSnapped, labelsMoved, unknown[], ms, dirty, applied:{edges}, interactions}`; Papyrus adds `applied.labels`, `regions` (region views that followed their state), `corrected?` | `/api/diagram/{uid}/elk` main.py:170 → ELK button | W | GS | GMF Bounds/bendpoints/anchors, Sirius uids |
 | `/route` | POST | `uid`, body `{edges:{uid:{points}}}` | as `/layout` | `/api/diagram/{uid}/route` main.py:351 → Route button | W | GS | = `/layout` |
 | `/autoRoute` | POST | as `/route` | as `/layout` | backend `auto_route` main.py:338 after tool/move/drop/reconnect | W (auxiliary: undone with the preceding op, ChangeFeed.java:106) | GS | = `/layout` |
 | `/pin` | POST | `uid, elements` (csv view uids), `pinned=true` | `{changed, pinned}` | `/api/diagram/{uid}/pin` → pin badge, Unpin all | W | GS | Sirius arrange constraints |
@@ -107,8 +107,9 @@ Legend:
 
 | Route | M | Params / body | Response (key fields) | Used by | Feed | Class | Impl |
 |---|---|---|---|---|---|---|---|
-| `/menu` | GET | `where: tree\|diagram`, `target?`, `uid?` | `{ms, items:[{sep?, label, enabled, mode: run\|copy\|delete\|deleteFromDiagram\|select\|newDiagram\|sub\|desktop, checked, icon, id, children}]}` | `/api/menu` → ContextMenu (tree + diagram); agent `_creatable` agent.py:190 | **(W)**: not in READ_ONLY | C | real SWT menus of Capella explorer/editor; modes by label (MenuOps.java:151-190, RUN list :185) |
-| `/menuRun` | POST | `where, target?, uid?`, body `{path:[label,…]}` | `{changed, created[ids], selection[ids], text, interactions}` | `/api/menu/run` → menus; **agent create** agent.py:400 | W | C | clicks the SWT item |
+| `/menu` | GET | `where: tree\|diagram`, `target?`, `uid?` | `{ms, items:[{sep?, label, enabled, mode: run\|copy\|delete\|deleteFromDiagram\|select\|newDiagram\|rename\|sub\|desktop, checked, icon, id, children}]}` | `/api/menu` → ContextMenu (tree + diagram); agent `_creatable` agent.py:190 | **(W)** Capella: not in READ_ONLY; RO Papyrus | C / P | Capella: real SWT menus of Capella explorer/editor; modes by label (MenuOps.java:151-190, RUN list :185). Papyrus: the model explorer's menu built from its services (papyrus MenuOps.java), see tools/papyrus/puppet/README.md |
+| `/menuRun` | POST | `where, target?, uid?`, body `{path:[label,…], value?}` | `{changed, created[ids], selection[ids], text, interactions}` | `/api/menu/run` → menus; **agent create** agent.py:400 | W | C / P | Capella: clicks the SWT item. Papyrus: runs the item (`value` = the new name for mode `rename`) |
+| `/stmTexts` | GET / POST | `id` (Transition or State); POST body `{trigger?, guard?, effect?, entry?, do?, exit?}`, each `{text, refs:[{start,length,id}], kind?}` | GET: `{kind: transition\|state, …texts {text, refs:[{start,length,id,name,type}], host}, readOnly, candidates:[{id,name,metaclass,type,scope}]}`; POST: the same without candidates + `changed`, `noop` | `/api/stmTexts/{id}` (GET, POST; POST under the element's lease, 423) → Properties "Transition"/"State" (StmTexts.tsx, ExprField.tsx) | W (POST) | P | Papyrus only, feature `stmTexts`; the one route that dispatches on the method. UML as the EULYNX models hold it, references in DB InfraGO's TextReferences annotation: tools/papyrus/puppet/README.md "State machine texts" |
 | `/deleteElement` | POST | `id` | `{executed, interactions}` | `/api/element/{id}/delete` → tree delete; agent agent.py:420 | W | G | Capella `CapellaDeleteCommand` |
 | `/undoMine` | POST | header `X-Puppet-User`; `from?, to?` (a group of change-feed seqs) | `{undone, seq, how: stack\|inverse\|group, reason?, result?\|sets?}`; a group: `{group:{from, to, undone, seqs}, complete}` | `/api/undo` with user (with the user's latest scenario build as from/to) | W | G | feed op log + command stack (core `Undo`) |
 | `/undo` | POST | – | `{undone, label, housekeeping, interactions}` | `/api/undo` anonymous main.py:570 | W | G | command stack |
@@ -336,7 +337,9 @@ matching `/scenario|sequence/i` as a sequence diagram (App.tsx:390,568).
 - `/svgmap` must be in **the SVG's pixel space**:
   - `width`/`height` equal the exported image.
   - The export uses no scaling (1 diagram unit = 1 px) and is cropped like the GMF export (content bounds + 10 px)
-    (LayoutOps.java:265-278).
+    (LayoutOps.java:265-278). The Papyrus puppet crops a diagram that has a frame (SysML diagram frame, a sequence
+    diagram's Interaction, a StateMachine) to the frame + 6 px, grown to anything visible outside it; svgmap's
+    `width`/`height`/`origin` are that same rectangle (tools/papyrus/puppet/README.md, "Cropping").
   - `origin` = the diagram coordinate of SVG (0,0). Element coordinates are `abs − origin`.
 - Every coordinate the client sends back (`/tool x,y`, `/move`, `/drop`, notes) is **absolute** = map + origin
   (DiagramView.tsx:31,298). When `origin` changes, the client pans to compensate (DiagramView.tsx:155-160).
@@ -410,7 +413,7 @@ Inside the puppet, these Capella bindings carry over into anything copied as a t
 
 **Next tier**:
 - palette editing: `/palette`, `/toolTargets`, `/tool`, `/directEdit`
-- layout: `/notation`, `/layout`, `/route`, `/autoRoute`
+- layout: `/notation`, `/layout`, `/route`, `/autoRoute` (Papyrus: implemented, tools/papyrus/puppet/README.md "Layout")
 - the remaining items:
   - `/pin`
   - `/drop*` and `/reconnect*`
@@ -419,7 +422,9 @@ Inside the puppet, these Capella bindings carry over into anything copied as a t
   - `/treeFilters`
   - `/file`
 
-**Capella-only, not expected from Papyrus:** `/home`, `/scenario`, `/table*`, `/browse`, `/menu*`, `/import*`.
+**Capella-only, not expected from Papyrus:** `/home`, `/scenario`, `/table*`, `/browse`, `/import*`. (`/menu` and
+`/menuRun` exist in the Papyrus puppet too, feature `menus`: the model explorer's menu rebuilt from Papyrus' services,
+see tools/papyrus/puppet/README.md. `/stmTexts`, feature `stmTexts`, is Papyrus-only: the texts of a state machine Transition or State with their references, for the properties' expression editor.)
 `/filters` and `/filter` stay optional. The concept maps loosely to Papyrus filters/layers.
 
 **Selecting tool-specific behaviour:**

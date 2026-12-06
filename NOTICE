@@ -6,10 +6,45 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 A few files of the web frontend's build configuration come from the Vite project
 template (create-vite) and stay under the MIT License; REUSE.toml names them.
 
-This repository contains no third-party software. benchwrap works with modelling
+Some source files of the Papyrus puppet are adapted from the EULYNX Papyrus Plugin
+(https://github.com/dbinfrago/eulynx-papyrus-plugin),
+Copyright DB InfraGO AG and contributors, licensed under the Apache License,
+Version 2.0. Each says what was changed; REUSE.toml names both holders.
+
+    tools/papyrus/puppet/src/benchwrap/papyrus/puppet/WrapGuardLabelEditPart.java
+    (a transition label that wraps to a width stored on its view;
+    from their statemachine/width/WidthAwareTransitionGuardEditPart)
+    tools/papyrus/puppet/src/benchwrap/papyrus/puppet/TextReferences.java
+    (reading and writing the text references annotation;
+    from their richtext/TextReferences)
+    tools/papyrus/puppet/src/benchwrap/papyrus/puppet/DiagramFrameEditPart.java
+    (the SysML diagram frame;
+    from their frame/DiagramFrameEditPart)
+    tools/papyrus/puppet/src/benchwrap/papyrus/puppet/FrameOps.java
+    (creating a diagram frame and guessing its kind;
+    from their frame/DiagramFrameInserter and AddDiagramFrameHandler)
+
+The EULYNX Papyrus Plugin's NOTICE reads:
+
+    EULYNX Papyrus Plugin
+    Copyright DB InfraGO AG and contributors
+
+    This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+    It is developed and published by DB InfraGO AG.
+
+Apart from these, this repository contains no third-party software. benchwrap works with modelling
 tools installed separately: Eclipse Capella (EPL-2.0) and its add-ons.
 
 The puppet container image is different: it contains Eclipse Capella and add-ons,
 each under its own licence (EPL-2.0, EPL-1.0), downloaded from where
 their authors publish them. /usr/share/benchwrap/capella-contents.txt in the image
 lists them with their sources; their licence files remain in /opt/capella.
+
+The Papyrus puppet image (tools/papyrus/docker) contains Eclipse Papyrus and its
+SysML 1.6 add-on (EPL-2.0), listed in /usr/share/benchwrap/papyrus-contents.txt.
+It also contains the fonts its diagrams are drawn with, Arimo, Cousine and Tinos
+(Google's Croscore fonts 1.31, Copyright 2010-2014 Google Inc.; Arimo, Cousine and
+Tinos are trademarks of Google Inc.), licensed under the Apache License, Version
+2.0, and in /usr/share/benchwrap/fonts Latin subsets (WOFF2) of Arimo and
+Cousine that the puppet embeds in the SVG images it exports (see the README
+there).

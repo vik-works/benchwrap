@@ -13,4 +13,55 @@ SPDX-License-Identifier: Apache-2.0
          <run class="benchwrap.papyrus.puppet.PuppetApplication"/>
       </application>
    </extension>
+   <!-- a State's canonical children without its Regions (they live in its region compartment); see StateChildrenStrategy -->
+   <extension point="org.eclipse.papyrus.infra.gmfdiag.canonical.strategies">
+      <semanticChildrenStrategy
+            class="benchwrap.papyrus.puppet.StateChildrenStrategy"
+            editPart="org.eclipse.papyrus.uml.diagram.statemachine.edit.parts.StateEditPart"
+            priority="100">
+      </semanticChildrenStrategy>
+   </extension>
+   <!-- the texts inside a State in the EULYNX colours; see ColouredStateLabels, ColouredLabel -->
+   <extension point="org.eclipse.gmf.runtime.diagram.ui.editpartProviders" id="coloured-state-labels">
+      <editpartProvider class="benchwrap.papyrus.puppet.ColouredStateLabels$Provider">
+         <Priority name="Highest"/>
+         <object class="org.eclipse.gmf.runtime.notation.Node" id="state-texts">
+            <method name="getType()" value="Behavior_EntryBehaviorLabel,Behavior_ExitBehaviorLabel,Behavior_DoActivityBehaviorLabel,Transition_InternalTransitionLabel"/>
+         </object>
+      </editpartProvider>
+   </extension>
+   <!-- transition labels in the EULYNX colours that wrap to a stored width (LayoutOps /layout labels {w}); see WrapGuardLabelEditPart -->
+   <extension point="org.eclipse.gmf.runtime.diagram.ui.editpartProviders" id="wrap-guard-label">
+      <editpartProvider class="benchwrap.papyrus.puppet.WrapGuardLabelEditPart$Provider">
+         <Priority name="Highest"/>
+         <object class="org.eclipse.gmf.runtime.notation.Node" id="transition-guard-label">
+            <method name="getType()" value="Transition_GuardLabel"/>
+         </object>
+      </editpartProvider>
+   </extension>
+   <!-- sequence diagrams: message names that wrap to a stored width (LayoutOps /layout labels {w}), the Interaction's
+        name as a SysML header ("sd [Interaction] ..."); see SequenceLabels -->
+   <extension point="org.eclipse.gmf.runtime.diagram.ui.editpartProviders" id="sequence-labels">
+      <editpartProvider class="benchwrap.papyrus.puppet.SequenceLabels$Provider">
+         <Priority name="Highest"/>
+         <object class="org.eclipse.gmf.runtime.notation.Node" id="sequence-label-nodes">
+            <method name="getType()" value="Message_SynchNameLabel,Message_AsynchNameLabel,Message_ReplyNameLabel,Message_CreateNameLabel,Message_DeleteNameLabel,Message_LostNameLabel,Message_FoundNameLabel,Interaction_NameLabel"/>
+         </object>
+      </editpartProvider>
+   </extension>
+   <!-- SysML diagram frames, the notation of DB InfraGO's EULYNX plugin; see DiagramFrameEditPart, FrameOps -->
+   <extension point="org.eclipse.gmf.runtime.diagram.ui.editpartProviders" id="diagram-frame">
+      <editpartProvider class="benchwrap.papyrus.puppet.DiagramFrameEditPart$Provider">
+         <Priority name="Highest"/>
+         <object class="org.eclipse.gmf.runtime.notation.Node" id="diagram-frame-node">
+            <method name="getType()" value="PapyrusDiagramFrame"/>
+         </object>
+      </editpartProvider>
+   </extension>
+   <!-- pseudostate names without Papyrus' leading blank; see PseudostateNameLabels -->
+   <extension point="org.eclipse.gmf.runtime.diagram.ui.editpolicyProviders" id="pseudostate-name-labels">
+      <editpolicyProvider class="benchwrap.papyrus.puppet.PseudostateNameLabels">
+         <Priority name="Lowest"/>
+      </editpolicyProvider>
+   </extension>
 </plugin>
