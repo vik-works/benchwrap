@@ -66,6 +66,8 @@ type Props = {
    * in view) and the multi-selection (model element ids)
    */
   onSeen?: (s: { inView: string[] | null; selected: string[] }) => void
+  /** the SVG or its map could not be loaded (e.g. the diagram is gone) */
+  onLoadError?: (error: string) => void
 }
 
 /** A drag in progress that asks Capella where it may end: moving a view, a tree element, or an edge end. */
@@ -179,47 +181,85 @@ export function DiagramView(props: Props) {
   const lastTouch = useRef(0)
   const [pressHint, setPressHint] = useState<string | null>(null)
 
+  // Load the SVG and its map for each version, at the rate the puppet renders: while a load is in flight, newer
+  // versions only mark it stale and one more load follows when it lands (its result is shown meanwhile). Cancelling the
+  // load in flight on every version instead showed nothing new while a script kept editing (each feed entry a version,
+  // each render queued behind the script's requests on the puppet's UI thread) until it stopped.
+  const loader = useRef({ uid: '', gen: 0, busy: false, again: false })
+  const objectUrl = useRef<string | null>(null)
+  const loadedCb = useRef({ onLoaded, onLoadError: props.onLoadError })
+  loadedCb.current = { onLoaded, onLoadError: props.onLoadError }
   useEffect(() => {
-    let cancelled = false
-    let created: string | null = null
-    setLoading(true)
-    setError(null)
-    Promise.all([api.svg(uid), api.map(uid)])
-      .then(([svg, m]) => {
-        if (cancelled) return
-        created = URL.createObjectURL(svg.blob)
-        setUrl(created)
-        // the export is cropped to the content: when it grows left or up the origin moves; pan by the same amount so
-        // the drawing stays put on screen
-        const prev = prevOrigin.current
-        if (prev && prev.uid === uid && (prev.o[0] !== m.origin[0] || prev.o[1] !== m.origin[1])) {
-          setView((v) => ({ ...v, tx: v.tx + (m.origin[0] - prev.o[0]) * v.scale, ty: v.ty + (m.origin[1] - prev.o[1]) * v.scale }))
-        }
-        prevOrigin.current = { uid, o: m.origin }
-        setMap(m)
-        setMulti((cur) => {
-          const ids = new Set(m.elements.map((e) => e.uid))
-          const kept = [...cur].filter((u) => ids.has(u))
-          return kept.length === cur.size ? cur : new Set(kept)
-        })
-        setGhost(null)
-        setGroupGhost(null)
-        setDrag(null)
-        const ids = new Set<string>()
-        m.elements.forEach((e) => {
-          if (e.semanticId) ids.add(e.semanticId)
-          if (e.targetId) ids.add(e.targetId)
-        })
-        onLoaded?.({ ms: svg.ms, elements: m.elements.length, ids })
-      })
-      .catch((e) => !cancelled && setError(String(e)))
-      .finally(() => !cancelled && setLoading(false))
-    return () => {
-      cancelled = true
-      if (created) URL.revokeObjectURL(created)
+    const L = loader.current
+    if (L.uid !== uid) {
+      L.uid = uid // another diagram: whatever is in flight is of the old one
+      L.gen++
+      L.busy = false
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (L.busy) {
+      L.again = true
+      return
+    }
+    const load = () => {
+      const gen = L.gen
+      L.busy = true
+      L.again = false
+      setLoading(true)
+      setError(null)
+      Promise.all([api.svg(uid), api.map(uid)])
+        .then(([svg, m]) => {
+          if (gen !== L.gen) return
+          if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
+          objectUrl.current = URL.createObjectURL(svg.blob)
+          setUrl(objectUrl.current)
+          // the export is cropped to the content: when it grows left or up the origin moves; pan by the same amount so
+          // the drawing stays put on screen
+          const prev = prevOrigin.current
+          if (prev && prev.uid === uid && (prev.o[0] !== m.origin[0] || prev.o[1] !== m.origin[1])) {
+            setView((v) => ({ ...v, tx: v.tx + (m.origin[0] - prev.o[0]) * v.scale, ty: v.ty + (m.origin[1] - prev.o[1]) * v.scale }))
+          }
+          prevOrigin.current = { uid, o: m.origin }
+          setMap(m)
+          setMulti((cur) => {
+            const ids = new Set(m.elements.map((e) => e.uid))
+            const kept = [...cur].filter((u) => ids.has(u))
+            return kept.length === cur.size ? cur : new Set(kept)
+          })
+          setGhost(null)
+          setGroupGhost(null)
+          setDrag(null)
+          const ids = new Set<string>()
+          m.elements.forEach((e) => {
+            if (e.semanticId) ids.add(e.semanticId)
+            if (e.targetId) ids.add(e.targetId)
+          })
+          loadedCb.current.onLoaded?.({ ms: svg.ms, elements: m.elements.length, ids })
+        })
+        .catch((e) => {
+          if (gen !== L.gen) return
+          setError(String(e))
+          loadedCb.current.onLoadError?.(String(e))
+        })
+        .finally(() => {
+          if (gen !== L.gen) return
+          L.busy = false
+          if (L.again) load()
+          else setLoading(false)
+        })
+    }
+    load()
   }, [uid, version])
+  useEffect(
+    () => () => {
+      const L = loader.current
+      L.gen++ // unmounted: drop what is in flight (a remount starts over)
+      L.uid = ''
+      L.busy = false
+      if (objectUrl.current) URL.revokeObjectURL(objectUrl.current)
+      objectUrl.current = null
+    },
+    [],
+  )
 
   const fit = useCallback(() => {
     if (!map || !host.current) return
