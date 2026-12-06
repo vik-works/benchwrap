@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, CircleAlert, Eye, Link2, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, Users, WandSparkles, Workflow, X } from 'lucide-react'
+import { ArrowLeft, Check, ChevronRight, CircleAlert, Eye, Link2, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, Users, WandSparkles, Workflow, X } from 'lucide-react'
 import { api, clientId, type ChangeEvent, type BrowseResult, type DiagramInfo, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
 import { makeTool, ToolContext } from './tool'
 import { FilterMenu } from './FilterMenu'
@@ -730,6 +730,20 @@ function Workbench() {
   // ---- Capella's own context menu on the model tree (read from the real Project Explorer in the puppet)
   const [treeMenu, setTreeMenu] = useState<(MenuRequest & { item: TreeItem }) | null>(null)
   const [treeDeleting, setTreeDeleting] = useState<TreeItem | null>(null)
+  const [treeRenaming, setTreeRenaming] = useState<{ item: TreeItem; target: MenuRequest['target']; path: string[]; name: string } | null>(null)
+  const runRename = (r: NonNullable<typeof treeRenaming>) => {
+    setTreeRenaming(null)
+    const name = r.name.trim()
+    if (!name || name === r.item.name) return
+    setLog('Renaming…')
+    api
+      .menuRun(r.target, r.path, name)
+      .then((res) => {
+        setLog(res.changed ? `renamed “${r.item.name || r.item.type}” → “${name}”` : `${tool.name} did not rename it`)
+        if (res.changed) setVersion((v) => v + 1)
+      })
+      .catch((e) => setLog(`rename failed: ${String(e).replace(/^Error: /, '')}`))
+  }
   const createRepresentation = (id: string, kind: string) => {
     setLog(`creating “${kind}”…`)
     api
@@ -750,6 +764,9 @@ function Workbench() {
       case 'delete':
         setTreeDeleting(it)
         return
+      case 'rename':
+        setTreeRenaming({ item: it, target: m.target, path, name: it.name ?? '' })
+        return
       case 'select':
         void selectAndReveal(it.id)
         return
@@ -768,7 +785,7 @@ function Workbench() {
         }
         if (r.created?.length) void selectAndReveal(r.created[0])
         else if (path[0].startsWith('Show Related') && r.selection.length) void selectAndReveal(r.selection[0])
-        setLog(describeRun(path, r))
+        setLog(describeRun(path, r, tool.name))
         if (r.changed) setVersion((v) => v + 1)
       })
       .catch((e) => setLog(`${path.join(' ▸ ')} failed: ${String(e).replace(/^Error: /, '')}`))
@@ -1108,16 +1125,49 @@ function Workbench() {
                   },
                 ]
           }
+          toolName={tool.name}
           onPick={onTreeMenuPick}
           onClose={() => setTreeMenu(null)}
         />
+      )}
+      {treeRenaming && (
+        <div className="modal-back" onMouseDown={() => setTreeRenaming(null)}>
+          <form
+            className="modal"
+            onMouseDown={(e) => e.stopPropagation()}
+            onSubmit={(e) => {
+              e.preventDefault()
+              runRename(treeRenaming)
+            }}
+          >
+            <h3>Rename “{treeRenaming.item.name || treeRenaming.item.type}”</h3>
+            <input
+              className="filter"
+              autoFocus
+              value={treeRenaming.name}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setTreeRenaming({ ...treeRenaming, name: e.target.value })}
+              onKeyDown={(e) => e.key === 'Escape' && setTreeRenaming(null)}
+            />
+            <div className="row-buttons">
+              <button type="button" className="plain" onClick={() => setTreeRenaming(null)}>
+                <X size={14} /> Cancel
+              </button>
+              <button type="submit" disabled={!treeRenaming.name.trim()}>
+                <Check size={14} /> Rename
+              </button>
+            </div>
+          </form>
+        </div>
       )}
       {treeDeleting && (
         <div className="modal-back" onMouseDown={() => setTreeDeleting(null)}>
           <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
             <h3>Delete “{treeDeleting.name || treeDeleting.type}”?</h3>
             <div className="muted small">
-              Deletes the {treeDeleting.type} from the model, with Capella's cleanup of what depends on it (its views on diagrams, exchanges, traces). “Undo” brings it back.
+              {treeDeleting.kind === 'representation'
+                ? `Deletes the diagram (not the elements it shows). “Undo” brings it back.`
+                : `Deletes the ${treeDeleting.type} from the model, with ${tool.name}'s cleanup of what depends on it (its views on diagrams${tool.name === 'Capella' ? ', exchanges, traces' : ', its relationships'}). “Undo” brings it back.`}
             </div>
             <div className="row-buttons">
               <button className="plain" onClick={() => setTreeDeleting(null)} autoFocus>

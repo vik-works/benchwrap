@@ -767,7 +767,8 @@ def diagram_kinds(id: str):
 @app.get("/api/menu")
 def context_menu(where: str = "tree", target: str | None = None, diagram: str | None = None,
                  x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
-    """Capella's own context menu for a tree element or a diagram view, read from the real (hidden) workbench."""
+    """The tool's own context menu for a tree element or a diagram view (Capella: read from the real, hidden workbench;
+    Papyrus: the model explorer's menu, built from the same services)."""
     params = {"where": where}
     if target:
         params["target"] = target
@@ -778,7 +779,8 @@ def context_menu(where: str = "tree", target: str | None = None, diagram: str | 
 
 @app.post("/api/menu/run")
 def context_menu_run(body: dict, x_client_id: str | None = Header(None), x_user: str | None = Header(None)):
-    """Fire one context-menu item, exactly as a click in Capella does (only items that need no dialog)."""
+    """Fire one context-menu item, as a click in the tool does (only items that need no dialog); ``value`` is what
+    the item asks for (a rename: the new name)."""
     refused = _locked_by_other([body.get("targetId")], x_client_id)
     if refused:
         return refused
@@ -787,8 +789,10 @@ def context_menu_run(body: dict, x_client_id: str | None = Header(None), x_user:
         params["target"] = body["target"]
     if body.get("diagram"):
         params["uid"] = body["diagram"]
-    return puppet("POST", "/menuRun", content=json.dumps({"path": body["path"]}).encode(), client_id=x_client_id,
-                  user=x_user, **params)
+    run = {"path": body["path"]}
+    if body.get("value") is not None:
+        run["value"] = body["value"]
+    return puppet("POST", "/menuRun", content=json.dumps(run).encode(), client_id=x_client_id, user=x_user, **params)
 
 
 def _relation(route: str, body: dict, keys: tuple[str, ...], client: str | None, user: str | None):
