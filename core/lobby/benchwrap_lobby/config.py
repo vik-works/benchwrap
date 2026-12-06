@@ -98,6 +98,7 @@ class Settings:
     body_limit: int
     upload_limit: int  # an importer's file upload (POST /m/<id>/api/importers/<importer>/jobs) instead of body_limit
     container_prefix: str  # instance containers are <prefix><model id>; leftovers are only those with this prefix
+    download_max: int  # a shared model's download from the lobby card: its project's size cap (bytes, uncompressed)
 
     @property
     def enabled_file(self) -> Path:
@@ -156,6 +157,9 @@ def load_settings() -> Settings:
         # caps it once more with BENCHWRAP_IMPORT_MAX_UPLOAD)
         upload_limit=int(_env("BENCHWRAP_UPLOAD_LIMIT", str(25 * 1024 * 1024))),
         container_prefix=_env("BENCHWRAP_CONTAINER_PREFIX", "bw-"),
+        # the card's "Download (zip)" of a shared model (the backend's own download has BENCHWRAP_DOWNLOAD_MAX in its
+        # environment, which the catalog sets; this is the lobby's)
+        download_max=int(_env("BENCHWRAP_DOWNLOAD_MAX", str(200 * 1024 * 1024))),
     )
 
 
@@ -183,6 +187,9 @@ class Model:
     podman_args: list[str] = field(default_factory=list)
     download: bool = False  # "Download model" in the workbench (the backend's BENCHWRAP_DOWNLOAD)
     importers: list[str] = field(default_factory=list)  # importer ids offered (BENCHWRAP_IMPORTERS); "all" = every one
+    # the card's action per importer id: "New model from <phrase>…" (e.g. "a EULYNX specification"); without one the
+    # card names the importer by the label its backend reported (the lobby has no plugin installed)
+    importer_labels: dict[str, str] = field(default_factory=dict)
     empty: bool = False  # start without a model (BENCHWRAP_EMPTY): visitors make one with an importer
     share: bool = False  # "Share in the lobby": the card may show the model the session made (default: with importers)
     listed: bool = True  # on the lobby page; an unlisted entry is reached by its link only (?show=<id>, m/<id>/)
@@ -190,7 +197,8 @@ class Model:
 
 #: the keys a [[model]] entry may have (others are reported in the log: a typo must not go unnoticed)
 MODEL_KEYS = ("id", "title", "tool", "tool_version", "description", "image", "source", "project", "model", "mode",
-              "memory", "cpus", "history", "env", "podman_args", "download", "importers", "empty", "share", "listed")
+              "memory", "cpus", "history", "env", "podman_args", "download", "importers", "importer_labels", "empty",
+              "share", "listed")
 
 
 #: the catalog's [legal] keys (all optional; the web UI's Legal section shows only what is set)
@@ -227,6 +235,9 @@ def load_catalog(path: Path) -> Catalog:
             importers = [importers]
         if not isinstance(importers, list) or not all(isinstance(x, str) and x for x in importers):
             raise ValueError(f"catalog: model {mid!r}: importers is a list of importer ids")
+        labels = m.get("importer_labels") or {}
+        if not isinstance(labels, dict) or not all(isinstance(v, str) for v in labels.values()):
+            raise ValueError(f"catalog: model {mid!r}: importer_labels is a table of importer id = \"phrase\"")
         if empty and not importers:
             raise ValueError(f"catalog: model {mid!r}: an empty session needs importers (else visitors get nothing)")
         if empty and ("source" in m or "model" in m):
@@ -245,7 +256,8 @@ def load_catalog(path: Path) -> Catalog:
             cpus=str(m["cpus"]) if m.get("cpus") else None, history=bool(m.get("history", True)),
             env={k: str(v) for k, v in (m.get("env") or {}).items()},
             podman_args=[str(a) for a in m.get("podman_args", [])],
-            download=bool(m.get("download", False)), importers=list(importers), empty=empty,
+            download=bool(m.get("download", False)), importers=list(importers),
+            importer_labels={str(k): " ".join(v.split())[:80] for k, v in labels.items() if v.strip()}, empty=empty,
             share=bool(m.get("share", bool(importers))), listed=bool(m.get("listed", True)),
         )
     legal_in = data.get("legal") or {}

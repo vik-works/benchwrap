@@ -31,6 +31,7 @@ const PHASES: { phase: ImportEvent['phase']; title: string }[] = [
 export function NewModel({
   job,
   showJob,
+  preset,
   share,
   onShare,
   onClose,
@@ -39,6 +40,9 @@ export function NewModel({
   job: ImportJob | null
   /** open on the job (also a finished one), not on the form */
   showJob?: boolean
+  /** the importer chosen and parameter values set when the form opens (a link, the lobby card): unknown ones are left
+   *  out, a choice only with one of its values */
+  preset?: { importer: string; values: Record<string, string> } | null
   /** "Share in the lobby" (under a lobby that offers it): shown once the model is open */
   share?: ShareState | null
   onShare?: (s: ShareState) => void
@@ -55,13 +59,16 @@ export function NewModel({
   const [compact, setCompact] = useState(false)
   const [dragging, setDragging] = useState(false)
   const shown = job && job.id === shownJob ? job : null
+  // the preset applies once, as the dialog opens
+  const presetRef = useRef(preset)
 
   useEffect(() => {
     api
       .importers()
       .then((d) => {
         setInfo(d)
-        if (d.importers.length) setChosen((c) => c ?? d.importers[0].id)
+        const wanted = d.importers.find((i) => i.id === presetRef.current?.importer)
+        if (d.importers.length) setChosen((c) => c ?? (wanted ?? d.importers[0]).id)
       })
       .catch((e) => setError(String(e)))
   }, [])
@@ -82,6 +89,15 @@ export function NewModel({
     if (!importer) return
     const v: Record<string, string> = {}
     for (const p of importer.params) if (p.type !== 'file' && p.default != null) v[p.id] = p.default
+    const preset = presetRef.current
+    if (preset && preset.importer === importer.id) {
+      presetRef.current = null
+      for (const p of importer.params) {
+        const x = preset.values[p.id]
+        if (x == null || p.type === 'file') continue
+        if (p.type === 'choice' ? p.choices?.some((c) => c.value === x) : p.type === 'text') v[p.id] = x
+      }
+    }
     setValues(v)
     setFile(null)
   }, [importer])
