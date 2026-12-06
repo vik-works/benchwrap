@@ -81,6 +81,8 @@ final class ModelService {
     final IEditorPart editor; // null when headless
     /** the model explorer's label provider (icons), looked up lazily */
     org.eclipse.jface.viewers.ILabelProvider labels;
+    /** headless: stands in for Papyrus' ResourceUpdateService (outside changes of the files) */
+    FileWatch fileWatch;
 
     Session(String di, ServicesRegistry registry, ModelSet modelSet, IEditorPart editor) throws ServiceException {
       this.di = di;
@@ -248,7 +250,9 @@ final class ModelService {
       PuppetApplication.log("registry started with errors (UI services in headless mode): " + e.getMessage());
     }
     registerNoEditor(reg);
-    return new Session(di, reg, ms, null);
+    Session s = new Session(di, reg, ms, null);
+    s.fileWatch = FileWatch.install(s);
+    return s;
   }
 
   /**
@@ -301,6 +305,9 @@ final class ModelService {
     sessions.remove(di);
     ChangeRecorder.detach(s);
     RenderOps.disposeAll(s);
+    if (s.fileWatch != null) {
+      s.fileWatch.uninstall();
+    }
     if (s.editor != null) {
       s.editor.getSite().getPage().closeEditor(s.editor, false);
     } else {
@@ -319,9 +326,19 @@ final class ModelService {
     ChangeFeed.flush();
     long seq = ChangeFeed.currentSeq();
     long t = System.nanoTime();
-    s.modelSet.save(new NullProgressMonitor());
+    write(s.modelSet);
     return Json.obj("saved", di, "seq", seq, "ms", (System.nanoTime() - t) / 1_000_000, "interactions",
         Ui.drainEvents());
+  }
+
+  /** Save a model set's files; their workspace deltas are the puppet's own, not an outside change ({@link FileWatch}). */
+  static void write(ModelSet ms) throws java.io.IOException {
+    FileWatch.saving = true;
+    try {
+      ms.save(new NullProgressMonitor());
+    } finally {
+      FileWatch.saving = false;
+    }
   }
 
   /** Undo the top of the model's command stack (anonymous undo; per-user undo is {@link benchwrap.puppet.core.Undo}). */

@@ -12,7 +12,6 @@ import java.util.Set;
 
 import org.eclipse.core.resources.IFile;
 import org.eclipse.core.resources.IProject;
-import org.eclipse.core.runtime.NullProgressMonitor;
 import org.eclipse.draw2d.geometry.Point;
 import org.eclipse.emf.common.util.URI;
 import org.eclipse.emf.ecore.EObject;
@@ -427,7 +426,7 @@ final class EditOps {
     if (frame != null && !parts.isEmpty()) {
       drop(s, ibd, ModelService.id(frame), parts, 40, 60);
     }
-    ms.save(new NullProgressMonitor());
+    ModelService.write(ms);
     if (federation) {
       federate(s, p, notes);
     }
@@ -505,7 +504,7 @@ final class EditOps {
       changed = true;
     }
     if (changed) {
-      s.modelSet.save(new NullProgressMonitor());
+      ModelService.write(s.modelSet);
     }
     IFile fleetDi = p.getFile(FLEET + ".di");
     if (!fleetDi.exists()) {
@@ -572,7 +571,7 @@ final class EditOps {
         notes.add("imported Vehicle not shown on the Fleet BDD: " + e.getMessage());
       }
     }
-    f.modelSet.save(new NullProgressMonitor());
+    ModelService.write(f.modelSet);
   }
 
   private static void setFeature(ModelService.Session s, EObject o, org.eclipse.emf.ecore.EStructuralFeature f,

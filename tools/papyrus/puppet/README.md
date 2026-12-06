@@ -115,6 +115,12 @@ changes map to their diagram's uid. Read-only routes are not published.
 - A `java.lang.reflect.Proxy` stand-in for `IMultiDiagramEditor` is registered in headless registries. It has no
   active editor, and it silences the ServiceNotFound log on every edit-part refresh. Turn it off with
   `-Dpuppet.noEditorStub=true`.
+- Papyrus' `ResourceUpdateService` (reload the editor when the model's files change on disk) is stopped in headless
+  sessions (`disposeService()`, public): it tells its own saves apart only by the editor's save events, so every
+  `/save` looked like an outside change and asked the editor stand-in for its site (an NPE per saved file).
+  `FileWatch` takes its place: a file of an open model rewritten or deleted by something else than the puppet's save
+  is reported as an interaction `{type: "papyrus-reload", detail: [files]}` (the model stays as it is in memory).
+  Workspace deltas can arrive after the request that caused them, so the interaction may come with the next one.
 - Undo groups use the model's `IOperationHistory` (EMF Workbench, public). When Papyrus' own undo of a drop or tool
   rolls back, a recorded inverse is applied instead and the broken operations are removed with
   `IOperationHistory.replaceOperation`. This happens for stereotyped shapes, whose transient stereotype-comment views
