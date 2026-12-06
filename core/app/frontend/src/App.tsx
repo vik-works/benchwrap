@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Check, ChevronRight, CircleAlert, Download, Eye, FilePlus2, Link2, FolderTree, Loader2, GitCommitHorizontal, Sparkles, History as HistoryIcon, House, ListTree, LogIn, PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, Route, SlidersHorizontal, Trash2, Undo2, Users, WandSparkles, Workflow, X } from 'lucide-react'
-import { api, clientId, jobRunning, type ChangeEvent, type BrowseResult, type DiagramInfo, type ImportJob, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
+import { api, clientId, jobRunning, type ChangeEvent, type BrowseResult, type DiagramInfo, type ImportJob, type ShareState, type MapElement, type ModelResource, type ObjectProps, type Resources, type RootModel, type Status, type TreeFilter } from './api'
 import { makeTool, ToolContext } from './tool'
 import { FilterMenu } from './FilterMenu'
 import { History } from './History'
@@ -32,6 +32,7 @@ import { APP_VERSION } from './version'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
 import { ImportCard, NewModel } from './NewModel'
+import { ShareButton } from './Share'
 import { linkFor, parseHash, shareLink, writeRoute, type Route as LinkRoute } from './deeplink'
 
 const LEFT_W = 340
@@ -148,6 +149,8 @@ function Workbench() {
   const [busy, setBusy] = useState<string | null>(null)
   // "New model from…" (importers): the session's current or last job, live from the "import" events
   const [importJob, setImportJob] = useState<ImportJob | null>(null)
+  /** "Share in the lobby" (the lobby sets BENCHWRAP_LOBBY_SHARE): live from the "share" events */
+  const [share, setShare] = useState<ShareState | null>(null)
   const [importOpen, setImportOpen] = useState<false | 'form' | 'job'>(false)
   /** the job whose card was closed here; jobs seen running in this tab (only those get a card when finished) */
   const [importDismissed, setImportDismissed] = useState<string | null>(null)
@@ -228,6 +231,13 @@ function Workbench() {
   }, [diagram])
 
   const importersOn = !!status?.importers
+  useEffect(() => {
+    if (!status?.share) {
+      setShare(null)
+      return
+    }
+    api.share().then(setShare).catch(() => setShare(null))
+  }, [status?.share, status?.model])
   useEffect(() => {
     if (!importersOn) return
     api
@@ -409,6 +419,11 @@ function Workbench() {
       if (e.type === 'import') {
         if (jobRunning(e.job)) importSeen.current.add(e.job.id)
         setImportJob(e.job)
+        return
+      }
+      if (e.type === 'share') {
+        setShare(e.share)
+        if (e.by && e.by !== getUser()) showToast(e.share.shared ? `${e.by} shared this model in the lobby` : `${e.by} stopped sharing it in the lobby`)
         return
       }
       if (e.type === 'presence') {
@@ -972,6 +987,7 @@ function Workbench() {
             <Download size={15} /> <span className="lbl">Download model</span>
           </a>
         )}
+        {modelId && <ShareButton share={share} onChange={setShare} />}
         <div className="actions">
           <button
             disabled={!!busy}
@@ -1349,7 +1365,7 @@ function Workbench() {
 
       {instanceDown && <InstanceDown state={instanceDown} />}
       <InstanceNotice down={instanceDown} />
-      {importOpen && <NewModel job={importJob} showJob={importOpen === 'job'} onClose={() => {
+      {importOpen && <NewModel job={importJob} showJob={importOpen === 'job'} share={modelId ? share : null} onShare={setShare} onClose={() => {
         setImportOpen(false)
         if (importJob && !jobRunning(importJob)) setImportDismissed(importJob.id)
       }} />}

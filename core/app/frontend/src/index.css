@@ -949,6 +949,31 @@ a.button-like { border: 1px solid var(--line); border-radius: 6px; background: v
 .importer-param .req { color: #d64545; }
 .importer-param select, .importer-param input[type=text] { font: inherit; padding: 5px 8px; border: 1px solid var(--line); border-radius: 5px; background: #fff; }
 .importer-param .file-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.drop-zone { position: relative; display: flex; align-items: center; gap: 10px; padding: 16px 14px; border: 2px dashed var(--line);
+  border-radius: 10px; color: var(--muted); cursor: pointer; transition: border-color .12s, background .12s; }
+.drop-zone:hover, .drop-zone.over { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.drop-zone.has-file { border-style: solid; color: var(--text); }
+.drop-zone .drop-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.drop-zone .drop-text { position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; pointer-events: none; }
+.drop-zone .drop-text button { pointer-events: auto; position: relative; z-index: 1; }
+.modal.new-model.dragging { outline: 3px solid var(--accent); outline-offset: 2px; }
+.share-box { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg, transparent); }
+.share-toggle { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.share-toggle input { margin-top: 3px; }
+.share-fields { display: flex; flex-direction: column; gap: 4px; }
+.share-fields input { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; background: var(--panel); color: var(--text); }
+.share-link { display: flex; gap: 6px; align-items: center; }
+.share-link input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: 12px; color: var(--muted); background: var(--panel); }
+.share-link button { display: inline-flex; align-items: center; gap: 5px; flex: none; }
+.share-anchor { position: relative; flex: none; }
+.share-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 120; width: 400px; max-width: calc(100vw - 24px); background: var(--panel);
+  border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgba(20,30,60,.16); padding: 4px; }
+.share-pop .share-box { border: none; }
+.link-btn.on { color: var(--accent); }
+.lobby-shared { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--accent-soft); }
+.lobby-shared .lobby-shared-tag { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); font-weight: 600; }
+.lobby-card .lobby-sub { margin: 0; }
+.lobby-card .share-link input { font-size: 11px; }
 .importer-param input[type=file] { font: inherit; font-size: 12.5px; max-width: 100%; }
 .import-job { display: flex; flex-direction: column; gap: 8px; }
 .import-phase-title { font-size: 11px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin: 2px 0 4px; }

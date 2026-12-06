@@ -9,6 +9,8 @@
   POST /lobby/api/models/<id>/join     start it if stopped: 202 starting / 200 running / 503 / 429 / 409;
                                        ?fresh=1: from a fresh copy (else a stopped instance's kept work is resumed)
   POST /lobby/api/models/<id>/keepalive "I'm still here": activity for the idle reaper
+                                       (a model's entry has "shared" when its session shares the model it made:
+                                       instances.Manager.shared)
   GET  /lobby/api/me                   {"user": X-Forwarded-Email from the trusted proxy, or null}
   GET  /lobby/api/legal                the catalog's [legal] (operator, notices) and the facts the Legal section states
   *    /m/<id>/api/<rest>              streamed reverse proxy to that instance's backend /api/<rest>
@@ -20,6 +22,7 @@ import asyncio
 from contextlib import asynccontextmanager
 import logging
 import mimetypes
+import re
 from pathlib import Path
 import time
 import urllib.parse
@@ -64,6 +67,9 @@ LIVE = ("/api/cursor", "/api/presence")
 # calls into the assistant's language model: their own, much smaller budget
 AGENT = ("/api/agent/plan", "/api/agent/apply", "/api/agent/verify")
 
+# an importer job with a file: POST /m/<id>/api/importers/<importer>/jobs (the body is the file)
+UPLOAD = re.compile(r"/m/[a-z0-9][a-z0-9-]{0,39}/api/importers/[A-Za-z0-9_.-]{1,80}/jobs")
+
 DISABLED = {"error": "disabled", "message": "The demo is switched off for now. Please come back later."}
 
 
@@ -94,11 +100,14 @@ class Limits:
             length = int(headers.get("content-length") or 0)
         except ValueError:
             length = 0
-        if length > self.s.body_limit:
-            return await deny(413, {"error": "request body too large"})(scope, receive, send)
+        # an importer's file (a specification PDF) is the one body allowed to be big: its own, configurable cap
+        upload = scope["method"] == "POST" and bool(UPLOAD.fullmatch(scope["path"]))
+        limit = self.s.upload_limit if upload else self.s.body_limit
+        if length > limit:
+            mb = f" (at most {limit / 1048576:.0f} MB)" if upload else ""
+            return await deny(413, {"error": f"request body too large{mb}", "limit": limit})(scope, receive, send)
 
         seen = 0
-        limit = self.s.body_limit
 
         async def limited():
             nonlocal seen

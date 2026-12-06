@@ -96,6 +96,8 @@ class Settings:
     rl_spawn_global: Rate
     sse_per_ip: int
     body_limit: int
+    upload_limit: int  # an importer's file upload (POST /m/<id>/api/importers/<importer>/jobs) instead of body_limit
+    container_prefix: str  # instance containers are <prefix><model id>; leftovers are only those with this prefix
 
     @property
     def enabled_file(self) -> Path:
@@ -150,6 +152,10 @@ def load_settings() -> Settings:
         rl_spawn_global=Rate.parse(_env("BENCHWRAP_RL_SPAWN_GLOBAL", "12/60")),
         sse_per_ip=int(_env("BENCHWRAP_SSE_PER_IP", "6")),
         body_limit=int(_env("BENCHWRAP_BODY_LIMIT", str(2 * 1024 * 1024))),
+        # a specification PDF is bigger than any JSON body: only the importer upload route gets this (the backend
+        # caps it once more with BENCHWRAP_IMPORT_MAX_UPLOAD)
+        upload_limit=int(_env("BENCHWRAP_UPLOAD_LIMIT", str(25 * 1024 * 1024))),
+        container_prefix=_env("BENCHWRAP_CONTAINER_PREFIX", "bw-"),
     )
 
 
@@ -178,11 +184,12 @@ class Model:
     download: bool = False  # "Download model" in the workbench (the backend's BENCHWRAP_DOWNLOAD)
     importers: list[str] = field(default_factory=list)  # importer ids offered (BENCHWRAP_IMPORTERS); "all" = every one
     empty: bool = False  # start without a model (BENCHWRAP_EMPTY): visitors make one with an importer
+    share: bool = False  # "Share in the lobby": the card may show the model the session made (default: with importers)
 
 
 #: the keys a [[model]] entry may have (others are reported in the log: a typo must not go unnoticed)
 MODEL_KEYS = ("id", "title", "tool", "tool_version", "description", "image", "source", "project", "model", "mode",
-              "memory", "cpus", "history", "env", "podman_args", "download", "importers", "empty")
+              "memory", "cpus", "history", "env", "podman_args", "download", "importers", "empty", "share")
 
 
 #: the catalog's [legal] keys (all optional; the web UI's Legal section shows only what is set)
@@ -238,6 +245,7 @@ def load_catalog(path: Path) -> Catalog:
             env={k: str(v) for k, v in (m.get("env") or {}).items()},
             podman_args=[str(a) for a in m.get("podman_args", [])],
             download=bool(m.get("download", False)), importers=list(importers), empty=empty,
+            share=bool(m.get("share", bool(importers))),
         )
     legal_in = data.get("legal") or {}
     unknown = sorted(set(legal_in) - set(LEGAL_KEYS))

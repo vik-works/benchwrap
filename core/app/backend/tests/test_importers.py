@@ -57,6 +57,7 @@ class FakeImporter:
         (d / f"{name}.uml").write_text("<uml/>")
         (d / "NOTICE").write_text("derived from …")
         ctx.state["name"] = name
+        ctx.meta.update({"title": "  Demo   model ", "source": "a document", "who": "not shown"})
         return d
 
     def post_open(self, ctx):
@@ -103,10 +104,11 @@ class Jobs(unittest.TestCase):
         self.http = httpx.Client(base_url="http://puppet", transport=httpx.MockTransport(self.fake))
         self.events: list[dict] = []
         self.switched: list[tuple] = []
+        self.metas: list = []
         ad = Adapter(self.fake)
         self.runner = importers.Runner(importers.Host(
             http=self.http, tool=lambda: ad, broadcast=self.events.append,
-            switch_to=lambda m, d, c: self.switched.append((m, d, c)) or {}, save=lambda: None,
+            switch_to=lambda m, d, c, meta=None: (self.switched.append((m, d, c)), self.metas.append(meta)) and {}, save=lambda: None,
             import_host=self.dir / "import", import_container="/models/import"))
 
     def wait(self, job):
@@ -136,6 +138,8 @@ class Jobs(unittest.TestCase):
         self.assertTrue((dest / "NOTICE").is_file())
         self.assertTrue((dest / ".git").is_dir())  # history for the historian
         self.assertEqual(self.switched, [("/Demo/Demo.di", dest, "/models/import/Demo")])
+        # ctx.meta: plain short text, known keys only, with the importer's label (for "Share in the lobby")
+        self.assertEqual(self.metas, [{"title": "Demo model", "source": "a document", "importer": "Fake source"}])
         self.assertIn(("POST", "/import", {"path": "/models/import/Demo"}), [c[:3] for c in self.fake.calls])
         # post_open went through the puppet client: the model handle, the user as author, the job as client
         create = next(c for c in self.fake.calls if c[1] == "/createDiagram")

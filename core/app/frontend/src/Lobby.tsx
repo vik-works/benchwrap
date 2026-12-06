@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Boxes, CircleAlert, LogIn, Loader2, Users } from 'lucide-react'
+import { Boxes, Check, CircleAlert, Copy, LogIn, Loader2, Users } from 'lucide-react'
 import { lobbyApi, lobbyRoot } from './base'
 import { Avatar } from './Avatar'
 import { getUser, setUser } from './identity'
@@ -26,6 +26,8 @@ export type LobbyModel = {
   error?: string | null
   /** a stopped instance's work that the next join resumes (until then) */
   kept?: { stoppedAt: string; until: string }
+  /** the model the session made and chose to show here ("Share in the lobby"): title, importer, source document */
+  shared?: { title: string; source?: string; importer?: string; at?: string }
 }
 export type LobbyModels = { enabled: boolean; capacity: { running: number; max: number }; models: LobbyModel[] }
 
@@ -42,6 +44,27 @@ const stateLabel: Record<LobbyModel['state'], string> = {
   running: 'running',
   stopping: 'stopping…',
   error: 'failed',
+}
+
+/** The link that joins a model's session: what the card's "Copy link" copies. */
+const joinLink = (id: string) => new URL(`${lobbyRoot}m/${encodeURIComponent(id)}/`, location.href).href
+
+function CopyJoinLink({ id }: { id: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button
+      type="button"
+      title={`Copy the link to this session (${joinLink(id)}): whoever opens it joins the same model, live`}
+      onClick={() =>
+        void navigator.clipboard
+          .writeText(joinLink(id))
+          .then(() => setCopied(true))
+          .catch(() => window.prompt('Copy this link', joinLink(id)))
+      }
+    >
+      {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy link'}
+    </button>
+  )
 }
 
 const who = (name: string | null): Record<string, string> => (name ? { 'X-User': encodeURIComponent(name) } : {})
@@ -277,8 +300,24 @@ export function Lobby() {
                   </span>
                   <span className={`lobby-state ${m.state}`}>● {stateLabel[m.state] ?? m.state}</span>
                 </div>
-                <h2>{m.title}</h2>
-                <p className="lobby-desc">{m.description}</p>
+                {m.shared ? (
+                  <>
+                    <h2>{m.shared.title}</h2>
+                    <div className="lobby-shared">
+                      <span className="lobby-shared-tag">Imported model{m.state === 'running' ? ' · live session' : ''}</span>
+                      <span className="small">
+                        {m.shared.importer ? `Made with the ${m.shared.importer} importer` : 'Made with an importer'}
+                        {m.shared.source ? ` from ${m.shared.source}` : ''}
+                      </span>
+                    </div>
+                    <p className="lobby-desc muted small lobby-sub">in “{m.title}”</p>
+                  </>
+                ) : (
+                  <>
+                    <h2>{m.title}</h2>
+                    <p className="lobby-desc">{m.description}</p>
+                  </>
+                )}
                 {m.state === 'error' && m.error && <p className="lobby-err small">{m.error}</p>}
                 {m.kept && !busy && (
                   <p className="muted small">
@@ -293,6 +332,7 @@ export function Lobby() {
                     <Users size={13} /> {m.users} {m.users === 1 ? 'person' : 'people'} here
                   </span>
                   <span style={{ flex: 1 }} />
+                  {m.shared && <CopyJoinLink id={m.id} />}
                   <button className="primary" disabled={!canStart || !!(joining && !joining.error)} onClick={() => void join(m)}>
                     {busy ? (
                       <>

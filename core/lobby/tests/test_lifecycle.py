@@ -398,6 +398,84 @@ class Lifecycle(unittest.IsolatedAsyncioTestCase):
         self.assertIn("PUPPET_MODEL=alpha/m.aird BENCHWRAP_EMPTY=None BENCHWRAP_IMPORTERS=None BENCHWRAP_DOWNLOAD=None",
                       await self.switches("alpha"))
 
+    async def add_gamma(self):
+        cat = self.mgr.s.catalog
+        cat.write_text(cat.read_text() + '[[model]]\nid = "gamma"\ntool = "papyrus"\nempty = true\n'
+                       'importers = ["eulynx"]\ndownload = true\n')
+        st = cat.stat()
+        os.utime(cat, (st.st_atime, st.st_mtime + 5))
+        self.mgr.refresh_catalog()
+
+    def imported(self, shared: bool | None = True, title="Light Signal"):
+        """What an importer and "Share in the lobby" leave in an empty session's work directory."""
+        work = self.mgr.work_dir("gamma")
+        proj = work / "import" / "LightSignal"
+        proj.mkdir(parents=True, exist_ok=True)
+        (proj / ".project").write_text("<projectDescription><name>LightSignal</name></projectDescription>")
+        st = work / "backend-state"
+        st.mkdir(exist_ok=True)
+        rec = {"current": "/LightSignal/LightSignal.di"}
+        if shared is not None:
+            rec["share"] = {"shared": shared, "title": title, "importer": "EULYNX specification",
+                            "source": "Light Signal Eu.Doc.32 v4.3 (2.A)\u0007", "by": "Ann", "at": "2026-12-06T10:00:00"}
+        (st / "session.json").write_text(json.dumps(rec))
+
+    async def test_shared_model_on_the_card(self):
+        """An empty session shares the model it made: the card shows its title, importer and source (plain text, no
+        names), only while sharing is on; the work is kept at a stop and resumed (also after a lobby restart)."""
+        await self.add_gamma()
+        await self.start("gamma")
+        self.assertIn("BENCHWRAP_LOBBY_SHARE", (await self.switches("gamma")) + "BENCHWRAP_LOBBY_SHARE")
+        desc = (await self.client.get("/lobby/api/models/gamma")).json()
+        self.assertNotIn("shared", desc)
+        self.imported(shared=False)
+        self.assertNotIn("shared", (await self.client.get("/lobby/api/models/gamma")).json())
+        self.imported(shared=True, title="Light   Signal " + "x" * 200)
+        sh = (await self.client.get("/lobby/api/models/gamma")).json()["shared"]
+        self.assertEqual(set(sh), {"title", "importer", "source", "at"})  # never who
+        self.assertTrue(sh["title"].startswith("Light Signal x") and len(sh["title"]) == 120)
+        self.assertEqual(sh["source"], "Light Signal Eu.Doc.32 v4.3 (2.A)")
+        # stop: kept (it has a project), still on the card; a join resumes it instead of starting empty
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle")
+        desc = (await self.client.get("/lobby/api/models/gamma")).json()
+        self.assertIn("kept", desc)
+        self.assertEqual(desc["shared"]["importer"], "EULYNX specification")
+        await self.mgr.shutdown()  # a lobby restart
+        self.mgr = Manager(self.mgr.s)
+        self.app.state.manager = self.mgr
+        self.assertIn("shared", self.mgr.describe(self.mgr.instances["gamma"]))
+        # a fresh start wipes the model and the card with it
+        self.mgr.instances["gamma"].fresh_next = True
+        self.assertNotIn("shared", self.mgr.describe(self.mgr.instances["gamma"]))
+
+    async def test_empty_session_resumes_its_import(self):
+        await self.add_gamma()
+        await self.start("gamma")
+        self.imported()
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle")
+        d = await self.start("gamma")
+        self.assertEqual(d["copy"], RESUMED)
+        self.assertTrue((self.mgr.work_dir("gamma") / "import" / "LightSignal" / ".project").is_file())
+        # without an import, an empty session starts empty again
+        await self.mgr.stop(self.mgr.instances["gamma"], "idle", keep=False)
+        self.assertEqual((await self.start("gamma"))["copy"], FRESH)
+        self.assertFalse((self.mgr.work_dir("gamma") / "import" / "LightSignal").exists())
+
+    async def test_upload_limit_only_on_the_import_route(self):
+        await self.start()
+        await self.switches("alpha")  # the fake backend listens (the mocked /api/status does not wait for it)
+        big = b"%PDF-" + b"x" * (3 * 1024 * 1024)
+        r = await self.client.post("/m/alpha/api/importers/eulynx/jobs?file=pdf", content=big,
+                                   headers={"content-type": "application/pdf"})
+        self.assertEqual(r.status_code, 200, r.text)
+        r = await self.client.post("/m/alpha/api/set", content=big, headers={"content-type": "application/json"})
+        self.assertEqual(r.status_code, 413)
+        self.mgr.s.upload_limit = 1024 * 1024
+        r = await self.client.post("/m/alpha/api/importers/eulynx/jobs?file=pdf", content=big,
+                                   headers={"content-type": "application/pdf"})
+        self.assertEqual(r.status_code, 413)
+        self.assertIn("1 MB", r.json()["error"])
+
 
 class CatalogKeys(unittest.TestCase):
     def load(self, text: str):

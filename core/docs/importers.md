@@ -29,6 +29,11 @@ without one, or without the switch below, the UI shows nothing of this.
 | `BENCHWRAP_IMPORT_HISTORY=0` | do not give an imported project a git history (by default it gets one, so the historian commits its changes) |
 | `BENCHWRAP_IMPORT_WORK` | where scratch directories and uploads go (default: the system's temporary directory) |
 | `BENCHWRAP_IMPORT_KEEP_WORK=1` | keep a job's scratch directory (debugging) |
+| `BENCHWRAP_LOBBY_SHARE=1` | offer "Share in the lobby" (the lobby sets it for catalog entries with `share`) |
+
+The models an importer made are recorded in the backend's state directory (`session.json`): a backend of an empty
+session that starts again on the same work directory (the lobby's resume) imports them into the puppet again and
+opens the last one before `/api/status` says ok.
 
 Where the project goes: the backend's import directory, `PUPPET_IMPORT_DIR` (default: next to `PUPPET_MODEL_DIR`,
 `<its parent>/import`), which the puppet sees as `PUPPET_IMPORT_DIR_CONTAINER` (default `/models/import`). The lobby's
@@ -149,6 +154,7 @@ browser groups the events by phase (`run`, `open`, `post`).
 | `cancelled()`, `check()` | whether the job was cancelled; `check()` raises then |
 | `free_project_name(base)` | `base`, or `base-2` …: an Eclipse project name not used in the workspace (a workspace cannot hold two projects of one name). Use it for the `.project`'s name. |
 | `state` | a dict of the importer's own, from `run()` to `post_open()` |
+| `meta` | what the session may show about the model, set in `run()`: `title` (e.g. the document's subject), `source` (the document); offered for "Share in the lobby" (`core/docs/lobby.md`) |
 | `user`, `tool` | who started the job (their name, may be `None`), the tool |
 | `puppet` | `post_open()` only: the puppet's HTTP API for the new model, below |
 | `model`, `project_dir` | `post_open()` only: the model handle (`/Blocks/Blocks.di`) and the project's directory on the backend's side |
@@ -176,9 +182,10 @@ in it when the source asks for attribution: it travels with the project, into "D
 | `GET /api/importers/job` | `{job}`: the current or last job |
 | `POST /api/importers/job/cancel` | cancel the running job |
 | `GET /api/model/download` | the open model's project as a zip (`BENCHWRAP_DOWNLOAD`) |
+| `GET /api/share`, `POST /api/share` | "Share in the lobby" (`BENCHWRAP_LOBBY_SHARE`, set by the lobby): `{available, shared, title?, source?, importer?, at?, suggested}`; POST `{shared, title?}`, broadcast as `{"type": "share"}` |
 
 A job: `{id, importer, label, user, state: running | opening | post | done | failed | cancelled, events, error, model,
-project, started, finished}`. Every change of it is broadcast on `/api/events` as `{"type": "import", "job": …}`, so
+project, meta, started, finished}`. Every change of it is broadcast on `/api/events` as `{"type": "import", "job": …}`, so
 everyone in the session sees the same progress; switching to the new model is the usual `model` event.
 
 ## Download model
