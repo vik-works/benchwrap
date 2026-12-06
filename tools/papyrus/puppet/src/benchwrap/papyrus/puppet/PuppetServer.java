@@ -237,7 +237,8 @@ final class PuppetServer implements Tool {
       }
       return Ui.call(() -> EditOps.dropRoute(r.model(), r.req("uid"),
           r.q.containsKey("target") ? r.q.get("target") : r.q.get("into"),
-          r.q.containsKey("id") ? r.req("id") : r.req("elements"), Server.intParam(r.q, "x", 40), Server.intParam(r.q, "y", 40)));
+          r.q.containsKey("id") ? r.req("id") : r.req("elements"), Server.intParam(r.q, "x", 40), Server.intParam(r.q, "y", 40),
+          r.q.get("classes")));
     });
   }
 }
