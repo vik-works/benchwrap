@@ -300,6 +300,28 @@ function Workbench() {
     }
   }, [selectedId, propsVersion, canBrowse])
 
+  /**
+   * Re-read the diagram list. With dropGone, a diagram shown here that is no longer in it (deleted, or the model was
+   * reopened without it) is closed instead of being asked for again and again.
+   */
+  const refreshDiagrams = useCallback(
+    (dropGone: boolean) => {
+      api
+        .diagrams()
+        .then((ds) => {
+          setDiagrams(ds)
+          setDiagramsLoaded(true)
+          const d = diagramRef.current
+          if (dropGone && d && !ds.some((x) => x.uid === d)) {
+            setDiagram(null)
+            showToast('The diagram you had open no longer exists')
+          }
+        })
+        .catch(() => {})
+    },
+    [showToast],
+  )
+
   // multiplayer M1: the puppet's change feed. Every committed operation (from any tab or user) arrives here once;
   // re-render the open diagram if it is affected, refresh properties of a touched selection, reload tree levels.
   const diagramRef = useRef(diagram)
@@ -429,20 +451,30 @@ function Workbench() {
       setLive({ ok: true, last: e })
       if (e.type === 'reset') {
         resourcesSoon()
+        refreshDiagrams(true) // the model may have been reopened: diagrams made since its last save are gone
         setVersion((v) => v + 1)
         setPropsVersion((v) => v + 1)
         setTreeRefresh((r) => ({ ids: null, token: (r?.token ?? 0) + 1 }))
         return
       }
-      if (e.route && toolRef.current.diagramListRoutes.includes(e.route)) api.diagrams().then(setDiagrams).catch(() => {})
+      // the diagram list: after the tool's list routes, and whenever an entry names a diagram the list does not have
+      // (made by a script or someone else, brought back by an undo)
+      if ((e.route && toolRef.current.diagramListRoutes.includes(e.route)) || e.diagrams.some((u) => !diagramsRef.current.some((x) => x.uid === u))) {
+        refreshDiagrams(false)
+      }
       const touched = Object.keys(e.objects)
       const d = diagramRef.current
       // Our own diagram-editor operations (ELK, moves, tools, undo, …) already re-render after their response; anything
       // else of ours (a rename in Properties, a tree menu or delete, …) must re-render from the feed like anyone's.
       const ownDiagramOp = e.client === clientId && !!e.route && EDITOR_ROUTES.has(e.route)
       if (d && !ownDiagramOp && (e.diagrams.includes(d) || touched.some((id) => diagramIds.current.has(id)))) {
-        window.clearTimeout(rerender.current)
-        rerender.current = window.setTimeout(() => setVersion((v) => v + 1), 120)
+        // at most one re-render per 120 ms, also while entries keep coming (a debounce would wait for a script to stop)
+        if (rerender.current === undefined) {
+          rerender.current = window.setTimeout(() => {
+            rerender.current = undefined
+            setVersion((v) => v + 1)
+          }, 120)
+        }
       }
       if (selectedRef.current && touched.includes(selectedRef.current)) setPropsVersion((v) => v + 1)
       if (e.treeParents.length) setTreeRefresh((r) => ({ ids: e.treeParents, token: (r?.token ?? 0) + 1 }))
@@ -454,7 +486,7 @@ function Workbench() {
       window.clearTimeout(timer)
       es?.close()
     }
-  }, [resourcesSoon])
+  }, [resourcesSoon, refreshDiagrams])
 
   // presence: tell the others where we are (on every move) and that we are still here (heartbeat)
   useEffect(() => {
@@ -1030,6 +1062,7 @@ function Workbench() {
             cursors={peerCursors}
             onCursor={sendCursor}
             onSeen={setSeen}
+            onLoadError={() => refreshDiagrams(true)}
             onLoaded={({ ms, elements, ids }) => (diagramIds.current = ids) && setLog((l) => (l && !l.startsWith('rendered') ? l : `rendered in ${ms} ms · ${elements} elements`))}
           />
         ) : !status ? (
