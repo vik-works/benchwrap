@@ -73,12 +73,13 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `POST /menuRun?where&target[&uid]` body `{path:[label,…], value?}` | `{changed, created:[id], selection:[id], text:null, interactions}`; only items of mode `run`, `rename` (`value` = the new name) and `newDiagram` (`value` = optional name) run here |
 | `GET /stmTexts?id` | a state machine Transition's or State's texts with their references, and the names usable in them (feature `stmTexts`, see "State machine texts" below) |
 | `POST /stmTexts?id` body `{trigger?, guard?, effect?, entry?, do?, exit?}` | edits those texts in one undo step; answers like `GET` (without `candidates`) plus `changed:[part]`, `noop`, `ms` |
+| `POST /sequenceViews?uid` body `{elements:[id…], classes?:{id:[cssClass…]}, nodes?, edges?, labels?}` | shows an Interaction's existing lifelines, fragments, operands, interaction uses, comments, constraints and messages on its sequence diagram, then places them like `/layout` (keys: element ids, `"<id>:<viewType>"` for a child view or label); `{views:{id: viewUid}, shown, refused:{id: reason}, layout, ms, interactions}` (feature `sequenceViews`, see "Sequence diagrams" below) |
 | `GET /stack` | debug: the undo history with the route that pushed each operation |
 | `GET /resources` | the model as a federation of files: `{model, resources:[{uri, path, name, kind, readOnly, dirty, roots:[{id,name,type,icon}], rootCount, parent?}]}`; `kind` = `model` (the .di's .uml), `fragment` (a controlled package, `parent` = the file it was controlled from), `import` (another workspace .uml the model references; `parent` = its model for a fragment of an import), `profile`, `library` (pathmap/plugin), `diagrams` (.notation/.di, `parent` = their .uml); `readOnly` = the editing domain's answer (Papyrus' read-only handlers) |
 | `POST /sample?dir[&name][&federation=false]` | builds the SysML demo model (spike route); unless `federation=false`, also (idempotently, also on an existing model) a package `Interfaces`, a package `Subsystems` controlled into `Subsystems.uml/.notation/.di`, and a second root model `Fleet` in the project that imports `Interfaces` and types a part by `Vehicle` |
 
 `features` advertised: `tree, object, search, diagrams, svg, set, undo, changes, move, delete, creatable,
-createDiagram, drop, palette, resources, notation, layout, route, menus, stmTexts`.
+createDiagram, drop, palette, resources, notation, layout, route, menus, stmTexts, sequenceViews`.
 
 ### Context menu (`menus`)
 
@@ -266,6 +267,54 @@ colours"). One route, by method (the only one here that looks at it): `GET` read
 - Change feed: a change inside a Transition's or State's texts (guard, effect, triggers, entry/do/exit, their
   annotations) also lists that Transition or State in `objects` (feature: the part's containment, e.g. `ownedRule`),
   so its version moves and a diagram showing it re-renders.
+
+### Sequence diagrams (`sequenceViews`, `SequenceOps`)
+
+Papyrus' GMF sequence diagram ("SysML 1.6 Sequence Diagram", `org.eclipse.papyrus.uml.diagram.sequence` 7.3; not the
+Sirius one) for an Interaction whose lifelines, messages and fragments are already in the model (an importer wrote
+them). Probed headless, as of Papyrus 7.1:
+
+- `/createDiagram` on an Interaction works: the frame (`Interaction_Shape` with its `Interaction_SubfragmentCompartment`),
+  nothing inside.
+- `/drop` of a Lifeline, Message, CombinedFragment or InteractionUse is refused, on the frame and on the background.
+  `CInteractionInteractionCompartmentEditPart` (7.1, bug 582412, meant to stop operands being dragged) replaces the
+  compartment's drop policy (`CustomDiagramDragDropEditPolicy`, which knows lifelines and messages) by a plain GMF
+  `DragDropEditPolicy`, so a model element dragged onto the frame finds no command; the diagram background's policy
+  has no visual id for a lifeline outside a frame. This is Papyrus, not the headless session: the desktop editor has
+  the same edit parts.
+- Palette tools (`/tool` with `…sequence.Lifeline`, `…MessageAsync`) would create new model elements, not show the
+  existing ones.
+
+`/sequenceViews` therefore makes the views itself, the way Papyrus' view providers make them: `ViewService.createNode`
+with the visual id that Papyrus' `UMLVisualIDRegistry` gives for the container and the element (so labels,
+compartments and styles are those of a drop or a tool), in the owner's compartment first, else in the owner's shape
+(a lifeline, combined fragment, interaction use, comment or constraint into the Interaction's compartment, an operand
+into its fragment's compartment, a nested fragment into its operand's shape); a message is a
+`ViewService.createEdge` on the diagram with the visual id `getLinkWithClassVisualID` gives for its sort
+(`Message_AsynchEdge` …), from the lifeline its send event covers to the one its receive event covers. Papyrus'
+generated view provider accepts an edge only when the semantic adapter also adapts to its `IElementType` (as GMF's
+connection creation hands it over), so the adapter gives both. Elements already shown are left alone. `classes`
+adds Papyrus' "CSS class" style (`cssClass`) to a new view for the project's style sheet. One undo step for the
+views; then `nodes`/`edges`/`labels` go through `LayoutOps` (`/layout`'s phases and coordinates) with the element ids
+replaced by the new views (a second step). Then, as drawn:
+
+- Lifelines: `Lifeline_Shape` bounds = header box down to the end of the dashed line; the name is Papyrus'
+  `LifelineCustomParsers`: `<represents name> : <type>` (no mask applies: Papyrus 7.1 ships a `LifelineLabelEditPolicy`
+  but installs it nowhere, and the parser ignores masks anyway). The header is a plain box; actors get no stick man.
+- Messages: `edges` with two points at the same height on the lifelines' centre lines give straight horizontal
+  messages at that height (anchors `(x, y/height)` relative to the lifeline figure); Papyrus' grid policies leave them
+  there. The name label ("  Name()" for a signal: `SignalUtil` always appends the parentheses) moves with `labels`
+  (`"<message>:Message_AsynchNameLabel"`). Arrow heads come from the CSS theme, which styles only `asynchCall`,
+  `synchCall`, `reply`, create and delete: an `asynchSignal` message has none unless the project's style sheet says
+  `SequenceDiagram Message[messageSort="asynchSignal"] { targetDecoration: open_arrow; }`.
+- Combined fragments: the operands are stacked in the fragment's compartment under a header band of 15 px, by their
+  heights only (an operand's own y is ignored): give the first operand the top `fragment top + 15`. The fragment draws
+  a dashed line above every operand, the first one too (just under the header), a few pixels past its right side;
+  neither the operand's `lineColor` nor `displayBorder` changes it. The guard is a child node
+  (`"<operand>:InteractionOperand_Guard"` in `nodes`), drawn in the SVG export's default font.
+- Interaction uses (`InteractionUse_Shape`), comments and constraints (pre-/postconditions) are plain nodes.
+- Not available: execution specifications for messages that have none in the model, the system boundary of other
+  tools, time constraints on lifelines (not tried: no model at hand had them).
 
 ### Change feed
 
