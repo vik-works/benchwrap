@@ -276,7 +276,7 @@ export function DiagramEditor(props: Props) {
       }
       if (r.created?.length) onSelect(r.created[0])
       else if (path[0].startsWith('Show Related') && r.selection.length) onSelect(r.selection[0])
-      return describeRun(path, r)
+      return describeRun(path, r, toolInfo.name)
     })
   }
 
@@ -497,6 +497,7 @@ export function DiagramEditor(props: Props) {
                 ]
               : undefined
           }
+          toolName={toolInfo.name}
           onPick={onMenuPick}
           onClose={() => setMenu(null)}
         />

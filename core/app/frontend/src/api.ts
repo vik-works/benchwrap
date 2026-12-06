@@ -287,15 +287,16 @@ export type ScenarioOutline = {
 }
 
 /**
- * One item of Capella's own context menu (read from the real widgets). mode: what the browser does with it:
- * run / copy: fired in Capella as is; delete / deleteFromDiagram / select / newDiagram: the browser's own flow;
- * sub: a submenu; desktop: opens a Capella dialog or view, needs a desktop session.
+ * One item of the tool's own context menu (Capella: read from the real widgets; Papyrus: the model explorer's menu,
+ * built from the same services). mode: what the browser does with it: run / copy: fired in the tool as is;
+ * delete / deleteFromDiagram / select / newDiagram: the browser's own flow; rename: the browser asks for the name and
+ * runs the item with it; sub: a submenu; desktop: opens a dialog or view of the tool, needs a desktop session.
  */
 export type ToolMenuItem = {
   sep?: true
   label: string
   enabled: boolean
-  mode: 'run' | 'copy' | 'delete' | 'deleteFromDiagram' | 'select' | 'newDiagram' | 'sub' | 'desktop'
+  mode: 'run' | 'copy' | 'delete' | 'deleteFromDiagram' | 'select' | 'newDiagram' | 'rename' | 'sub' | 'desktop'
   checked?: boolean
   /** Capella's image for the item, served at /api/icon/<key> */
   icon?: string | null
@@ -544,8 +545,9 @@ export const api = {
     if (t.where === 'diagram') q.set('diagram', t.diagram)
     return apiFetch(`/api/menu?${q}`, { headers: who() }).then(json<{ ms: number; items: ToolMenuItem[] }>)
   },
-  menuRun: (t: MenuTarget, path: string[]) =>
-    post<MenuRunResult>('/api/menu/run', { ...t, targetId: t.where === 'tree' ? t.target : t.targetId, path }),
+  /** value: what the item needs from the user (mode rename: the new name) */
+  menuRun: (t: MenuTarget, path: string[], value?: string) =>
+    post<MenuRunResult>('/api/menu/run', { ...t, targetId: t.where === 'tree' ? t.target : t.targetId, path, ...(value !== undefined ? { value } : {}) }),
   deleteElement: (id: string) => post<{ executed: boolean; interactions?: Interaction[] }>(`/api/element/${encodeURIComponent(id)}/delete`, {}),
   tableCell: (uid: string, body: { line: string; column: string; value: string }) => post<{ executed: boolean }>(`/api/table/${encodeURIComponent(uid)}/cell`, body),
   filters: (uid: string) => apiFetch(`/api/diagram/${encodeURIComponent(uid)}/filters`).then(json<DiagramFilterState>),
