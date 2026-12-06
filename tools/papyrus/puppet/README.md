@@ -55,7 +55,10 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `POST /set` body `{id, feature, value, baseVersion?, force?}` | `{id, feature, value, version, ms, interactions}`; 409 `{error:"conflict", conflict:{id, feature, baseVersion, version, value, by, route}}` |
 | `POST /deleteElement?id` | `{executed, interactions}` (Papyrus edit service `DestroyElementRequest`; views go with it) |
 | `POST /delete?uid&element[&fromModel=false]` | ToolResult `{op, commandLabel, undoLabel, executed, noop, ms, added, removed, semanticDelta, dirty, interactions}` |
-| `POST /move?uid` body `{nodes:{viewUid:{x,y,w?,h?}}}` (absolute) | `{nodes, shifted:[], edges:0, portsSnapped:0, labelsMoved:0, unknown, ms, dirty, applied, pinned:[], interactions}` |
+| `POST /move?uid` body `{nodes:{viewUid:{x,y,w?,h?}}}` (absolute) | as `/layout` (nodes only) + `pinned:[]`; regions follow their state (see Layout) |
+| `GET /notation?uid` | `{diagram, uid, nodes:[{uid, kind: node\|port, name, visible, targetId, targetType, type, viewType, parent, border, abs[4], notation[4], frame[2]}], edges:[{uid, kind, name, targetId, targetType, viewType, source, target, routing, sourceAnchor, targetAnchor, bendpoints[[sx,sy,tx,ty]], points}], labels:[{id:"<owner>:<viewType>", uid, owner, viewType, text, offset[2], abs[4], width?}]}`; `abs`/`points` = drawn, absolute (svgmap box + `origin`); `notation` = stored Bounds (relative); `frame` = absolute origin of the Bounds' coordinate system |
+| `POST /layout?uid` body `{nodes:{viewUid:{x,y,w?,h?}}, edges:{edgeUid:{points \| bendpoints, source?, target?, routing?}}, labels:{labelId:{x?,y?,w?}}}` (absolute) | `{nodes, shifted:[], edges, portsSnapped:0, labelsMoved, unknown, ms, dirty, applied:{edges:[{uid, points, routing}], labels:[{id, uid, abs, text}]}, regions, corrected?, interactions}` |
+| `POST /route?uid`, `POST /autoRoute?uid` | body and answer as `/layout`; `/autoRoute` is auxiliary: undone together with the request before it |
 | `POST /undo` | `{undone, label, housekeeping, operations, interactions}` |
 | `POST /undoMine` | `{undone, seq, how: stack\|inverse, reason?, result?\|sets?}` (Capella's rules) |
 | `GET /changes?since&timeoutMs` | `{seq, reset, entries}`; entry as Capella plus `model` and `op` (below) |
@@ -73,7 +76,7 @@ entry = one undo step. Errors: `{error, trace, interactions}` with 400 (bad para
 | `POST /sample?dir[&name][&federation=false]` | builds the SysML demo model (spike route); unless `federation=false`, also (idempotently, also on an existing model) a package `Interfaces`, a package `Subsystems` controlled into `Subsystems.uml/.notation/.di`, and a second root model `Fleet` in the project that imports `Interfaces` and types a part by `Vehicle` |
 
 `features` advertised: `tree, object, search, diagrams, svg, set, undo, changes, move, delete, creatable,
-createDiagram, drop, palette, resources, menus`.
+createDiagram, drop, palette, resources, notation, layout, route, menus`.
 
 ### Context menu (`menus`)
 
@@ -110,6 +113,58 @@ an element of a read-only file (an import, a profile, a library) answer **403** 
 {id, resource, kind}, trace, interactions}` before anything runs. Element lookup falls back from workspace files to
 profiles and libraries (ids there are their own xmi:ids, e.g. `SysML`).
 
+### Layout (`LayoutOps`)
+
+`/layout`, `/route`, `/autoRoute` and `/move` write absolute diagram coordinates (the SVG's coordinates plus svgmap's
+`origin`, the same as `/notation`'s `abs`) into the GMF notation. Phases, each a command on the model's stack, the
+request one undo step: nodes (parents before children), edges (against the boxes as drawn after the nodes), label
+widths, label positions (against the edges as drawn).
+
+- **Nodes**: Bounds are relative to the frame their parent figure gives them (compartment origins, insets): measured on
+  the live figures (`abs - Bounds`), carried along when the parent moves in the same request. `w`/`h` absent = keep,
+  -1 = auto size.
+- **Edges**: `points` is the whole polyline, first and last point on the source and target boxes (Capella's
+  contract); or `bendpoints` (interior points) with optional `source`/`target` end points, else each end is put on
+  the box straight across from its neighbour (the box centre if none is level with it). End points on an orthogonal
+  segment are moved onto the facing side. Written as `RelativeBendpoints` (each point relative to the first and the
+  last point, every point including the ends, as GMF stores them), `IdentityAnchor`s `(fx,fy)` relative to the
+  anchors' owner figures (measured, they can be a pixel off the drawn shape; aimed 0.1 px past the point because GMF
+  truncates), and `routing` on the edge's `RoutingStyle` (the `Connector` itself; Papyrus' CSS notation marks a set
+  value as forced). Accepted: `rectilinear` (`orthogonal`, `manhattan`), `oblique` (`straight`, `manual`), `tree`.
+  `applied.edges` is what GMF then draws.
+- **Labels**: id `"<owner uid>:<viewType>"` (e.g. `<edge>:Transition_GuardLabel`, as `/notation` lists them) or the
+  label view's uid. `x, y` = the drawn label's top-left. Edge labels: the `Location` offset is solved with Papyrus'
+  own `PapyrusLabelHelper.offsetFromRelativeCoordinate` against the locator's reference point (what Papyrus' label
+  drag policy does, incl. the text-alignment shift), with one settle pass; node labels: plain translation.
+  `w` = wrap width (only `Transition_GuardLabel`; `null` or 0 removes it): stored as the annotation of DB InfraGO's
+  EULYNX Papyrus plugin (source `com.eulynx.papyrus.statemachine.labels.labelWidth`, detail `width`), shown by
+  `WrapGuardLabelEditPart` (registered for `Transition_GuardLabel` with priority Highest), which breaks the displayed
+  text at the same token boundaries as that plugin (whitespace, `&& || == != := <= >=`, brackets, dots, commas; a
+  longer unbreakable token stays wider). The guard text is never changed. A notation label width would not do:
+  Papyrus places edge labels with a non-resizable locator (size = preferred size).
+- **State machines**: a State/StateMachine shape is a name-label zone over a region compartment, and Papyrus'
+  `CustomStateNameEditPart.refreshVisuals` (and `CustomStateMachineNameEditPart`) re-imposes `shape height = label
+  zone + compartment height` on every refresh, with an unprotected resize outside the command stack. A resize here
+  writes what Papyrus' `CustomStateResizeCommand` writes (name label width/height, compartment y/width/height), with
+  the label-zone height measured the way that edit part measures it (compartment figure top − shape top + 1) on the
+  figure laid out at the new size, so the invariant holds and nothing is rewritten afterwards (`corrected` lists
+  shapes where it still disagreed and was put back). The **regions follow**: one region fills the compartment (at
+  0,0, as Papyrus' editor normalises on opening); several keep their relative split (proportional to their drawn
+  boxes, sides that touch the compartment stay on it). A Region view given in the same request wins; Papyrus' region
+  zones (`RegionAnnotationKey`/`RegionZoneKey`, T/B/L/R cuts, read by its interactive region resize) are recomputed
+  from the bounds.
+- **Why states shrank after a later drop** (before this, `/move` was a bare `SetBoundsCommand` on the shape): the
+  compartment kept its old height (0 after a drop of a simple state), so the name edit part's next refresh made the
+  label zone fit and set `compartment = height − label zone` (negative), and the refresh after that, typically from
+  the next drop, set `height = label zone + compartment`, e.g. 36 + (−86) = −50, drawn at the 10 px minimum.
+- **Region views under the State shape**: GMF's drop policy wraps the drop between `ToggleCanonicalModeCommand`s.
+  Turning canonical mode back on makes Papyrus' canonical edit policy sync the new State's semantic children
+  (Papyrus' `StateSemanticConnectionsStrategy`: every owned element). That sync is what adds the entry/exit/do
+  labels, but it also put one Region view per region directly under the State_Shape. Those views were outside the
+  region compartment, zero size at (−10,−10), and came back when deleted. Content dropped "into the region" by
+  element id could land in them and vanish. `StateChildrenStrategy` (priority 100 for `StateEditPart`) leaves
+  Regions to the region compartment.
+
 ### Change feed
 
 Entries carry every Capella field (`seq, time, aird, route, user, client, objects, treeParents, diagrams, details,
@@ -126,7 +181,9 @@ changes map to their diagram's uid. Read-only routes are not published.
 - `/svgmap`: `semanticId` = `targetId` (a SysML part is a model element of its own; Capella maps Part → type).
 - ToolResult `added[].kind` is `node`/`edge` (Capella: the Sirius EClass, `DNode…`/`DEdge`); see the report about
   DiagramEditor.tsx:130.
-- `/move`: no pinning (Papyrus has none), so `pinned` is always `[]`; edges are re-anchored by GMF, not by the request.
+- `/move`, `/layout`: no pinning (Papyrus has none), so `pinned` is always `[]` and `shifted` is `[]` (containers are
+  not grown or siblings pushed aside as in Capella); `portsSnapped` is 0. Edges not in the request are re-anchored
+  by GMF.
 - `/drop`: only model elements (`id`); moving an existing view into another container (`element=`) is refused (400).
 - `/dropTargets`: for a model element (`id`), the background (`""`) and the shapes where Papyrus' drop would show it
   (its owner's shape, or a part typed by its owner), asked of the edit parts without executing; drops Papyrus accepts
@@ -135,7 +192,7 @@ changes map to their diagram's uid. Read-only routes are not published.
   does nothing (the response lists the dialog in `interactions`). Create the property with `/create` and drop it.
 - `/menu`, `/menuRun`: not the real SWT menu (see "Context menu"); `checked` is never set and there is no
   `desktop` item.
-- Not implemented: `/notation`, `/layout`, `/route`, `/autoRoute`, `/pin`, `/toolTargets`,
+- Not implemented: `/pin`, `/toolTargets`,
   `/reconnect*`, `/directEdit`, notes, `/filters`, `/treeFilters`, `/file`, and the Capella-only routes.
 
 ## Internal or fragile touchpoints
@@ -162,6 +219,16 @@ changes map to their diagram's uid. Read-only routes are not published.
   start command to its `ICommandProxy`.
 - `ViewPrototype.instantiateOn` returns false even on success in 7.1, so the new diagram is found by comparison.
 - `-Dpuppet.debugTx=true` logs every transaction's notifications.
+- Layout (state machine diagram internals, `org.eclipse.papyrus.uml.diagram.statemachine`): `StateEditPart` /
+  `StateMachineEditPart.getPrimaryShape()` and their compartment and name-label figures (label-zone measurement),
+  the visual ids `*_NameLabel`, `*_RegionCompartment`, `Region_Shape`, `Transition_GuardLabel`, the region zone
+  annotation keys, `CustomTransitionGuardEditPart` (subclassed), `StateSemanticConnectionsStrategy` (subclassed,
+  canonical strategy extension point of `org.eclipse.papyrus.infra.gmfdiag.canonical`),
+  `PapyrusLabelEditPart.getPapyrusLabelLocator()` and `PapyrusLabelHelper` (infra.gmfdiag.common), GMF's internal
+  `ForestRouter`/`OrthogonalRouter` classes (to report the drawn routing).
+- The wrap-width annotation is the EULYNX plugin's (`com.eulynx.papyrus.statemachine.labels.labelWidth`/`width`);
+  with that plugin installed in the same runtime both edit part providers claim `Transition_GuardLabel` at priority
+  Highest and render the same.
 - Control mode: `ControlModeManager.getInstance().getControlCommand(new ControlModeRequest(domain, package, uri))`
   (`org.eclipse.papyrus.infra.services.controlmode`, public), no dialog; only the sample uses it.
 - Fragment and import classification is generic EMF (a resource root's `eContainer()` in another resource); the

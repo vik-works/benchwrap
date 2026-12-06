@@ -66,7 +66,7 @@ Legend:
 | `/diagrams` | GET | – | `[{uid, name, kind, diagram:bool, loaded, targetId, icon}]` (`diagram:false` = table) | `/api/diagrams` → App/DiagramList; historian names main.py:752 | RO | GS | `DRepresentationDescriptor`s |
 | `/svg` | GET | `uid` | `image/svg+xml` (export, cropped, no scaling) | `/api/diagram/{uid}/svg` → DiagramView | RO | GS | `DialectUIManager.export` (ModelService.java:169-187) |
 | `/svgmap` | GET | `uid` | `{width, height, origin:[x,y], elements:[MapElement]}` (§2.8) | `/api/diagram/{uid}/map` → DiagramView hit-testing | RO | GS | GMF figures + Sirius `DDiagramElement` uids; Part→type (LayoutOps.java:291) is Capella |
-| `/notation` | GET | `uid` | `{diagram, uid, nodes:[{uid,kind,mapping,name,visible,targetId,targetType,viewType,parent,border,pinned?,notation[4],abs[4],frame}], edges:[{uid,…,source,target,routing,sourceAnchor,targetAnchor,bendpoints,points}], labels:[{id:"<owner>:<viewType>",owner,viewType,text,offset,abs}]}` | backend only: elk main.py:162, auto_route :327, route_all :349 | RO | GS | GMF notation + Sirius uids/mappings |
+| `/notation` | GET | `uid` | `{diagram, uid, nodes:[{uid,kind,mapping,name,visible,targetId,targetType,viewType,parent,border,pinned?,notation[4],abs[4],frame}], edges:[{uid,…,source,target,routing,sourceAnchor,targetAnchor,bendpoints,points}], labels:[{id:"<owner>:<viewType>",owner,viewType,text,offset,abs}]}`. Papyrus: same shape without `mapping`/`pinned`; `targetType` = metaclass, `routing` = what the figure draws (`oblique`\|`rectilinear`\|`tree`), labels add `uid` (the label view) and `width` (wrap width, if set) | backend only: elk main.py:162, auto_route :327, route_all :349 | RO | GS | GMF notation + Sirius uids/mappings |
 | `/elements` | GET | `uid` | `[{uid, kind (Sirius EClass), mapping, name, visible, targetId, targetType, parent, source?, target?, gmf}]` | agent `current_diagram` agent.py:200; scripts | RO | GS | Sirius `DDiagramElement` dump (debug-grade) |
 | `/scenario` | GET | `uid` | `{id,name,kind,diagram,precondition,postcondition,lifelines[],rows[],messages,unmapped[]}` | `/api/diagram/{uid}/scenario` → ScenarioOutline | RO | C | Capella `Scenario` |
 | `/table` | GET | `uid` | `{uid,name,kind: cross\|edition,description,headerWidth,editableCells,hint,columns[],lines[{…,cells[]}]}` | `/api/table/{uid}` → TableView | RO | C | Sirius tables (Capella matrices) |
@@ -85,7 +85,7 @@ Legend:
 | `/delete` | POST | `uid, element` (view uid), `fromModel=true`, `via?`, `dialogs?` | ToolResult | `/api/diagram/{uid}/delete` main.py:407 → Delete dialog | W | GS | Sirius hide; model delete via Capella `CapellaDeleteCommand` |
 | `/directEdit` | POST | `uid, element, text` | ToolResult | `/api/diagram/{uid}/rename` main.py:397 → F2 | W | GS | Sirius direct-edit tool |
 | `/move` | POST | `uid`, body `{nodes:{uid:{x,y,w?,h?}}}` (abs) | layout result + `pinned` (moved boxes get pinned) | `/api/diagram/{uid}/move` main.py:313 (+auto_route) → drag/resize | W | GS | GMF Bounds + Sirius pin |
-| `/layout` | POST | `uid`, body `{nodes:{uid:{x,y,w?,h?}}, edges:{uid:{points}}, labels:{id:{x,y}}}` (abs) | `{nodes, shifted[], edges, portsSnapped, labelsMoved, unknown[], ms, dirty, applied:{edges}, interactions}` | `/api/diagram/{uid}/elk` main.py:170 → ELK button | W | GS | GMF Bounds/bendpoints/anchors, Sirius uids |
+| `/layout` | POST | `uid`, body `{nodes:{uid:{x,y,w?,h?}}, edges:{uid:{points}}, labels:{id:{x,y}}}` (abs; `points` = the whole polyline, first/last on the boxes). Papyrus also takes per edge `routing` (`rectilinear`\|`oblique`\|`tree`; `manhattan`/`straight` accepted) and, instead of `points`, `bendpoints` (interior) with optional `source`/`target` end points (else computed on the boxes); per label `w` (wrap width, transition guard labels) and the label view's own uid as id | `{nodes, shifted[], edges, portsSnapped, labelsMoved, unknown[], ms, dirty, applied:{edges}, interactions}`; Papyrus adds `applied.labels`, `regions` (region views that followed their state), `corrected?` | `/api/diagram/{uid}/elk` main.py:170 → ELK button | W | GS | GMF Bounds/bendpoints/anchors, Sirius uids |
 | `/route` | POST | `uid`, body `{edges:{uid:{points}}}` | as `/layout` | `/api/diagram/{uid}/route` main.py:351 → Route button | W | GS | = `/layout` |
 | `/autoRoute` | POST | as `/route` | as `/layout` | backend `auto_route` main.py:338 after tool/move/drop/reconnect | W (auxiliary: undone with the preceding op, ChangeFeed.java:106) | GS | = `/layout` |
 | `/pin` | POST | `uid, elements` (csv view uids), `pinned=true` | `{changed, pinned}` | `/api/diagram/{uid}/pin` → pin badge, Unpin all | W | GS | Sirius arrange constraints |
@@ -410,7 +410,7 @@ Inside the puppet, these Capella bindings carry over into anything copied as a t
 
 **Next tier**:
 - palette editing: `/palette`, `/toolTargets`, `/tool`, `/directEdit`
-- layout: `/notation`, `/layout`, `/route`, `/autoRoute`
+- layout: `/notation`, `/layout`, `/route`, `/autoRoute` (Papyrus: implemented, tools/papyrus/puppet/README.md "Layout")
 - the remaining items:
   - `/pin`
   - `/drop*` and `/reconnect*`

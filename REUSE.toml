@@ -69,3 +69,13 @@ SPDX-License-Identifier = "MIT"
 path = "core/docs/media/benchwrap-demo.gif"
 SPDX-FileCopyrightText = ["2026 vikworks UG (haftungsbeschränkt)", "Eclipse Capella contributors (the sample model and icons shown)"]
 SPDX-License-Identifier = "Apache-2.0 AND EPL-2.0"
+
+# The Papyrus puppet's transition label with a stored wrap width: adapted from DB InfraGO's EULYNX Papyrus plugin
+# (https://github.com/dbinfrago/eulynx-papyrus-plugin,
+# src/com/eulynx/papyrus/specification/statemachine/width/WidthAwareTransitionGuardEditPart.java, Apache-2.0);
+# the file says what was changed. NOTICE credits it.
+[[annotations]]
+path = "tools/papyrus/puppet/src/benchwrap/papyrus/puppet/WrapGuardLabelEditPart.java"
+precedence = "override"
+SPDX-FileCopyrightText = ["Copyright DB InfraGO AG and contributors", "2026 vikworks UG (haftungsbeschränkt)"]
+SPDX-License-Identifier = "Apache-2.0"
