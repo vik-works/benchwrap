@@ -22,7 +22,8 @@ The lobby is prefix-agnostic: it serves at its root, and a proxy in front strips
 | Path | |
 |---|---|
 | `GET /`, `GET /m/<id>/…` | the built SPA (`BENCHWRAP_DIST`, `index.html` for any non-file path); its files at `/<file>` and `/m/<id>/<file>`; a placeholder page without a build |
-| `GET /lobby/api/models[/<id>]` | `{enabled, capacity:{running,max}, models:[{id,title,tool,description,state,users,startedAt?,error?,copy?,idleStopIn?,kept?,shared?}]}`; state = stopped, starting, running, stopping, error; `copy` (running) = fresh \| resumed; `idleStopIn` = seconds to an idle stop, only within `BENCHWRAP_IDLE_WARN` of it; `kept:{stoppedAt,until}` = a stopped instance's work that the next join resumes; `shared:{title,source?,importer?,at?}` = the model the session made and shares (below) |
+| `GET /lobby/api/models[/<id>]` | `{enabled, capacity:{running,max}, models:[{id,title,tool,description,state,users,startedAt?,error?,copy?,idleStopIn?,kept?,shared?,download?,importers?}]}`; state = stopped, starting, running, stopping, error; `copy` (running) = fresh \| resumed; `idleStopIn` = seconds to an idle stop, only within `BENCHWRAP_IDLE_WARN` of it; `kept:{stoppedAt,until}` = a stopped instance's work that the next join resumes; `shared:{title,source?,importer?,at?}` = the model the session made and shares (below); `download: true` = that model can be downloaded from the card; `importers:[{id,phrase?,label?,params?}]` = the card's "New model from …" actions (below) |
+| `GET /lobby/api/models/<id>/download` | the shared model's project as a zip (`<project>.zip`, as the workbench's "Download model" packs it); 403 without `download = true`, 404 when the session shares no model (or its work is gone), 409 while it starts or stops, 413 past `BENCHWRAP_DOWNLOAD_MAX`, 429 while another download is being packed |
 | `POST /lobby/api/models/<id>/join[?fresh=1]` | 202 `{state:"starting",path,copy}` (starts it if stopped, resuming its kept work unless `fresh`; concurrent joins share one start), 200 `{state:"running",path}`, 409 `{error:"in use"}` (fresh while others are in it), 503 `{error: capacity\|disabled\|full}`, 429 + Retry-After |
 | `POST /lobby/api/models/<id>/keepalive` | "I'm still here": activity for the idle reaper; 409 when not running |
 | `GET /lobby/api/me` | `{user}`: `X-Forwarded-Email` from a trusted proxy, else null |
@@ -70,7 +71,28 @@ is active or its work is kept, and only while sharing is on. Never who switched 
 title, "Imported model", the importer and the source document, and a "Copy link" button with the session's link
 (`<root>/m/<id>/`: whoever opens it joins the same session). The record goes with the work directory (a fresh copy,
 the retention, the cap on kept copies), so a card never outlives its model; switching the session to another model
-switches sharing off. The lobby has one instance per catalog entry: on a public sandbox, two groups who want their own
+switches sharing off.
+
+With `download = true` as well, the card of a shared model has "Download (zip)" (`GET /lobby/api/models/<id>/download`):
+the shared model's project from the instance's work directory, while the instance runs (the puppet saves first) and
+while it is stopped with its work kept. Sharing is the opt-in: an entry whose session shares nothing offers no
+download. The project is the one the session record names for the shared model, and only if it lies directly under
+the work's `import/` (or is the entry's own copy, `<work>/<project>`), reached without a symbolic link; the zip has the
+files the backend's download takes (`core/lobby/benchwrap_lobby/download.py` is the backend's `download.py`; a test
+keeps them identical): no `backend-state`, no logs, no `.git*`, `.puppet`, `.metadata` or symbolic links. One download
+is packed at a time; the general rate limit applies.
+
+An entry with importers offers the import on its card: "New model from a EULYNX specification…" (per importer id; the
+wording is the catalog's `importer_labels = { eulynx = "a EULYNX specification" }`, else the importer's label, else
+"New model from…"). It starts or joins the session like Open and lands in the workbench at
+`m/<id>/#/import/<importer>?<param>=<value>`, which opens "New model from…" on that importer with the parameters
+preset once the session is ready. The lobby has no plugin: it asks a running backend (`GET /api/importers`) for each
+importer's label and choice parameters and keeps them in `$BENCHWRAP_STATE/importers/<id>.json`, so the card of a
+stopped entry offers the same choice (e.g. the specification) after the first start. Before a shared model is on the
+card the import is its primary action and Open the secondary one; with a shared model, opening it comes first and the
+import stays offered (the new model opens in the same session, for everyone in it; the shared one stays there).
+
+The lobby has one instance per catalog entry: on a public sandbox, two groups who want their own
 imports need two entries (e.g. `eulynx-1`, `eulynx-2`).
 
 Uploads: an importer's file (`POST /m/<id>/api/importers/<importer>/jobs`, the body is the file) may be up to
@@ -110,6 +132,7 @@ the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disab
 | `BENCHWRAP_RL_SPAWN_IP`, `BENCHWRAP_RL_SPAWN_GLOBAL` | `4/60`, `12/60` | joins that start an instance |
 | `BENCHWRAP_SSE_PER_IP`, `BENCHWRAP_BODY_LIMIT` | `6`, `2097152` | open event streams per IP; request body bytes |
 | `BENCHWRAP_UPLOAD_LIMIT` | `26214400` (25 MB) | an importer's file upload (the one route that takes a file), instead of `BENCHWRAP_BODY_LIMIT` |
+| `BENCHWRAP_DOWNLOAD_MAX` | `209715200` (200 MB) | the card's download of a shared model: the project's size cap (uncompressed) |
 | `BENCHWRAP_CONTAINER_PREFIX` | `bw-` | instance containers are `<prefix><id>`; on startup only leftovers with this prefix are removed (two lobbies on one host: different prefixes) |
 
 Deployment: rootless podman with the puppet images, uv, the backend synced (`uv sync` in `core/app/backend`) and the

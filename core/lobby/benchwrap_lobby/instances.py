@@ -26,7 +26,8 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import shutil
 import signal
 import socket
@@ -188,6 +189,8 @@ class Manager:
         self.log_dir = settings.state / "logs"
         self._reaper: asyncio.Task | None = None
         self._shared_cache: dict[str, tuple[float, dict | None]] = {}
+        self.importers_dir = settings.state / "importers"
+        self._importers_cache: dict[str, tuple[float, list]] = {}
 
     def _instance(self, m: Model) -> Instance:
         return Instance(m, prefix=self.s.container_prefix)
@@ -249,7 +252,135 @@ class Manager:
             shared = self.shared(inst)
             if shared:
                 d["shared"] = shared
+                # the card's "Download (zip)": the shared model's project, from the work directory (download())
+                if m.download and (inst.state == RUNNING or kept):
+                    d["download"] = True
+        if m.importers:
+            d["importers"] = self.importers(inst)
         return d
+
+    # ------------------------------------------------------------ the card's "New model from …"
+
+    def importers(self, inst: Instance) -> list[dict]:
+        """The card's import actions: per importer id of the catalog entry {id, phrase? (the catalog's
+        importer_labels: "New model from <phrase>…"), label?, params? (choice parameters, so that the card can
+        preselect one)}. The label and the parameters are what the entry's backend reported the last time it ran
+        (learn_importers): the lobby has no plugin installed. "all" lists what the backend reported."""
+        m = inst.model
+        known = {x["id"]: x for x in self._learned(m.id)}
+        ids = list(known) if "all" in m.importers else [i for i in m.importers if i != "all"]
+        out = []
+        for i in ids:
+            d = {"id": i, **{k: v for k, v in known.get(i, {}).items() if k in ("label", "params")}}
+            if m.importer_labels.get(i):
+                d["phrase"] = m.importer_labels[i]
+            out.append(d)
+        return out
+
+    def _learned(self, mid: str) -> list[dict]:
+        p = self.importers_dir / f"{mid}.json"
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            return []
+        hit = self._importers_cache.get(mid)
+        if hit and hit[0] == mtime:
+            return hit[1]
+        try:
+            out = json.loads(p.read_text(encoding="utf-8"))
+            out = out if isinstance(out, list) else []
+        except (OSError, ValueError):
+            out = []
+        self._importers_cache[mid] = (mtime, out)
+        return out
+
+    async def learn_importers(self, inst: Instance) -> None:
+        """Remember what the running backend offers (GET /api/importers): each importer's label and its choice
+        parameters (id, label, the choices' values and labels), as plain short text, for the card."""
+        m = inst.model
+        try:
+            r = await self.http.get(f"http://127.0.0.1:{inst.backend_port}/api/importers", timeout=20)
+            items = r.json().get("importers") if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            items = None
+        if not isinstance(items, list):
+            return
+        out = []
+        for it in items[:20]:
+            if not isinstance(it, dict) or not isinstance(it.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", it["id"]):
+                continue
+            params = []
+            for p in it.get("params") or []:
+                if not isinstance(p, dict) or p.get("type") != "choice" or not isinstance(p.get("id"), str):
+                    continue
+                choices = [{"value": c["value"][:120], "label": _text(c.get("label"), 120) or c["value"][:120]}
+                           for c in (p.get("choices") or [])[:200]
+                           if isinstance(c, dict) and isinstance(c.get("value"), str) and c["value"]]
+                if choices:
+                    params.append({"id": p["id"][:80], "label": _text(p.get("label"), 80) or p["id"][:80],
+                                   "required": bool(p.get("required")), "choices": choices})
+            out.append({"id": it["id"], **({"label": _text(it.get("label"), 80)} if _text(it.get("label"), 80) else {}),
+                        **({"params": params} if params else {})})
+        try:
+            self.importers_dir.mkdir(parents=True, exist_ok=True)
+            tmp = self.importers_dir / f"{m.id}.json.tmp"
+            tmp.write_text(json.dumps(out), encoding="utf-8")
+            tmp.replace(self.importers_dir / f"{m.id}.json")
+        except OSError as e:
+            log.warning("importers id=%s not recorded: %s", m.id, e)
+
+    # ------------------------------------------------------------ the card's "Download (zip)"
+
+    def shared_project(self, inst: Instance) -> tuple[Path, str, str | None] | None:
+        """The shared model's project directory in the work directory, the zip's top folder (the Eclipse project, as
+        the backend's download names it) and the model handle; None unless the card shows a shared model whose files
+        are where they must be: an imported project directly under <work>/import, or (a session with a model of its
+        own) the copy <work>/<project>. Never anything else of the work directory (backend-state, the lobby's
+        records), and no symbolic link on the way."""
+        m = inst.model
+        if not m.share or not self.shared(inst):
+            return None
+        work = self.work_dir(inst)
+        try:
+            rec = json.loads((work / "backend-state" / SESSION).read_text(encoding="utf-8"))
+            share = rec.get("share") or {}
+            handle = share.get("model") if isinstance(share.get("model"), str) else None
+            imported = rec.get("imported") or {}
+            entry = imported.get(handle) if handle and isinstance(imported, dict) else None
+        except (OSError, ValueError, AttributeError):
+            return None
+        root = work.resolve()
+        if isinstance(entry, dict):
+            if entry.get("synced") or not isinstance(entry.get("dir"), str):
+                return None
+            d, parent = Path(entry["dir"]), root / "import"
+            if not d.is_absolute():
+                return None
+        elif not m.empty and (not handle or handle == m.model):
+            d, parent = work / m.project, root
+        else:
+            return None
+        try:
+            if d.is_symlink() or (work / "import").is_symlink():
+                return None
+            r = d.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if r.parent != parent or not r.is_dir() or r.name in ("backend-state", "import"):
+            return None
+        parts = PurePosixPath(handle.lstrip("/")).parts if handle else ()
+        top = parts[0] if parts else r.name
+        return r, top, handle
+
+    async def save_for_download(self, inst: Instance, handle: str | None) -> None:
+        """A running instance writes the model to disk first (best effort: a model that is not open is on disk)."""
+        if inst.state != RUNNING or not inst.puppet_port:
+            return
+        try:
+            await self.http.post(f"http://127.0.0.1:{inst.puppet_port}/save",
+                                 params={"model": handle or inst.model.model}, timeout=30)
+        except httpx.HTTPError as e:
+            log.warning("save before download id=%s: %s", inst.model.id, e)
 
     # ------------------------------------------------------------ "Share in the lobby"
 
@@ -420,6 +551,8 @@ class Manager:
         write_meta(self.work_dir(inst), created=inst.created_at, stopped=None)
         inst.state = RUNNING
         inst.touch()
+        if m.importers:
+            asyncio.create_task(self.learn_importers(inst))
         log.info("running id=%s puppet=:%s backend=:%s copy=%s in %.0fs", m.id, inst.puppet_port, inst.backend_port,
                  inst.copy, time.monotonic() - t0)
 

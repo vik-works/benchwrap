@@ -152,6 +152,8 @@ function Workbench() {
   /** "Share in the lobby" (the lobby sets BENCHWRAP_LOBBY_SHARE): live from the "share" events */
   const [share, setShare] = useState<ShareState | null>(null)
   const [importOpen, setImportOpen] = useState<false | 'form' | 'job'>(false)
+  /** the importer and parameters the dialog opens with (a link: #/import/<importer>?…, the lobby card's action) */
+  const [importPreset, setImportPreset] = useState<{ importer: string; values: Record<string, string> } | null>(null)
   /** the job whose card was closed here; jobs seen running in this tab (only those get a card when finished) */
   const [importDismissed, setImportDismissed] = useState<string | null>(null)
   const importSeen = useRef<Set<string>>(new Set())
@@ -657,6 +659,7 @@ function Workbench() {
     async (r: LinkRoute) => {
       setApplying(true)
       try {
+        if (r.kind === 'import') return // opens the dialog instead (the effect below)
         if (r.kind === 'home') {
           setDiagram(null)
           setSelectedId(null)
@@ -707,8 +710,20 @@ function Workbench() {
   )
   /** the model a link's "Open it" is switching to: its route waits for the switch */
   const linkSwitch = useRef<string | null>(null)
+  // #/import/<importer>?…: "New model from…" open on it, once the session is ready (also an empty one: no diagrams)
   useEffect(() => {
-    if (!pendingRoute || !status?.ok || !diagramsLoaded) return
+    if (pendingRoute?.kind !== 'import' || !status?.ok) return
+    const r = pendingRoute
+    setPendingRoute(null)
+    if (!status.importers) {
+      showToast('This session offers no importer')
+      return
+    }
+    setImportPreset({ importer: r.importer, values: r.params })
+    setImportOpen(jobRunning(importJob) ? 'job' : 'form')
+  }, [pendingRoute, status, importJob, showToast])
+  useEffect(() => {
+    if (!pendingRoute || pendingRoute.kind === 'import' || !status?.ok || !diagramsLoaded) return
     const r = pendingRoute
     if (r.model && hasResources && status.model !== r.model) {
       if (!rootModels.length || linkSwitch.current === r.model) return // not known yet, or switching to it now
@@ -1365,8 +1380,9 @@ function Workbench() {
 
       {instanceDown && <InstanceDown state={instanceDown} />}
       <InstanceNotice down={instanceDown} />
-      {importOpen && <NewModel job={importJob} showJob={importOpen === 'job'} share={modelId ? share : null} onShare={setShare} onClose={() => {
+      {importOpen && <NewModel job={importJob} showJob={importOpen === 'job'} preset={importPreset} share={modelId ? share : null} onShare={setShare} onClose={() => {
         setImportOpen(false)
+        setImportPreset(null)
         if (importJob && !jobRunning(importJob)) setImportDismissed(importJob.id)
       }} />}
       {!importOpen && importJob && importSeen.current.has(importJob.id) && importDismissed !== importJob.id && (

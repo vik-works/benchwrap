@@ -41,6 +41,10 @@ instances fit this layout: their work directory is mounted as `/models`. In the 
 switches with `importers = ["<id>", …]`, `empty = true` (no `source` or `model` then) and `download = true`
 (`catalog.example.toml`).
 
+A link may open the dialog: `#/import/<importer>?<param>=<value>…` after the workbench's URL (the lobby card's "New
+model from …" lands there) chooses that importer and presets the given choice and text parameters once the session is
+ready; unknown importers and values are left out.
+
 A puppet on another machine (development: the backend on a laptop, the puppet on a server with podman): set
 `PUPPET_IMPORT_SYNC` to an rsync destination that is the server's side of the import directory, e.g.
 `server:bw-models/import` when `~/bw-models` is mounted as `/models`. `PUPPET_IMPORT_DIR` is then a local staging

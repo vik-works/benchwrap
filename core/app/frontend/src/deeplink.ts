@@ -7,6 +7,8 @@
  * the lobby or the proxy knowing, and a reload never 404s:
  * - `#/diagram/<uid>` a diagram (or table) open; `?sel=<id>` with that element selected and centred;
  * - `#/object/<id>` an element selected (tree revealed, properties shown);
+ * - `#/import/<importer>?<param>=<value>…` "New model from…" open on that importer, its parameters preset (the lobby
+ *   card's import action lands here); the hash goes back to home once the dialog is open;
  * - no hash: home.
  * `model=<handle>` names the root model when the backend serves several (switching applies to everyone there, so the
  * app asks first). Ids are Capella uids or Papyrus xmi:ids: always URI-encoded.
@@ -15,6 +17,7 @@ export type Route =
   | { kind: 'home'; model?: string }
   | { kind: 'diagram'; uid: string; sel?: string; model?: string }
   | { kind: 'object'; id: string; model?: string }
+  | { kind: 'import'; importer: string; params: Record<string, string>; model?: undefined }
 
 export function parseHash(hash: string): Route {
   const h = hash.replace(/^#\/?/, '')
@@ -22,7 +25,7 @@ export function parseHash(hash: string): Route {
   const path = q < 0 ? h : h.slice(0, q)
   const params = new URLSearchParams(q < 0 ? '' : h.slice(q + 1))
   const model = params.get('model') || undefined
-  const m = path.match(/^(diagram|object)\/(.+)$/)
+  const m = path.match(/^(diagram|object|import)\/(.+)$/)
   const dec = (s: string) => {
     try {
       return decodeURIComponent(s)
@@ -32,16 +35,18 @@ export function parseHash(hash: string): Route {
   }
   if (m?.[1] === 'diagram') return { kind: 'diagram', uid: dec(m[2]), sel: params.get('sel') || undefined, model }
   if (m?.[1] === 'object') return { kind: 'object', id: dec(m[2]), model }
+  if (m?.[1] === 'import') return { kind: 'import', importer: dec(m[2]), params: Object.fromEntries(params) }
   return { kind: 'home', model }
 }
 
 export function formatHash(r: Route): string {
-  const params = new URLSearchParams()
+  const params = new URLSearchParams(r.kind === 'import' ? r.params : {})
   if (r.kind === 'diagram' && r.sel) params.set('sel', r.sel)
   if (r.model) params.set('model', r.model)
   const qs = params.toString() ? `?${params}` : ''
   if (r.kind === 'diagram') return `#/diagram/${encodeURIComponent(r.uid)}${qs}`
   if (r.kind === 'object') return `#/object/${encodeURIComponent(r.id)}${qs}`
+  if (r.kind === 'import') return `#/import/${encodeURIComponent(r.importer)}${qs}`
   return qs ? `#/${qs}` : ''
 }
 

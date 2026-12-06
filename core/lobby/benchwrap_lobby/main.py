@@ -10,7 +10,10 @@
                                        ?fresh=1: from a fresh copy (else a stopped instance's kept work is resumed)
   POST /lobby/api/models/<id>/keepalive "I'm still here": activity for the idle reaper
                                        (a model's entry has "shared" when its session shares the model it made:
-                                       instances.Manager.shared)
+                                       instances.Manager.shared; "download" when that model can be downloaded;
+                                       "importers": the card's "New model from …" actions)
+  GET  /lobby/api/models/<id>/download the shared model's project as a zip (catalog download = true; running, or
+                                       stopped with its work kept)
   GET  /lobby/api/me                   {"user": X-Forwarded-Email from the trusted proxy, or null}
   GET  /lobby/api/legal                the catalog's [legal] (operator, notices) and the facts the Legal section states
   *    /m/<id>/api/<rest>              streamed reverse proxy to that instance's backend /api/<rest>
@@ -22,15 +25,19 @@ import asyncio
 from contextlib import asynccontextmanager
 import logging
 import mimetypes
+import os
 import re
 from pathlib import Path
+import tempfile
 import time
 import urllib.parse
 
 import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 
+from . import download as zipper
 from .config import ID_RE, Settings, load_settings
 from .instances import ACTIVE, BACKGROUND, ERROR, FRESH, RESUMED, RUNNING, STOPPED, Instance, Manager
 from .limits import Buckets, retry_after
@@ -127,6 +134,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     spawn_ip = Buckets(s.rl_spawn_ip)
     spawn_global = Buckets(s.rl_spawn_global)
     sse_open: dict[str, int] = {}
+    zipping = asyncio.Semaphore(1)  # one download is zipped at a time (CPU and disk)
     proxy = httpx.AsyncClient(timeout=httpx.Timeout(10, read=310),
                               limits=httpx.Limits(max_connections=2000, max_keepalive_connections=100))
 
@@ -225,6 +233,49 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         mgr.join(inst, fresh=fresh)
         inst.touch(client)
         return JSONResponse({"state": "starting", "path": path, "copy": copy}, status_code=202)
+
+    @app.get("/lobby/api/models/{mid}/download")
+    async def download(mid: str, request: Request):
+        """The model a session shares on its card, as a zip of its project (the backend's "Download model": same
+        files, same name), from the instance's work directory: while it runs (saved first) and while it is stopped
+        with its work kept. Only with the catalog's download = true, and only a shared model (sharing is the opt-in)."""
+        inst = inst_or_404(mid)
+        if not inst:
+            return deny(404, {"error": "unknown model"})
+        if not inst.model.download:
+            return deny(403, {"error": "downloads are not offered for this model"})
+        if not mgr.enabled():
+            return deny(503, DISABLED)
+        if inst.state != RUNNING and not mgr.kept(inst):
+            return deny(409 if inst.state in ACTIVE else 404, {"error": "no model to download", "state": inst.state})
+        found = mgr.shared_project(inst)
+        if not found:
+            return deny(404, {"error": "this session shares no model"})
+        project, top, handle = found
+        log.info("download id=%s ip=%s project=%s", mid, ip_of(request), project.name)
+        try:
+            await asyncio.wait_for(zipping.acquire(), 60)
+        except (asyncio.TimeoutError, TimeoutError):
+            return deny(429, {"error": "another download is being prepared; try again"}, 10)
+        try:
+            await mgr.save_for_download(inst, handle)
+            fd, tmp = tempfile.mkstemp(prefix="benchwrap-lobby-download-", suffix=".zip")
+            os.close(fd)
+            try:
+                info = await asyncio.to_thread(zipper.write_zip, project, Path(tmp), top, s.download_max)
+            except zipper.TooLarge as e:
+                os.unlink(tmp)
+                return deny(413, {"error": str(e)})
+            except OSError as e:  # the work went away meanwhile (a fresh start)
+                os.unlink(tmp)
+                log.warning("download id=%s failed: %s", mid, e)
+                return deny(409, {"error": "the model changed while it was being packed; try again"})
+        finally:
+            zipping.release()
+        safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", top) or "model"
+        return FileResponse(tmp, media_type="application/zip", filename=f"{safe}.zip",
+                            headers={"X-Files": str(info["files"]), "Cache-Control": "no-store"},
+                            background=BackgroundTask(os.unlink, tmp))
 
     @app.get("/lobby/api/me")
     async def me(request: Request):

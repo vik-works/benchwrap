@@ -842,7 +842,7 @@ aside.left .tabs { container: sidetabs / inline-size; }
   .lobby-head { padding: 0 10px; }
   .lobby-name { min-height: 40px; }
   .lobby-grid { grid-template-columns: 1fr; }
-  .lobby-card button { min-height: 40px; }
+  .lobby-card button, .lobby-card a.button-like, .lobby-import-row select { min-height: 40px; }
   .lobby-body { padding: 18px 12px 32px; }
 }
 
@@ -973,6 +973,14 @@ a.button-like { border: 1px solid var(--line); border-radius: 6px; background: v
 .lobby-shared { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--accent-soft); }
 .lobby-shared .lobby-shared-tag { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--accent); font-weight: 600; }
 .lobby-card .lobby-sub { margin: 0; }
+/* the shared model's actions (download, its link), and the card's "New model from …" (a choice, the action) */
+.lobby-shared-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.lobby-card a.button-like { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; color: var(--text); }
+.lobby-import { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.lobby-import-row { display: flex; flex-direction: column; gap: 6px; }
+.lobby-import-row button { justify-content: center; text-align: center; }
+.lobby-import-row select { font: inherit; font-size: 12.5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--text); min-width: 0; max-width: 100%; }
 .lobby-card .share-link input { font-size: 11px; }
 .importer-param input[type=file] { font: inherit; font-size: 12.5px; max-width: 100%; }
 .import-job { display: flex; flex-direction: column; gap: 8px; }
