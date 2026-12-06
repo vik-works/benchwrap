@@ -89,3 +89,21 @@ path = "tools/papyrus/puppet/src/benchwrap/papyrus/puppet/TextReferences.java"
 precedence = "override"
 SPDX-FileCopyrightText = ["Copyright DB InfraGO AG and contributors", "2026 vikworks UG (haftungsbeschränkt)"]
 SPDX-License-Identifier = "Apache-2.0"
+
+# The Papyrus puppet's SysML diagram frame: adapted from DB InfraGO's EULYNX Papyrus plugin
+# (https://github.com/dbinfrago/eulynx-papyrus-plugin, src/com/eulynx/papyrus/specification/frame/, Apache-2.0);
+# the file says what was changed. NOTICE credits it.
+[[annotations]]
+path = "tools/papyrus/puppet/src/benchwrap/papyrus/puppet/DiagramFrameEditPart.java"
+precedence = "override"
+SPDX-FileCopyrightText = ["Copyright DB InfraGO AG and contributors", "2026 vikworks UG (haftungsbeschränkt)"]
+SPDX-License-Identifier = "Apache-2.0"
+
+# The Papyrus puppet's diagram frame creation (/diagramFrame): adapted from DB InfraGO's EULYNX Papyrus plugin
+# (https://github.com/dbinfrago/eulynx-papyrus-plugin, src/com/eulynx/papyrus/specification/frame/, Apache-2.0);
+# the file says what was changed. NOTICE credits it.
+[[annotations]]
+path = "tools/papyrus/puppet/src/benchwrap/papyrus/puppet/FrameOps.java"
+precedence = "override"
+SPDX-FileCopyrightText = ["Copyright DB InfraGO AG and contributors", "2026 vikworks UG (haftungsbeschränkt)"]
+SPDX-License-Identifier = "Apache-2.0"

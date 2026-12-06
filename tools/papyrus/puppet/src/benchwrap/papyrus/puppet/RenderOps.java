@@ -39,9 +39,9 @@ import benchwrap.puppet.core.Json;
 /**
  * SVG and hit-test map of a Papyrus GMF diagram, both from one offscreen edit-part tree built by GMF's public
  * {@link OffscreenEditPartFactory} (what {@code CopyToImageUtil} and Papyrus' "export all diagrams" use). The SVG comes
- * from {@link DiagramSVGGenerator} over the diagram's primary edit parts, clipped to
- * {@code calculateImageRectangle} (figures + 10px margin, printable-layer coordinates); the map gives every view's
- * figure in the same coordinates minus that rectangle's origin, i.e. in SVG user units.
+ * from {@link DiagramSVGGenerator} over the diagram's primary edit parts, clipped to {@link #crop} (the diagram's frame +
+ * 6 px, or GMF's figures + 10 px; printable-layer coordinates); the map gives every view's figure in the same
+ * coordinates minus that rectangle's origin, i.e. in SVG user units.
  */
 final class RenderOps {
 
@@ -163,13 +163,92 @@ final class RenderOps {
     l.shell.dispose();
   }
 
+  /** View types of a diagram's frame: the SysML diagram frame, a sequence diagram's Interaction, a StateMachine. */
+  static final java.util.Set<String> FRAME_TYPES = java.util.Set.of(DiagramFrameEditPart.VISUAL_ID, "Interaction_Shape",
+      "StateMachine_Shape");
+  /** Space around the frame in the export (GMF's own margin around the figures is 10). */
+  static final int FRAME_MARGIN = 6;
+
+  static boolean isFrame(View v) {
+    return v != null && v.eContainer() instanceof Diagram && FRAME_TYPES.contains(v.getType());
+  }
+
+  /**
+   * The exported part of the diagram (absolute, printable-layer coordinates), the same for /svg and /svgmap. A diagram
+   * with a frame (top-level views of {@link #FRAME_TYPES}): the frames' union plus {@link #FRAME_MARGIN}, grown to
+   * whatever visible lies outside (a shape, label or edge whose figure shows, with a size, and for a label some
+   * text). Otherwise GMF's {@code calculateImageRectangle} (figures + 10 px). GMF's rectangle is larger than the frame
+   * also when nothing visible lies outside: it takes every top-level figure's bounds, painted or not (a sequence
+   * diagram's grid compartment, {@code GRILLING}, paints nothing and has the bounds 0, 0, 50, 1000), see README
+   * "Cropping".
+   */
+  @SuppressWarnings("unchecked")
+  static Rectangle crop(DiagramEditPart dep, DiagramSVGGenerator gen) {
+    List<IGraphicalEditPart> parts = dep.getPrimaryEditParts();
+    IFigure layer = layer(dep);
+    PrecisionRectangle frame = null;
+    for (IGraphicalEditPart ep : parts) {
+      if (isFrame(ep.getNotationView()) && ep.getFigure() != null && ep.getFigure().isShowing()) {
+        PrecisionRectangle b = absBox(ep, layer);
+        frame = frame == null ? b : (PrecisionRectangle) frame.union(b);
+      }
+    }
+    if (frame == null) {
+      return gen.calculateImageRectangle(parts);
+    }
+    org.eclipse.draw2d.geometry.Rectangle r = new org.eclipse.draw2d.geometry.Rectangle(frame.x, frame.y,
+        frame.width, frame.height);
+    for (Object o : dep.getViewer().getEditPartRegistry().values()) {
+      if (!(o instanceof IGraphicalEditPart) || o instanceof DiagramEditPart) {
+        continue;
+      }
+      IGraphicalEditPart ep = (IGraphicalEditPart) o;
+      IFigure fig = ep.getFigure();
+      View v = ep.getNotationView();
+      if (fig == null || !fig.isShowing() || v == null || !v.isVisible() || isFrame(v)) {
+        continue;
+      }
+      if (fig instanceof org.eclipse.gmf.runtime.draw2d.ui.figures.WrappingLabel
+          && blank(((org.eclipse.gmf.runtime.draw2d.ui.figures.WrappingLabel) fig).getText())
+          || fig instanceof org.eclipse.draw2d.Label && blank(((org.eclipse.draw2d.Label) fig).getText())) {
+        continue;
+      }
+      PrecisionRectangle b;
+      if (ep instanceof ConnectionEditPart) {
+        b = new PrecisionRectangle(fig.getBounds());
+        fig.translateToAbsolute(b);
+        layer.translateToRelative(b);
+      } else {
+        b = absBox(ep, layer);
+      }
+      if (b.width <= 0 || b.height <= 0 || r.contains(b)) {
+        continue;
+      }
+      if (!(ep instanceof ConnectionEditPart) && !(ep instanceof ShapeEditPart) && !visibleLabelOrShape(fig)) {
+        continue; // compartments and other containers: their content is looked at itself
+      }
+      r.union(b);
+    }
+    r.expand(FRAME_MARGIN, FRAME_MARGIN);
+    return new Rectangle(r.x, r.y, r.width, r.height);
+  }
+
+  private static boolean visibleLabelOrShape(IFigure fig) {
+    return fig instanceof org.eclipse.gmf.runtime.draw2d.ui.figures.WrappingLabel
+        || fig instanceof org.eclipse.draw2d.Label;
+  }
+
+  private static boolean blank(String s) {
+    return s == null || s.isBlank();
+  }
+
   @SuppressWarnings("unchecked")
   static byte[] svg(String di, String uid) {
     ModelService.Session s = ModelService.session(di);
     Diagram d = ModelService.diagram(s, uid);
     return withEditParts(s, d, (dep, gen) -> {
       List<IGraphicalEditPart> parts = dep.getPrimaryEditParts();
-      Rectangle rect = gen.calculateImageRectangle(parts);
+      Rectangle rect = crop(dep, gen);
       gen.createSWTImageDescriptorForParts(parts, rect);
       ByteArrayOutputStream out = new ByteArrayOutputStream();
       gen.stream(out);
@@ -314,9 +393,10 @@ final class RenderOps {
     Diagram d = ModelService.diagram(s, uid);
     return withEditParts(s, d, (dep, gen) -> {
       List<IGraphicalEditPart> parts = dep.getPrimaryEditParts();
-      Rectangle rect = gen.calculateImageRectangle(parts);
+      Rectangle rect = crop(dep, gen);
       IFigure layer = layer(dep);
       List<Object> items = new ArrayList<>();
+      List<Object> frames = new ArrayList<>();
       for (Object o : dep.getViewer().getEditPartRegistry().entrySet()) {
         Map.Entry<?, ?> en = (Map.Entry<?, ?>) o;
         if (!(en.getKey() instanceof View) || !(en.getValue() instanceof IGraphicalEditPart)) {
@@ -335,7 +415,8 @@ final class RenderOps {
         EObject sem = v.getElement();
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("uid", ModelService.id(v));
-        m.put("name", sem == null ? null : ModelService.name(sem));
+        boolean sysmlFrame = DiagramFrameEditPart.VISUAL_ID.equals(v.getType());
+        m.put("name", sem == null ? (sysmlFrame ? DiagramFrameEditPart.title(v) : null) : ModelService.name(sem));
         m.put("targetId", sem == null ? null : ModelService.id(sem));
         m.put("semanticId", sem == null ? null : ModelService.id(sem));
         m.put("type", sem == null ? null : ModelService.typeName(sem));
@@ -376,8 +457,9 @@ final class RenderOps {
         m.put("metaclass", sem == null ? null : sem.eClass().getName());
         m.put("stereotypes", sem == null ? List.of() : ModelService.stereotypes(sem));
         m.put("viewType", v.getType()); // Papyrus visual id, e.g. Class_Shape, Property_Shape, Association_Edge
-        items.add(m);
+        (sysmlFrame ? frames : items).add(m);
       }
+      items.addAll(frames); // last: a hit test that ties (a frame as large as its state machine) picks the content
       return Json.obj("width", rect.width, "height", rect.height, "origin", List.of(rect.x, rect.y), "elements", items,
           "diagram", ModelService.describe(s, d), "context", ModelService.id(DiagramUtils.getOwner(d)));
     });

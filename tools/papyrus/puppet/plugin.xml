@@ -39,6 +39,15 @@ SPDX-License-Identifier: Apache-2.0
          </object>
       </editpartProvider>
    </extension>
+   <!-- SysML diagram frames, the notation of DB InfraGO's EULYNX plugin; see DiagramFrameEditPart, FrameOps -->
+   <extension point="org.eclipse.gmf.runtime.diagram.ui.editpartProviders" id="diagram-frame">
+      <editpartProvider class="benchwrap.papyrus.puppet.DiagramFrameEditPart$Provider">
+         <Priority name="Highest"/>
+         <object class="org.eclipse.gmf.runtime.notation.Node" id="diagram-frame-node">
+            <method name="getType()" value="PapyrusDiagramFrame"/>
+         </object>
+      </editpartProvider>
+   </extension>
    <!-- pseudostate names without Papyrus' leading blank; see PseudostateNameLabels -->
    <extension point="org.eclipse.gmf.runtime.diagram.ui.editpolicyProviders" id="pseudostate-name-labels">
       <editpolicyProvider class="benchwrap.papyrus.puppet.PseudostateNameLabels">
