@@ -330,6 +330,7 @@ class Runner:
             if self.busy:
                 raise ImportFailed("an import is already running in this session")
             job = Job(importer, user, client)
+            job.timeout = timeout
             self.job = job
             self.count += 1
         threading.Thread(target=self._run, args=(job, params, upload, upload_name), daemon=True,
@@ -405,7 +406,17 @@ class Runner:
                             upload_name=upload_name, _cancel=job.cancel, _taken=self._taken)
         self._send(job)
         try:
-            produced = self._drive(job, imp.run(params, ctx), "run")
+            from . import import_sandbox
+
+            sandboxed = import_sandbox.wanted(imp)  # prepare() in the job sandbox, apply() here
+            if sandboxed:
+                produced, out, data = import_sandbox.prepare_in_sandbox(self, job, imp, params, ctx,
+                                                                        getattr(job, "timeout", None))
+            else:
+                if import_sandbox.runner_kind():
+                    log.warning("importer %s has no prepare()/apply(): its run() reads the input in the backend's "
+                                "process, not in the job sandbox", imp.id)
+                produced = self._drive(job, imp.run(params, ctx), "run")
             if job.cancel.is_set():
                 raise Cancelled("cancelled")
             if not produced:
@@ -415,7 +426,17 @@ class Runner:
             model, dest, container = self._install(job, Path(produced))
             ctx.model, ctx.project_dir = model, dest
             post = getattr(imp, "post_open", None)
-            if callable(post):
+            if sandboxed:
+                job.state = "post"
+                ctx.puppet = PuppetClient(self.host.http, model, self.host.tool().handle_params, job.user,
+                                          f"importer-{job.id}", job.cancel.is_set)
+                self._send(job)
+                import_sandbox.apply(self, job, imp, ctx, out, data)
+                try:
+                    self.host.save()
+                except Exception as ex:  # noqa: BLE001
+                    print("importers: save after apply:", ex)
+            elif callable(post):
                 job.state = "post"
                 ctx.puppet = PuppetClient(self.host.http, model, self.host.tool().handle_params, job.user,
                                           f"importer-{job.id}", job.cancel.is_set)
