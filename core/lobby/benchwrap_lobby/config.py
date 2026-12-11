@@ -88,6 +88,7 @@ class Settings:
     backend_cmd: list[str]
     backend_cwd: Path
     podman: str
+    harden: bool  # the puppet containers' confinement (instances.hardening_args); off only for debugging
     trusted: list
     rl_general: Rate
     rl_write: Rate
@@ -154,6 +155,7 @@ def load_settings() -> Settings:
                                      "uv run --frozen uvicorn benchwrap.main:app --host 127.0.0.1 --port {port}")),
         backend_cwd=Path(_env("BENCHWRAP_BACKEND_CWD", str(CORE / "app/backend"))),
         podman=_env("BENCHWRAP_PODMAN", "podman"),
+        harden=_env("BENCHWRAP_PODMAN_HARDEN", "1").strip().lower() not in ("0", "false", "no", "off"),
         trusted=[ipaddress.ip_network(x.strip(), strict=False)
                  for x in _env("BENCHWRAP_TRUSTED_PROXIES", "127.0.0.1,::1").split(",") if x.strip()],
         rl_general=Rate.parse(_env("BENCHWRAP_RL_GENERAL", "30/1:120")),

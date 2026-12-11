@@ -149,6 +149,25 @@ def write_meta(work: Path, **kw) -> None:
     tmp.replace(work / META)
 
 
+def hardening_args(network: str, memory: str) -> list[str]:
+    """The puppet container's confinement (BENCHWRAP_PODMAN_HARDEN; core/docs/lobby.md, "Container hardening"): no
+    capabilities, no privilege gain, a read-only root with size-capped tmpfs where Eclipse writes, the host user
+    instead of uid 0, no swap, caps on processes and open files, and an internal network of its own (no DNS, no route
+    out, no other container). Tested with Capella 7.0.1 and Papyrus 7.1.0; a catalog entry's podman_args come later and
+    win where podman takes the last value (--memory-swap, --pids-limit, --ulimit)."""
+    return ["--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--read-only", "--read-only-tmpfs=false",
+            "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=256m,mode=1777",  # Xvfb socket and lock, JVM perf data
+            "--tmpfs=/workspace:rw,noexec,nosuid,nodev,size=512m,mode=1777",  # Eclipse's -data (metadata, history)
+            # HOME: the OSGi configuration area (the install's is read-only), fontconfig and Java font caches; SWT
+            # loads its native libraries from there, so exec stays allowed
+            "--tmpfs=/root:rw,exec,nosuid,nodev,size=64m,mode=1777",
+            "--tmpfs=/var/lib/xkb:rw,noexec,nosuid,nodev,size=16m,mode=1777",  # Xvfb's compiled keymap
+            "--userns=keep-id", "--passwd-entry=$USERNAME:*:$UID:$GID:$NAME:/root:/bin/sh",
+            "--memory-swap", memory, "--pids-limit=512", "--ulimit=nofile=4096:4096",
+            "--network", network]
+
+
 class RotatingLog:
     """An append-only log file, rotated by size (<name>.1 .. <name>.<keep>); the lobby writes a backend's output here
     line by line, so a restart never truncates the evidence of the last session."""
@@ -525,6 +544,7 @@ class Manager(NewModels):
                 if name.startswith(self.s.container_prefix) and name not in PROTECTED_CONTAINERS:
                     log.info("leftover container %s: removing", name)
                     await self._podman("rm", "-f", "-t", "5", name)
+                    await self._podman("network", "rm", name)
         # work directories: a copy that was running when the lobby died counts as stopped now (kept for a resume); the
         # rest of the rules (retention, max age, cap) are the reaper's
         for d in self.instances_dir.iterdir():
@@ -630,12 +650,21 @@ class Manager(NewModels):
 
         # --- puppet container
         await self._podman("rm", "-f", "-t", "5", inst.name)
+        models = f"{work}:/models" + (":rw,noexec,nosuid,nodev" if self.s.harden else "")
         args = ["run", "-d", "--name", inst.name, "--label", LABEL, "--label", f"benchwrap.lobby.model={m.id}",
-                "--memory", m.memory, "-p", f"127.0.0.1:{inst.puppet_port}:8642", "-v", f"{work}:/models"]
+                "--memory", m.memory, "-p", f"127.0.0.1:{inst.puppet_port}:8642", "-v", models]
         if m.cpus:
             args += ["--cpus", m.cpus]
         if m.mode:
             args += ["-e", f"PUPPET_MODE={m.mode}"]
+        if self.s.harden:
+            # one network per instance (named like its container, removed at stop): published ports work on an
+            # internal network, which has no route out, and no other session's puppet is on it
+            rc, out, err = await self._podman("network", "create", "--internal", "--disable-dns", "--ignore",
+                                              "--label", LABEL, inst.name)
+            if rc != 0:
+                raise StartError(f"podman network create failed: {err.strip() or out.strip()}")
+            args += hardening_args(inst.name, m.memory)
         args += [*m.podman_args, m.image]
         rc, out, err = await self._podman(*args)
         if rc != 0:
@@ -802,6 +831,7 @@ class Manager(NewModels):
             inst.log_task = None
         (self.run_dir / f"{m.id}.json").unlink(missing_ok=True)
         await self._podman("rm", "-f", "-t", "5", inst.name)
+        await self._podman("network", "rm", inst.name)  # its hardened network, if it has one
         if work.exists():
             await self.archive(inst, "stop" if keep else "wipe")
             if keep:
