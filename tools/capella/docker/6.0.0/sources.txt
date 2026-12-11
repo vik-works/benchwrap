@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 vikworks UG (haftungsbeschränkt)
+#
+# SPDX-License-Identifier: Apache-2.0
+
+# What the puppet image installs for Capella 6.0.0 (to render and edit 6.0 models without migrating them), each download
+# pinned by its checksum. Build with
+#   TAG=capella-puppet:capella-6.0 tools/capella/scripts/image.sh --build-arg CAPELLA_VERSION=6.0.0
+# build.sh sees Capella 6 and compiles the shared sources with tools/capella/puppet/src-6 (Sirius 7.0 APIs) for Java 17,
+# with Capella's bundled JDK 17 (Eclipse 4.20 platform).
+#
+# Capella 6.0.0 has moved to archive.eclipse.org, which publishes no checksums for it: the sha512 below is that of the
+# archive as downloaded on 2026-12-07. There is no Capella 6.0.1; the next release is 6.1.0 (same metamodel URIs, but
+# its models name viewpoint version 6.1.0 in the .afm and a newer Sirius in the .aird).
+#
+# Add-ons: the releases made for Capella 6.0 (same selection as for 7.0.1, see ../7.0.1/sources.txt).
+#
+# kind | name | version | licence (as the artefact declares it) | holder | url | checksum | install
+
+capella | Capella | 6.0.0.202209090800 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://archive.eclipse.org/capella/core/products/releases/6.0.0/capella-6.0.0.202209090800-linux-gtk-x86_64.tar.gz | sha512:67b01e9abfbd964defc3d85414eb54b23c312133d2e17c96e272c043cdb59483a10b6ab3639e25b090fcd786f0ed65328e7ad26befcd766107060672488cb526 |
+
+updatesite | PVMT | 60.7.0 | EPL-1.0 | Thales | https://github.com/labs4capella/pvmt-releases/releases/download/60.7.0-60.3.1/com.thalesgroup.vpd.property.repository-60.7.0.zip | sha256:1b5ae784e0415b53b2fa083f3edf94a841e5c4d7796f94ff29c8d11ea353f98b | com.thalesgroup.vpd.property.feature.feature.group
+updatesite | DiagramStyler | 60.3.1 | EPL-1.0 | Thales | https://github.com/labs4capella/pvmt-releases/releases/download/60.7.0-60.3.1/com.thalesgroup.mde.capella.diagramstyler.repository-60.3.1.zip | sha256:7200bbad3e643bb89c022ce03ec28ad41a18a642aa2c1b9afe383cbd7e69d85c | com.thalesgroup.mde.capella.diagramstyler.feature.feature.group
+updatesite | Filtering | 1.6.0.202206090715 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://download.eclipse.org/capella/addons/filtering/updates/releases/1.6.0/Filtering-updateSite-1.6.0.202206090715.zip | sha256:b78b283e2ba058ffb1abbf53022a19e57a130e960179d06246a85ddebfe17b71 | org.polarsys.capella.filtering.feature.feature.group
+updatesite | Requirements | 0.13.0.202208241053 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://download.eclipse.org/capella/addons/requirements/updates/releases/0.13.0/Requirements-updateSite-0.13.0.202208241053.zip | sha256:4719bb7a3bf516c17f615076fa4fd724398d39221700d6ca94ddda910175a04f | org.polarsys.capella.vp.requirements.feature.feature.group
+updatesite | SubsystemTransition | 1.6.0.202206161409 | EPL-2.0 | Eclipse Foundation and Capella contributors | https://download.eclipse.org/capella/addons/subsystemtransition/updates/releases/1.6.0/SubsystemTransition-updateSite-1.6.0.202206161409.zip | sha256:2ac23f8f74b1fad1dabb9c4577413ed3da8c7da6a2fd4fe37eda4e9e1d9caab6 | org.polarsys.capella.transition.system2subsystem.feature.feature.group

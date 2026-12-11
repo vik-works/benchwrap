@@ -7,8 +7,8 @@
 # Output: build/benchwrap.puppet.core_<version>.jar, build/benchwrap.capella.puppet_<version>.jar (Bundle-Version)
 #
 # The Capella's major version picks the version-specific sources, tools/capella/puppet/src-<major> (the Compat class:
-# the Capella and Sirius APIs that differ between generations), and the Java level: Capella 7 runs Java 17; Capella 5.1
-# runs Java 14 (--release 14, bundles declared JavaSE-11). JAVA_RELEASE and BREE override the Java level; JDK_BIN names
+# the Capella and Sirius APIs that differ between generations), and the Java level: Capella 7 and 6 run Java 17 (6.0
+# ships a JDK 17 too); Capella 5.1 runs Java 14 (--release 14, bundles declared JavaSE-11). JAVA_RELEASE and BREE override the Java level; JDK_BIN names
 # a JDK's bin directory when the Capella's own JRE has no javac.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
@@ -21,7 +21,7 @@ GEN_JAR=$(compgen -G "$CAPELLA/plugins/org.polarsys.capella.core.data.gen_*.jar"
 GEN=$(basename "$GEN_JAR" | sed -E 's/^[^_]*_([0-9]+)\..*/\1/')
 COMPAT="$ROOT/tools/capella/puppet/src-$GEN"
 [ -d "$COMPAT" ] || { echo "Capella $GEN is not supported (no $COMPAT)" >&2; exit 1; }
-if [ "$GEN" -lt 7 ]; then
+if [ "$GEN" -lt 6 ]; then
   export JAVA_RELEASE="${JAVA_RELEASE:-14}" BREE="${BREE:-JavaSE-11}"
 else
   export JAVA_RELEASE="${JAVA_RELEASE:-17}" BREE="${BREE:-}"
