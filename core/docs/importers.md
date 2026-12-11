@@ -177,6 +177,62 @@ files the tool opens (Papyrus: `.di` with its `.uml` and `.notation`; Capella: `
 whose file name matches the project name is opened (else the first the puppet lists). Put a `NOTICE` (or `CREDITS`)
 in it when the source asks for attribution: it travels with the project, into "Download model" too.
 
+## Sandboxed importers: prepare and apply
+
+An importer reads a file from outside (a PDF, an archive), and a hostile file can make a parser allocate without end,
+hang, or worse. With a job sandbox configured, an importer that is split in two runs its reading half isolated:
+
+```python
+class MyImporter:
+    ...
+    def prepare(self, params, inputs, out_dir, emit):  # in the sandbox: no network, no puppet, no secrets
+        emit({"stage": "Read", "status": "running"})
+        ...                                            # inputs[0]: the uploaded file (read-only)
+        (Path(out_dir) / name).mkdir()                 # the project, and whatever apply() needs, in out_dir only
+        return {"project": name, "meta": {"title": ..., "source": ...}}
+
+    def apply(self, ctx):                              # in the backend, once the project is open
+        ctx.emit({"stage": "Diagram", "status": "running"})
+        ctx.puppet.post("/createDiagram", ...)         # ctx.out_dir, ctx.plan (out_dir/plan.json parsed), ctx.model
+```
+
+`prepare` gets the parameters as `run()` does, plus `_upload_name` (the file's name as the browser sent it) and
+`_taken` (project names already in the workspace: pick a free one, as `ctx.free_project_name` does). It raises an
+exception named `ImportFailed` to fail with a message for the person. Any other exception's text is not shown,
+because it could carry what the sandbox saw. `apply(ctx)` gets `out_dir`, `plan`, `puppet`, `model`,
+`project_dir`, `emit`, `check`, `cancelled`, `log`, `meta`. It may yield its events instead of calling `emit`.
+An importer keeps `run()` (and `post_open()`) for backends without a sandbox and for BenchWrap 0.4.0. Usually `run()`
+is prepare into `ctx.work_dir`, and `post_open()` is apply.
+
+When `BENCHWRAP_JOB_RUNNER` is set and the importer has both methods, the job runs like this:
+
+1. A first stage, "Sandbox: checking in an isolated container" (or "… process"), shows the time spent.
+2. `prepare` runs through the runner (`core/jobs`, `benchwrap_jobs`), with its events shown as they come.
+3. The backend checks the output: no links or special files, nothing outside `out_dir`, size and file caps, and a
+   `project` that is a folder of it with a `.project`.
+4. The core installs and opens `out_dir/<project>`, then runs `apply`.
+
+A limit or a refusal is the job's error ("limit reached: memory (4096 MB)", "limit reached: time (1500 s)", "the
+job's output has a link (…)"). Importers without the split keep running `run()` in the backend, with a warning in the
+log.
+
+| Variable | |
+|---|---|
+| `BENCHWRAP_JOB_RUNNER` | `container` (a rootless podman container per job, `benchwrap_jobs.container`) or `subprocess` (a child process with resource limits); unset: no sandbox |
+| `BENCHWRAP_JOB_IMAGE` | the container image (default `localhost/benchwrap-intake:latest`; build it with `tools/jobs/scripts/image-jobs.sh`, which installs the importer plugins into it; not published: `licensing-and-releases.md`) |
+| `BENCHWRAP_PODMAN` | the podman binary (default `podman`) |
+| `BENCHWRAP_JOB_MOUNTS` | read-only data directories for the jobs, `host-dir:container-dir`, comma-separated (e.g. a plugin's offline documents) |
+| `BENCHWRAP_JOB_ENV` | `NAME=value` pairs, comma-separated, set in the container (nothing of the backend's environment gets in otherwise) |
+| `BENCHWRAP_JOB_PREFIX`, `BENCHWRAP_JOB_CPUS`, `BENCHWRAP_JOB_PIDS`, `BENCHWRAP_JOB_TMP_MB`, `BENCHWRAP_JOB_UID` | container names (`bwjob-`), CPUs (2), processes (128), the `/tmp` tmpfs (256 MB), the image's user (10001) |
+| `BENCHWRAP_IMPORT_JOB_MEMORY_MB`, `_CPU_S`, `_WALL_S`, `_OUTPUT_MB`, `_FILES` | an import's prepare limits: 4096 MB, 1200 CPU s, 1500 s wall clock (at most `BENCHWRAP_IMPORT_TIMEOUT`), 1024 MB and 20000 files of output |
+
+The container runs with `--rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges`. The
+image's user is mapped onto the backend's own (`--userns=keep-id`), so what the job writes belongs to the backend.
+Memory has no swap on top (`--memory` = `--memory-swap`). CPUs, processes, CPU seconds, file size, 256 open files
+and core dumps are all capped. `/tmp` is a small tmpfs without exec. The inputs are mounted read-only at `/job/in` and
+the out directory at `/job/out`; nothing else of the host is mounted besides `BENCHWRAP_JOB_MOUNTS`. The wall clock
+and a cancel kill and remove the container from outside.
+
 ## Routes
 
 | Route | |
