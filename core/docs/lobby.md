@@ -32,7 +32,7 @@ The lobby is prefix-agnostic: it serves at its root, and a proxy in front strips
 
 A start copies the catalog's pristine `source` to `$BENCHWRAP_STATE/instances/<id>/` (git remotes removed; a source
 without a repository is git-initialised, so the historian works), runs `podman run -d --name bw-<id>` (`BENCHWRAP_CONTAINER_PREFIX`) `--label
-benchwrap.lobby=1 --memory … -p 127.0.0.1:<port>:8642 -v <copy>:/models <image>`, waits for `/health`, imports and
+benchwrap.lobby=1 --memory … -p 127.0.0.1:<port>:8642 -v <copy>:/models <image>` (plus the hardening below), waits for `/health`, imports and
 opens the model, then starts a backend (`uv run uvicorn benchwrap.main:app` in `core/app/backend`, with
 `PUPPET_URL`, `PUPPET_MODEL`, `PUPPET_PROJECT`, `PUPPET_MODEL_DIR` and `BENCHWRAP_PUBLIC=1`) and waits for
 `/api/status`. A stop asks the puppet to save, ends the backend's process group (the one the lobby started; PIDs are
@@ -127,6 +127,7 @@ the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disab
 | `BENCHWRAP_START_TIMEOUT` | `5m` | |
 | `BENCHWRAP_BACKEND_CMD`, `BENCHWRAP_BACKEND_CWD` | `uv run --frozen uvicorn benchwrap.main:app --host 127.0.0.1 --port {port}`, `core/app/backend` | |
 | `BENCHWRAP_PODMAN` | `podman` | |
+| `BENCHWRAP_PODMAN_HARDEN` | `1` | the puppet containers' hardening (below); `0` only for debugging |
 | `BENCHWRAP_TRUSTED_PROXIES` | `127.0.0.1,::1` | IPs/CIDRs whose `X-Forwarded-For` / `X-Forwarded-Email` are believed; the client is the right-most untrusted hop |
 | `BENCHWRAP_RL_GENERAL`, `BENCHWRAP_RL_WRITE` | `30/1:120`, `5/1:30` | per IP, `<count>/<seconds>[:<burst>]`; write = POST/PUT/PATCH/DELETE except cursor and presence heartbeats |
 | `BENCHWRAP_RL_SPAWN_IP`, `BENCHWRAP_RL_SPAWN_GLOBAL` | `4/60`, `12/60` | joins that start an instance |
@@ -134,6 +135,52 @@ the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disab
 | `BENCHWRAP_UPLOAD_LIMIT` | `26214400` (25 MB) | an importer's file upload (the one route that takes a file), instead of `BENCHWRAP_BODY_LIMIT` |
 | `BENCHWRAP_DOWNLOAD_MAX` | `209715200` (200 MB) | the card's download of a shared model: the project's size cap (uncompressed) |
 | `BENCHWRAP_CONTAINER_PREFIX` | `bw-` | instance containers are `<prefix><id>`; on startup only leftovers with this prefix are removed (two lobbies on one host: different prefixes) |
+
+## Container hardening
+
+Visitors drive a full modelling tool, so the puppet container gets, besides `--memory` and the catalog's `cpus`,
+these arguments (`hardening_args` in `benchwrap_lobby/instances.py`; `BENCHWRAP_PODMAN_HARDEN=0` drops them all, for
+debugging only). Tested with rootless podman 4.9 (cgroup v2, netavark) on the Capella 7.0.1 and Papyrus 7.1.0 images:
+the smoke tests (`tools/capella/scripts/smoke.py`, `tools/papyrus/scripts/smoke_papyrus.py`) and the Papyrus stress
+test (`tools/papyrus/scripts/stress_sequence.py`) pass with the same container log as without them, at a peak of about
+1.5 GB of memory and 130 tasks.
+
+| Argument | What it does |
+|---|---|
+| `--cap-drop=ALL` | no capabilities, also none in the bounding set |
+| `--security-opt=no-new-privileges` | no gain through setuid binaries or file capabilities |
+| podman's default seccomp profile | never `unconfined`, nothing to add |
+| `--read-only` (`--read-only-tmpfs=false`) | the image cannot be changed; only the tmpfs below and `/models` are writable |
+| `--tmpfs` `/tmp` 256m, `/workspace` 512m, `/root` 64m, `/var/lib/xkb` 16m | where the tool writes (below); size-capped, gone with the container, and charged to its memory limit |
+| `-v <copy>:/models:rw,noexec,nosuid,nodev` | the model copy: nothing in it runs |
+| `--userns=keep-id`, `--passwd-entry=…:/root:…` | the tool runs as the account's own uid, not as uid 0 of the container; files in `/models` stay the account's |
+| `--memory-swap` = `--memory` | no swap: a puppet that outgrows its limit is killed, not swapped |
+| `--pids-limit=512` | processes and threads (a puppet uses about 130) |
+| `--ulimit=nofile=4096:4096` | open files (a puppet holds about 250) |
+| `--network <container name>` | a network of its own, made at the start (`podman network create --internal --disable-dns`) and removed at the stop |
+
+Where the tool writes, and why each exception is there:
+
+- `/tmp`: Xvfb's socket and lock (`/tmp/.X11-unix`, `/tmp/.X99-lock`), its log, the JVM's `hsperfdata`.
+- `/workspace`: Eclipse's `-data` (workspace metadata, local history). It was thrown away with the container before.
+- `/root` (`HOME`, and the passwd entry's home, which Java reads as `user.home`): the install's OSGi configuration
+  area (`/opt/<tool>/configuration`) is read-only, so Equinox uses `~/.eclipse/…/configuration` with the install's as
+  its shared parent; there also the fontconfig and Java font caches. SWT and the file system bundle unpack their
+  native libraries there and load them, so this one tmpfs allows exec (with `noexec` SWT does not load). Without the
+  passwd entry the keep-id user's home is `/`, and Capella stops at "the configuration area could not be created".
+- `/var/lib/xkb`: Xvfb compiles its keymap there.
+- The network: a published port needs a network (`--network=none` discards `-p`), and an internal network still
+  takes published ports while it has no route out (no internet, no LAN, no host ports through pasta), and without
+  `--disable-dns` its DNS server would resolve outside names. One network per instance, because containers on the
+  same network reach each other: a visitor's puppet must not reach another session's. The puppets make no outbound
+  connections. A network left by a crash is reused by the next start of that model (`--ignore`); `podman network
+  prune` removes unused ones.
+
+Not used, and why: `--ulimit nproc` counts every process of the account's uid on the host (keep-id maps the container
+user to it), so a per-container value either fails `podman run` or limits nothing; `--pids-limit` is the per-container
+limit. `--userns=auto` needs more subordinate ids than a default account has (65536) and would make `/models` foreign
+to the account (the backend writes there too). A catalog entry's `podman_args` come after these, and podman takes the
+last value of `--memory-swap`, `--pids-limit` and `--ulimit`; a second `--tmpfs` for the same path is an error.
 
 Deployment: rootless podman with the puppet images, uv, the backend synced (`uv sync` in `core/app/backend`) and the
 frontend built; `benchwrap-lobby.service.example` is a systemd user unit.
