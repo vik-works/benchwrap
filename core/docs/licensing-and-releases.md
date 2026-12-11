@@ -47,3 +47,41 @@ also carries, in `/usr/share/benchwrap/fonts`, Latin WOFF2 subsets of Arimo and 
 says what was changed (Apache-2.0 §4(b)); the licence text is in `/usr/share/benchwrap/LICENSES`. The puppet embeds
 the subsets in its SVG exports under their own names. `svg-fonts.sh` refuses a font whose licence record declares a
 Reserved Font Name.
+
+## The intake image (job sandbox): not published
+
+`tools/jobs/Dockerfile` (built by `tools/jobs/scripts/image-jobs.sh`) is the image that `BENCHWRAP_JOB_RUNNER=container`
+runs a job on an uploaded file in (`core/docs/importers.md`, "Sandboxed importers"). It holds the Debian-based
+`python:3.13-slim` image (Python under the PSF licence, Debian's packages under theirs), `benchwrap_jobs`
+(Apache-2.0), PyMuPDF with what it requires (numpy, onnxruntime, networkx, protobuf, flatbuffers, psutil, PyYAML,
+tabulate, packaging: BSD, MIT and Apache licences), and whatever importer plugins the deployment adds at build time.
+`/usr/share/benchwrap/contents.txt` in the image lists every Python distribution with its version and licence; the
+packages keep their licence files in their `.dist-info` directories.
+
+**PyMuPDF (and MuPDF in it) is under the GNU AGPL 3.0, or a commercial licence from Artifex.** benchwrap itself does not
+depend on it: the repository has no PyMuPDF code, and the Dockerfile only installs it when someone builds the image.
+What the AGPL asks of whoever does depends on what is done with the image (our reading of the licence text, not legal
+advice):
+
+- **Built and run internally, users of the organisation only.** No obligation: the AGPL allows running and modifying
+  without conditions as long as nothing is conveyed (§2); handing the image to another team of the same organisation,
+  or to contractors working only for it, is not conveying.
+- **Run as part of a service that people outside reach over the network (the public sandbox).** §13 obliges whoever
+  *modifies* the program to offer its Corresponding Source to everyone who interacts with it over the network. Read
+  narrowly, an unmodified PyMuPDF carries no §13 duty. Artifex, who sells the commercial licence, reads it broadly: an
+  application built on PyMuPDF and offered over a network is a work based on it, so the whole application must be
+  offered under the AGPL, or licensed commercially. The application here is the job worker and the importer plugin
+  that imports PyMuPDF (both Apache-2.0, which the AGPL allows to be combined with it). To be safe under the broad reading,
+  publish the source of every plugin installed in the image and link to it, together with the PyMuPDF version, from
+  the service. An unpublished plugin behind a public sandbox needs one of three things: published source, a commercial
+  licence, or a parser that is not AGPL. This was already the case in 0.4.0, where the plugin ran PyMuPDF in the
+  backend's own process. The container changes nothing about it.
+- **Published (a public registry, a download).** That is conveying the object code of PyMuPDF and MuPDF: their
+  Corresponding Source must go with it or be offered for three years (§6). The combined work (the worker with the
+  plugins) is conveyed under the AGPL as a whole, with the licence text and notices. It would also redistribute
+  onnxruntime's third-party notices, Debian, and the plugins.
+
+So the intake image is **not published**. It is not in `.github/workflows/release.yml` and must not be added there.
+Each deployment builds it where it runs (`image-jobs.sh`, with `PLUGIN_DIR` / `PLUGINS` for its importer plugins),
+and its labels say "internal use, not distributed". If it is ever to be published, first replace PyMuPDF
+with a parser under a permissive licence, or buy the commercial licence and record it here.

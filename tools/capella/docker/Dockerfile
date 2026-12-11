@@ -42,7 +42,7 @@ COPY core/puppet /src/core/puppet
 COPY core/scripts/build-core.sh /src/core/scripts/
 COPY tools/capella/puppet /src/tools/capella/puppet
 COPY tools/capella/scripts/build.sh /src/tools/capella/scripts/
-# (build.sh picks the version-specific sources and the Java level from the Capella it finds: 7.x or 5.1)
+# (build.sh picks the version-specific sources and the Java level from the Capella it finds: 7.x, 6.0 or 5.1)
 RUN CAPELLA_HOME=/opt/capella bash /src/tools/capella/scripts/build.sh
 
 FROM runtime

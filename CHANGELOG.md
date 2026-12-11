@@ -9,6 +9,57 @@ SPDX-License-Identifier: Apache-2.0
 What changed from one release to the next. Versions follow `VERSION`; a release is the tag `v<version>` (see
 `core/docs/licensing-and-releases.md`).
 
+## 0.5.0
+
+Visitors make models of their own in the lobby, from a zipped Eclipse project or a specification. Each one becomes its
+own card and instance. Uploads and the parsing of untrusted files go through layered checks and a job sandbox.
+
+### Added
+
+- **"New model" in the lobby:**
+  - a "+" card, always last in the grid, with a dialog that has one drop area for a project archive (.zip) or a
+    specification PDF; it can also offer a published document to choose;
+  - a project archive's tool and version are detected (Capella from the `.afm`, the version comment, the `.aird`'s
+    Sirius level or the namespaces, plus the add-ons; Papyrus from the UML2 version and the SysML profile), and the
+    catalog's `[[tool]]` entries pick the image. Without a matching image the dialog gives an honest answer: what the
+    project is, what the sandbox has, and the ways out (migrating only where a tool can);
+  - each made model gets its own card and instance, listed for everyone, kept until deleted, and it survives a lobby
+    restart;
+  - while a model is made, its card is greyed and pulsating and shows the steps live (upload, checks, tool and
+    version, starting, the importer's stages, opening, diagrams); the workbench shows them too.
+- **Catalog:**
+  - `[[tool]]`: tool images, with `versions`, `profiles`, `addons` and `migrates`;
+  - `[[template]]`: the ways into "New model" (a project archive, or any importer plugin);
+  - `[[namespace]]`: detection rules.
+  - Adding a tool image (e.g. Capella 6.0) is a catalog entry plus an image build.
+- **Owner and operator:**
+  - the browser that made a model deletes it from the card's "…" menu, after an in-app confirmation (ownership is
+    the lobby's client id kept in local storage, plus the display name; there are no accounts);
+  - the operator has `benchwrap-demo models`, `delete <id>` and `audit`.
+- **Container sandbox:** `BENCHWRAP_JOB_RUNNER=container` runs every job on untrusted input (the lobby's archive
+  check, an importer's `prepare()`) in a rootless podman container of its own: no network, read-only root, no
+  capabilities, memory, CPU, process and file caps, killed from outside on its wall clock. Its image is built from
+  `tools/jobs` with the importer plugins in it (not published). The default stays the subprocess sandbox.
+- **Built-in importer `project-archive`:** a zipped Capella or Papyrus project, checked and opened as it is.
+- **Importers in a sandbox:**
+  - an importer may split into `prepare()`, which reads the input in the job sandbox, and `apply()`, which builds in
+    the open model in the backend;
+  - importers with only `run()` still run in the backend, with a warning that they are not sandboxed.
+- **`core/jobs` (benchwrap_jobs):**
+  - the shared upload intake: quarantine, type sniffing, sha256;
+  - project archive checks: zip slip, links, devices, zip bombs (also nested), XML with a DTD;
+  - the runner seam (`SubprocessRunner` with resource limits and no secrets; a container runner fits behind it).
+- **Audit:** `state/logs/audit.jsonl` has a line per upload, refusal, made model and deletion.
+- **Docs:** `core/docs/security-uploads.md` (the threat model and the runner seam).
+
+### Changed
+
+- **Limits:** creation rates and caps on made models and their disk use (`BENCHWRAP_RL_CREATE*`,
+  `BENCHWRAP_MODELS_MAX`, `BENCHWRAP_MODELS_DISK_MAX`); archive caps (`BENCHWRAP_ARCHIVE_*`).
+- **Importer uploads:** the backend checks an upload's type against the file parameter by its content (415
+  otherwise) and logs its size and sha256.
+- **Project names:** an imported project's name may contain inner spaces, as Capella's samples do.
+
 ## 0.4.1
 
 ### Fixed

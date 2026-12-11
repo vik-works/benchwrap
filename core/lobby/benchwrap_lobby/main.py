@@ -14,6 +14,9 @@
                                        "importers": the card's "New model from …" actions)
   GET  /lobby/api/models/<id>/download the shared model's project as a zip (catalog download = true; running, or
                                        stopped with its work kept)
+  POST /lobby/api/new?template=<id>    "New model" (newmodels.py): the body is the file (a project .zip, a PDF) or JSON
+                                       {"params"} (an importer's choice); 201 {model}, or a refusal with {error, message}
+  DELETE /lobby/api/models/<id>        delete a made model: only the browser that made it (X-Client-Id)
   GET  /lobby/api/me                   {"user": X-Forwarded-Email from the trusted proxy, or null}
   GET  /lobby/api/legal                the catalog's [legal] (operator, notices) and the facts the Legal section states
   *    /m/<id>/api/<rest>              streamed reverse proxy to that instance's backend /api/<rest>
@@ -38,7 +41,11 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from starlette.background import BackgroundTask
 
 from . import download as zipper
-from .config import ID_RE, Settings, load_settings
+from benchwrap_jobs.archive import Limits as ArchiveLimits
+from benchwrap_jobs.intake import TooLarge, accepted_types
+from benchwrap_jobs.runner import JobFailed, JobLimits, inspect_archive
+from .config import ID_RE, Catalog, Settings, load_settings
+from .newmodels import FAILED, owner_key
 from .instances import ACTIVE, BACKGROUND, ERROR, FRESH, RESUMED, RUNNING, STOPPED, Instance, Manager
 from .limits import Buckets, retry_after
 
@@ -78,6 +85,35 @@ AGENT = ("/api/agent/plan", "/api/agent/apply", "/api/agent/verify")
 UPLOAD = re.compile(r"/m/[a-z0-9][a-z0-9-]{0,39}/api/importers/[A-Za-z0-9_.-]{1,80}/jobs")
 
 DISABLED = {"error": "disabled", "message": "The demo is switched off for now. Please come back later."}
+NEW = "/lobby/api/new"  # "New model": its body may be a file (the upload limit, like an importer's file)
+
+
+def no_image_message(cat: Catalog, p: dict, addon: str | None = None) -> tuple[str, str | None]:
+    """The honest answer when no [[tool]] opens a project: what it is, what this sandbox has, the ways out (an
+    administrator installs an image for it; or migrate it, only where a [[tool]] says it can). addon: the add-on that
+    does not match (the tool's version does)."""
+    tool = p.get("tool")
+    have = [t for t in cat.tools if t.tool == tool]
+    if addon:
+        return (f"This is a {p['label']} project that uses {addon}. Ask an administrator to install a tool image with "
+                f"that add-on version, or remove the add-on's data from the model.", None)
+    has = ", ".join(t.label + (f" (with {', '.join(t.profiles)})" if t.profiles and tool == "papyrus" else "")
+                    for t in have)
+    mig = cat.migrator_for(tool, p.get("version"))
+    if tool == "capella":
+        note = f" ({p['note']})" if p.get("note") else ""
+        what = f"This is a {p['label']} project{note}." if p.get("version") else \
+            "This is a Capella project of an unknown version."
+        want = f"a {p['label']} tool image" if p.get("version") else "a tool image for it"
+    else:
+        extra = f", written by {p['release']}" if p.get("release") else ""
+        what = f"This is a {p['label']} model{extra}."
+        want = "a Papyrus tool image for it" + (f" (with {', '.join(p.get('profiles') or [])})" if p.get("profiles") else "")
+    msg = f"{what} This sandbox has {has or f'no {tool.capitalize()}'}: ask an administrator to install {want}"
+    if mig:
+        msg += f", or migrate the model to {mig.label} (open it in {mig.label} on a desktop: the project's Migration " \
+               f"menu) and upload the migrated project"
+    return msg + ".", mig.label if mig else None
 
 
 class Limits:
@@ -108,7 +144,7 @@ class Limits:
         except ValueError:
             length = 0
         # an importer's file (a specification PDF) is the one body allowed to be big: its own, configurable cap
-        upload = scope["method"] == "POST" and bool(UPLOAD.fullmatch(scope["path"]))
+        upload = scope["method"] == "POST" and (bool(UPLOAD.fullmatch(scope["path"])) or scope["path"] == NEW)
         limit = self.s.upload_limit if upload else self.s.body_limit
         if length > limit:
             mb = f" (at most {limit / 1048576:.0f} MB)" if upload else ""
@@ -133,6 +169,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     mgr = Manager(s)
     spawn_ip = Buckets(s.rl_spawn_ip)
     spawn_global = Buckets(s.rl_spawn_global)
+    create_client = Buckets(s.rl_create)  # "New model": per client id
+    create_ip = Buckets(s.rl_create)  # … and per IP
+    create_global = Buckets(s.rl_create_global)
     sse_open: dict[str, int] = {}
     zipping = asyncio.Semaphore(1)  # one download is zipped at a time (CPU and disk)
     proxy = httpx.AsyncClient(timeout=httpx.Timeout(10, read=310),
@@ -162,18 +201,182 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # ------------------------------------------------------------ lobby API
 
     @app.get("/lobby/api/models")
-    async def models(show: str = ""):
+    async def models(request: Request, show: str = ""):
         mgr.refresh_catalog()
         ids = {x for x in show.split(",") if x}  # unlisted entries the page was linked to (?show=<id>)
-        return {"enabled": mgr.enabled(), "capacity": {"running": mgr.running_count(), "max": s.max_instances},
-                "models": [mgr.describe(i) for i in mgr.listed(ids)]}
+        client = request.headers.get("x-client-id")
+        out = {"enabled": mgr.enabled(), "capacity": {"running": mgr.running_count(), "max": s.max_instances},
+               "models": [mgr.describe(i, client) for i in mgr.listed(ids)]}
+        new = mgr.new_info()
+        if new:
+            out["new"] = new
+        return out
 
     @app.get("/lobby/api/models/{mid}")
-    async def model(mid: str):
+    async def model(mid: str, request: Request):
         inst = inst_or_404(mid)
         if not inst:
             return deny(404, {"error": "unknown model"})
-        return mgr.describe(inst)
+        return mgr.describe(inst, request.headers.get("x-client-id"))
+
+    @app.delete("/lobby/api/models/{mid}")
+    async def delete_model(mid: str, request: Request):
+        """A made model, by the browser that made it (the operator: benchwrap-demo delete <id>)."""
+        rec = mgr.records.get(mid)
+        if rec is None:
+            if mid in mgr.catalog.models:
+                return deny(403, {"error": "catalog", "message": "A catalog entry cannot be deleted here."})
+            return deny(404, {"error": "unknown model"})
+        client = request.headers.get("x-client-id")
+        if not mgr.owns(rec, client):
+            mgr.audit("delete-refused", id=mid, client=owner_key(client))
+            return deny(403, {"error": "not yours", "message": "Only the browser that made this model can delete it "
+                                                                "(or the sandbox's operator)."})
+        await mgr.delete(mid, "owner")
+        return {"deleted": mid}
+
+    @app.post(NEW)
+    async def new_model(request: Request, template: str = "", title: str = ""):
+        """"New model": a project archive or a PDF as the body (any content type but JSON; its name in X-Upload-Name),
+        or JSON {"params": {...}} for an importer's choice (a published document). Checked in layers (the edge here,
+        the intake, the isolated inspection: core/docs/security-uploads.md); 201 {model, detected?} or a refusal
+        {error, message} that the dialog shows as it is."""
+        mgr.refresh_catalog()
+        cat = mgr.catalog
+        ip = ip_of(request)
+        client = request.headers.get("x-client-id")
+        owner = owner_key(client)
+        name = forwarded_email(s, request) or urllib.parse.unquote(request.headers.get("x-user") or "").strip()[:80] or None
+        upload_name = urllib.parse.unquote(request.headers.get("x-upload-name") or "").replace("/", "_")[-200:] or None
+        tpl = cat.template(template)
+        audit = {"template": template or None, "client": owner, "name": name, "file": upload_name}
+
+        def refuse(status: int, error: str, message: str, wait: float | None = None, **extra):
+            mgr.audit("refused", reason=error, message=message[:300], **audit,
+                      **{k: v for k, v in extra.items() if k in ("detected",)})
+            return deny(status, {"error": error, "message": message, **extra}, wait)
+
+        if tpl is None:
+            return refuse(404, "template", "This sandbox has no such way to make a model.")
+        if not mgr.enabled():
+            return refuse(503, "disabled", DISABLED["message"])
+        if not owner:
+            return refuse(400, "client", "The browser sent no client id (X-Client-Id): reload the page.")
+        if mgr.made_count() >= s.models_max:
+            return refuse(507, "models", f"The sandbox holds {s.models_max} made models, as many as it may: a new one "
+                                         f"is possible once one is deleted.")
+        if s.models_disk_max and await asyncio.to_thread(mgr.made_disk) >= s.models_disk_max:
+            return refuse(507, "disk", "The sandbox's storage for made models is full: a new one is possible once one "
+                                       "is deleted.")
+        if mgr.running_count() >= s.max_instances:
+            return refuse(503, "capacity", f"All {s.max_instances} instances are in use, and a new model needs one of "
+                                           f"its own. Try again in a few minutes.")
+        wait = (create_client.peek(owner) or create_ip.peek(ip) or create_global.peek("*") or spawn_ip.peek(ip)
+                or spawn_global.peek("*"))
+        if wait:
+            return refuse(429, "rate", f"Too many new models just now: try again in {max(1, round(wait / 60))} min.",
+                          wait)
+        ctype = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+        received = None
+        scratch = mgr.quarantine.new_path()
+        try:
+            detected, params, project = None, {}, None
+            if ctype == "application/json":
+                try:
+                    body = await request.json()
+                    params = (body or {}).get("params") or {}
+                    title = title or str((body or {}).get("title") or "")
+                except ValueError:
+                    return refuse(400, "params", "The request is not JSON.")
+                if tpl.kind == "importer" and not tpl.choices:
+                    return refuse(400, "params", "Drop a file: this sandbox takes files here, no choice of documents.")
+                if tpl.kind == "project":
+                    return refuse(400, "file", "A project archive (.zip) is needed.")
+                if not isinstance(params, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in params.items()):
+                    return refuse(400, "params", "params: an object of strings.")
+                known = next((x for x in mgr._learned("_all") if isinstance(x, dict) and x.get("id") == tpl.importer), {})
+                spec = {p["id"]: p for p in known.get("params") or []}
+                label = None
+                for k, v in params.items():
+                    p = spec.get(k)
+                    if spec and (p is None or v not in {c["value"] for c in p["choices"]}):
+                        return refuse(400, "params", f"{k}: not one of the choices this sandbox offers.")
+                    if p:
+                        label = next(c["label"] for c in p["choices"] if c["value"] == v)
+                if not params:
+                    return refuse(400, "params", "Choose a document, or drop a file.")
+                source = label or ", ".join(params.values())
+                tool = cat.tool_named(tpl.tool)
+                checks, detected_label = "a published document (fetched and checked by the importer)", None
+                title = title or source
+            else:
+                try:
+                    received = await mgr.quarantine.receive(request.stream(), s.upload_limit)
+                except TooLarge as e:
+                    return refuse(413, "too-large", f"The file is too large ({e}).", limit=s.upload_limit)
+                audit.update(size=received.size, sha256=received.sha256, sniffed=received.kind)
+                if not received.size:
+                    return refuse(400, "empty", "The file is empty.")
+                kinds = accepted_types(tpl.accept)
+                if kinds and received.kind not in kinds:
+                    what = " or ".join(sorted(kinds)).upper()
+                    return refuse(415, "type", f"This file is not a {what} by its content"
+                                               f"{' (whatever its name says)' if upload_name else ''}.")
+                if tpl.kind == "project":
+                    try:
+                        verdict = await asyncio.to_thread(
+                            inspect_archive, received.path,
+                            ArchiveLimits(max_bytes=s.archive_max, max_files=s.archive_files, max_ratio=s.archive_ratio,
+                                          max_member=s.archive_max, max_total_ratio=s.archive_ratio / 2),
+                            scratch, JobLimits(memory_mb=s.worker_memory // 1048576, cpu_s=s.worker_cpu,
+                                               wall_s=s.worker_wall, output_mb=0, files=0),
+                            cat.namespaces)
+                    except JobFailed as e:
+                        return refuse(422, "timeout" if e.timeout else "broken", f"The archive could not be checked: {e}.")
+                    if not verdict.get("ok"):
+                        return refuse(422, verdict.get("kind") or "broken", verdict.get("message") or "Refused.",
+                                      detected=verdict.get("detected"))
+                    project = verdict["project"]
+                    detected = project
+                    tool, addon = cat.match_tool(project)
+                    if tool is None:
+                        msg, mig = no_image_message(cat, project, addon)
+                        return refuse(422, "no-image", msg, detected=project, migrate=mig)
+                    title = title or project["project"]
+                    detected_label = f"{project['label']} project"
+                    mb = project["bytes"] / 1048576
+                    checks = f"{project['files']} files, {mb:.1f} MB unpacked: no unsafe entries"
+                else:
+                    tool = cat.tool_named(tpl.tool)
+                    stem = Path(upload_name or "document").stem
+                    title = title or (" ".join(stem.split())[:120] or "New model")
+                    detected_label = None
+                    checks = f"a {received.kind.upper() if received.kind else 'file'} by its content, sha256 {received.sha256[:12]}…"
+                source = upload_name or "an upload"
+            if tool is None:
+                return refuse(503, "tool", "This sandbox has no tool image for this.")
+            create_client.take(owner)
+            create_ip.take(ip)
+            create_global.take("*")
+            spawn_ip.take(ip)
+            spawn_global.take("*")
+            title = " ".join(title.split())[:120] or "New model"
+            inst = mgr.create(template=tpl, tool=tool, title=title, owner=owner, owner_name=name,
+                              upload=received.path if received else None, upload_name=upload_name, params=params,
+                              source=source, detected=detected, detected_label=detected_label, checks=checks,
+                              sha256=received.sha256 if received else None, size=received.size if received else None)
+            if title:
+                mgr.records[inst.model.id]["creation"]["titleGiven"] = bool(request.query_params.get("title"))
+            mgr.audit("accepted", id=inst.model.id, tool=tool.id, image=tool.image,
+                      detected=(detected or {}).get("label"), **audit)
+            return JSONResponse({"model": mgr.describe(inst, client), **({"detected": detected} if detected else {})},
+                                status_code=201)
+        finally:
+            if received and received.path.exists():
+                received.path.unlink(missing_ok=True)
+            if scratch.exists():
+                import shutil
+                shutil.rmtree(scratch, True)
 
     @app.post("/lobby/api/models/{mid}/keepalive")
     async def keepalive(mid: str, request: Request):
@@ -198,6 +401,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not mgr.enabled():
             log.info("join %s refused: disabled", who)
             return deny(503, DISABLED)
+        made = mgr.records.get(mid)
+        if made and (made.get("creation") or {}).get("state") == FAILED:
+            return deny(409, {"error": "failed", "message": "This model could not be made."})
+        if made and fresh:
+            return deny(409, {"error": "made", "message": "A made model has no original to start from again."})
         if inst.state == RUNNING and fresh:
             # a fresh copy replaces the running one: only when nobody else is in it
             others = inst.users(s.user_window) - (1 if inst.has_user(client, s.user_window) else 0)

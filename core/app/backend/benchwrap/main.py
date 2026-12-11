@@ -13,6 +13,7 @@ run: uv run uvicorn benchwrap.main:app --port 8000
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -35,6 +36,7 @@ import elk_layout  # noqa: E402  (the same builder the round-trip test scripts u
 
 from .historian import Historian  # noqa: E402
 from . import adapters, agent, download, gitundo, importers, persist, requestlog, scenario_dsl, workflow  # noqa: E402
+from benchwrap_jobs import intake  # noqa: E402  (core/jobs, on sys.path by benchwrap/__init__.py)
 from .adapters.base import NOT_HANDLED, Adapter, http_error, no_route  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
@@ -1936,14 +1938,27 @@ async def start_import(importer_id: str, request: Request, params: str | None = 
                                        dir=os.environ.get("BENCHWRAP_IMPORT_WORK") or None)
             upload = Path(tmp)
             size = 0
+            digest = hashlib.sha256()
+            head = b""
             with os.fdopen(fd, "wb") as f:
                 async for chunk in request.stream():
                     size += len(chunk)
                     if size > IMPORT_MAX_UPLOAD:
                         raise HTTPException(413, f"the file is larger than {IMPORT_MAX_UPLOAD // (1024 * 1024)} MB")
+                    if len(head) < 2048:
+                        head += chunk[:2048 - len(head)]
+                    digest.update(chunk)
                     f.write(chunk)
             if not size:
                 raise HTTPException(400, "the file is empty")
+            # the type by the content, never by the name or the Content-Type: where the parameter says what it takes
+            sniffed = intake.sniff(head)
+            kinds = intake.accepted_types(spec[file].get("accept") or "")
+            print(f"upload importer={importer_id} user={urllib.parse.unquote(x_user or '-')[:80]!r} "
+                  f"client={(x_client_id or '-')[:40]} name={name!r} size={size} sha256={digest.hexdigest()} "
+                  f"type={sniffed} verdict={'ok' if not kinds or sniffed in kinds else 'refused'}", flush=True)
+            if kinds and sniffed not in kinds:
+                raise HTTPException(415, f"the file is not a {' or '.join(sorted(kinds)).upper()} by its content")
             given = json.loads(params) if params else {}
         if not isinstance(given, dict):
             raise HTTPException(400, "params: an object expected")

@@ -86,13 +86,15 @@ Access rules in front of the demo (a sign-on, an address allowlist) must come be
 
 ## 7. Egress firewall
 
-`core/lobby/deploy/example/nftables-benchwrap.nft`, appended to `/etc/nftables.conf`: the service account may answer
-on loopback and open connections there only to its own ports and the assistant's gateway; everything else it sends is
-dropped (other services of the host, the LAN, tunnels, the internet). This matters because the puppet containers run
-a full modelling tool driven by strangers: keep the port list in step with the lobby unit's port ranges. Rootless
-podman's network helper (pasta) runs as the account, so the containers' traffic is covered too; with pasta's host
-mapping, the host's other addresses are reached over loopback as well, which the port list also covers. Check after
-every change, as the account:
+`core/lobby/deploy/example/nftables-benchwrap.nft`, appended to `/etc/nftables.conf`: the service account may answer on
+loopback and open connections there only to its own ports and the assistant's gateway; everything else it sends is
+dropped (other services of the host, the LAN, tunnels, the internet). This matters because the puppet containers run a
+full modelling tool driven by strangers: keep the port list in step with the lobby unit's port ranges. Rootless podman's
+network helper (pasta) runs as the account, so the containers' traffic is covered too; with pasta's host mapping, the
+host's other addresses are reached over loopback as well, which the port list also covers. The lobby puts each puppet
+container on an internal network of its own (lobby.md, "Container hardening"), so the puppets reach none of this anyway;
+the firewall still covers the backends and anything started with `BENCHWRAP_PODMAN_HARDEN=0`. Check after every change,
+as the account:
 
 ```sh
 sudo -u benchwrap timeout 4 bash -c 'exec 3<>/dev/tcp/127.0.0.1/22' && echo OPEN || echo blocked

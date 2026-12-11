@@ -2,7 +2,7 @@ Manifest-Version: 1.0
 Bundle-ManifestVersion: 2
 Bundle-Name: BenchWrap Papyrus Puppet
 Bundle-SymbolicName: benchwrap.papyrus.puppet;singleton:=true
-Bundle-Version: 0.4.1
+Bundle-Version: 0.5.0
 Bundle-RequiredExecutionEnvironment: JavaSE-17
 Bundle-ActivationPolicy: lazy
 Require-Bundle: benchwrap.puppet.core,

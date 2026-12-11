@@ -32,6 +32,7 @@ import { APP_VERSION } from './version'
 import { MOBILE_QUERY, useMediaQuery } from './mobile'
 import { Icon } from './Icon'
 import { ImportCard, NewModel } from './NewModel'
+import { CreationPanel } from './NewModelLobby'
 import { ShareButton } from './Share'
 import { linkFor, parseHash, shareLink, writeRoute, type Route as LinkRoute } from './deeplink'
 
@@ -1380,6 +1381,7 @@ function Workbench() {
 
       {instanceDown && <InstanceDown state={instanceDown} />}
       <InstanceNotice down={instanceDown} />
+      {modelId && <CreationPanel id={modelId} />}
       {importOpen && <NewModel job={importJob} showJob={importOpen === 'job'} preset={importPreset} share={modelId ? share : null} onShare={setShare} onClose={() => {
         setImportOpen(false)
         setImportPreset(null)
@@ -1644,7 +1646,7 @@ function InstanceDown({ state }: { state: string }) {
     <div className="instance-down" role="alert">
       <CircleAlert size={16} />
       <span>
-        This model's instance is {why}. {starting ?? (kept ? `Your work is kept until ${keptTime(kept.until)}: a new start resumes it.` : 'A new start begins from the original model.')}
+        This model's instance is {why}. {starting ?? (kept ? `Your work is kept${kept.until ? ` until ${keptTime(kept.until)}` : ''}: a new start resumes it.` : 'A new start begins from the original model.')}
       </span>
       {state !== 'starting' && !starting && (
         <button onClick={() => void restart()}>Start it again</button>

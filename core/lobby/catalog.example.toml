@@ -84,3 +84,92 @@ memory = "2g"
 # importer_labels = { my-importer = "a published specification" }
 # download = true
 # memory = "3g"
+
+# ---------------------------------------------------------------- "New model" (the lobby's "+" card)
+# Visitors make models of their own: each becomes its own card and instance, listed for everyone, kept until its maker
+# (the browser that made it) or the operator (benchwrap-demo delete <id>) deletes it. core/docs/lobby.md, "New model";
+# the upload checks: core/docs/security-uploads.md. Without [[tool]] entries there is no "+" card.
+#
+# [[tool]]: a tool image a made model can run in. Per entry:
+#   id           short name (default <tool>-<tool_version>)
+#   tool         capella | papyrus
+#   label        what the lobby shows ("Capella 7.0.1")
+#   tool_version the card's badge
+#   versions     the detected versions it opens: "7.0.*", "7.0" (7.0 and 7.0.x), a range ">=6.0, <6.1", or "*".
+#                Capella: the release (from the project's .afm, else its version comment, its .aird's Sirius level or
+#                its namespaces; Capella opens only its own major.minor). Papyrus: the UML2 metamodel version ("5.*").
+#   profiles     Papyrus: the profiles the image has (["SysML 1.6"]); a model applying another one does not match
+#   addons       Capella: the add-on viewpoints the image has, id (or its last parts) = versions, e.g.
+#                { "capella.filtering" = "1.7.*", "vp.requirements" = "0.14.*" }; omitted: not checked
+#   migrates     versions this tool can migrate: the refusal of such a project offers "or migrate the model to <label>"
+#   image, memory, cpus, mode, env, podman_args   as for [[model]]
+#   default      the entry an importer template of this tool uses (else the first of the tool)
+# The first matching entry wins. Without one, the visitor reads what the project is, what this sandbox has, and that
+# an administrator can install an image for it. Adding a tool image = an entry here plus the image build.
+
+[[tool]]
+id = "capella-7.0"
+tool = "capella"
+label = "Capella 7.0.1"
+tool_version = "7.0.1"
+versions = ["7.0.*", "7.0"]
+migrates = [">=5.0, <7.0"]
+image = "capella-puppet:latest"
+mode = "workbench"
+memory = "3g"
+
+# Capella 6.0 (tools/capella/docker/6.0.0, built with TAG=capella-puppet:6.0.0 ... --build-arg CAPELLA_VERSION=6.0.0)
+# [[tool]]
+# id = "capella-6.0"
+# tool = "capella"
+# label = "Capella 6.0.0"
+# tool_version = "6.0.0"
+# versions = ["6.0.*", "6.0"]
+# image = "capella-puppet:6.0.0"
+# mode = "workbench"
+# memory = "3g"
+
+[[tool]]
+id = "papyrus-7.1"
+tool = "papyrus"
+label = "Papyrus 7.1.0"
+tool_version = "7.1.0"
+versions = ["5.*"]
+profiles = ["SysML 1.6"]
+image = "papyrus-puppet:latest"
+memory = "3g"
+
+# [[template]]: the ways into "New model" (default without any: a project template). Per entry:
+#   id           short name
+#   kind         project (a project archive, .zip: the built-in project-archive importer, the image from [[tool]])
+#                | importer (an importer plugin of the backend)
+#   importer     the importer id (kind importer)
+#   tool         kind importer: the [[tool]] it runs on (an id, or capella | papyrus for that tool's default)
+#   accept       file name endings the drop area routes here ([".zip"] for project, e.g. [".pdf"])
+#   label, description, phrase   the dialog's wording
+#   choices      offer the importer's choice parameters, e.g. published documents (default true); false: files only
+#   file_param   the importer's file parameter (default: its only one)
+# The dialog offers an importer's first choice parameter (e.g. a published specification) as it learned it from the
+# backend (BENCHWRAP_IMPORTERS_CMD at startup, and every running backend).
+
+[[template]]
+id = "project"
+kind = "project"
+
+# [[template]]
+# id = "eulynx"
+# kind = "importer"
+# importer = "eulynx"
+# tool = "papyrus"
+# accept = [".pdf"]
+# label = "From a EULYNX specification"
+# phrase = "a EULYNX specification"
+
+# [[namespace]]: detection rules before the built-in ones (benchwrap_jobs/archive.py DEFAULT_RULES), for a tool
+# release the built-ins do not know. tool, kind (metamodel | profile | sirius), uri (exact) or pattern (a regular
+# expression; group 1 = the version), version (fixed), label, note.
+# [[namespace]]
+# tool = "capella"
+# kind = "sirius"
+# pattern = "15\\.5(\\..*)?"
+# version = "7.1"
