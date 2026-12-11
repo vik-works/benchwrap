@@ -109,9 +109,17 @@ class Backend:
                 return httpx.Response(200, json={"job": {"state": "failed", "events": ev, "error": "Tool and version: no",
                                                          "finished": 1}})
             ev += [{"stage": "Open in the modelling tool", "status": "done", "phase": "open"},
-                   {"stage": "Diagrams", "status": "done", "phase": "post", "counts": {"diagrams": 119}}]
+                   {"stage": "Diagrams", "status": "done", "phase": "post", "message": "3 diagrams"},
+                   {"stage": "State machine A", "status": "done", "phase": "post", "counts": {"states": 9}},
+                   {"stage": "Block diagrams", "status": "done", "phase": "post", "counts": {"diagrams": 1}}]
+            if self.polls < 3:  # the model is open, the diagrams are being built: not ready yet
+                ev[-1] = {**ev[-1], "status": "running"}
+                return httpx.Response(200, json={"job": {"state": "post", "events": ev, "finished": None}})
             return httpx.Response(200, json={"job": {"state": "done", "events": ev, "finished": 2,
                                                      "model": "/IFE/IFE.aird", "meta": {"title": "IFE from the zip"}}})
+        if path == "/api/diagrams":
+            return httpx.Response(200, json=[{"uid": "a", "diagram": True}, {"uid": "b", "diagram": True},
+                                             {"uid": "c", "diagram": True}, {"uid": "t", "diagram": False}])
         return httpx.Response(200, json={"status": "ok"})
 
 
@@ -221,7 +229,19 @@ class NewModels(unittest.IsolatedAsyncioTestCase):
         entry = next(m for m in other["models"] if m["id"] == mid)
         self.assertFalse(entry["mine"])
         self.assertEqual((entry["tool"], entry["toolVersion"]), ("capella", "7.0.1"))
+        # while the importer builds the diagrams (the job's post phase), the model is still being made
+        for _ in range(200):
+            steps = {s["id"]: s for s in self.mgr.records[mid]["creation"]["steps"]}
+            if steps["diagrams"]["status"] == "running":
+                break
+            await asyncio.sleep(0.02)
+        self.assertEqual(self.mgr.records[mid]["creation"]["state"], "creating")
+        self.assertEqual(steps["diagrams"]["message"], "Block diagrams · 2 of 3 done")
+        self.assertNotIn("counts", steps["diagrams"])
         rec = await self.made(mid)
+        # the final count: the model's diagrams as the backend lists them, not the last stage's own counts
+        diagrams = next(s for s in rec["creation"]["steps"] if s["id"] == "diagrams")
+        self.assertEqual((diagrams["counts"], diagrams["message"]), ({"diagrams": 3, "tables": 1}, "3 diagrams, 1 table"))
         # the hand-off: the file to the built-in importer's file parameter, its name, the maker's name
         job = self.backend.jobs[0]
         self.assertEqual((job["importer"], job["params"]["file"]), ("project-archive", "archive"))
