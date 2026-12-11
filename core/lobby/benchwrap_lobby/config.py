@@ -507,9 +507,9 @@ def load_catalog(path: Path) -> Catalog:
         templates = _load_templates({"template": [{"id": "project", "kind": "project"}]}, tools)
     namespaces = []
     for r in data.get("namespace", []):
-        if r.get("tool") not in TOOLS or r.get("kind", "metamodel") not in ("metamodel", "profile") \
+        if r.get("tool") not in TOOLS or r.get("kind", "metamodel") not in ("metamodel", "profile", "sirius") \
                 or not (r.get("uri") or r.get("pattern")):
-            raise ValueError("catalog: [[namespace]] needs tool (capella | papyrus), kind (metamodel | profile) and "
+            raise ValueError("catalog: [[namespace]] needs tool (capella | papyrus), kind (metamodel | profile | sirius) and "
                              "uri or pattern")
         if r.get("pattern"):
             re.compile(r["pattern"])
