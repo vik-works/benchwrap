@@ -331,7 +331,7 @@ export function NewModelDialog({
                   <li key={t.id}>
                     <b>{t.accept.join(', ')}</b>: {t.label}
                     {t.tools?.[0] ? ` (in ${t.tools[0].label})` : ''}
-                    {t.description ? `: ${t.description}` : ''}
+                    {t.description && <span className="dim"> · {t.description}</span>}
                   </li>
                 ))}
             </ul>

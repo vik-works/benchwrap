@@ -178,7 +178,7 @@ class NewModels:
                 info = known.get(t.importer) or {}
                 if info.get("label"):
                     d["importerLabel"] = info["label"]
-                if info.get("params"):
+                if info.get("params") and t.choices:
                     d["params"] = info["params"]
             templates.append(d)
         reason = None

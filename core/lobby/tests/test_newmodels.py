@@ -287,6 +287,23 @@ class NewModels(unittest.IsolatedAsyncioTestCase):
         await self.made(r.json()["model"]["id"])
         self.assertEqual(json.loads(self.backend.jobs[-1]["body"]), {"params": {"spec": "light-signal"}})
 
+    async def test_template_without_choices_takes_files_only(self):
+        """choices = false: the dialog gets no choice parameters (no published documents to pick), a choice is refused,
+        a dropped file still works."""
+        self.catalog.write_text(self.catalog.read_text().replace(
+            'label = "From a EULYNX specification"', 'label = "From a specification (PDF)"\nchoices = false'))
+        st = self.catalog.stat()
+        os.utime(self.catalog, (st.st_atime, st.st_mtime + 5))
+        self.mgr.refresh_catalog()
+        info = (await self.client.get("/lobby/api/models")).json()["new"]
+        eul = next(t for t in info["templates"] if t["id"] == "eulynx")
+        self.assertNotIn("params", eul)
+        self.assertEqual(eul["label"], "From a specification (PDF)")
+        r = await self.new({"params": {"spec": "light-signal"}}, template="eulynx")
+        self.assertEqual((r.status_code, r.json()["error"]), (400, "params"))
+        r = await self.new(b"%PDF-1.7\n" + b"x" * 5000, template="eulynx", file="spec.pdf")
+        self.assertEqual(r.status_code, 201, r.text)
+
     async def test_refusals(self):
         r = await self.new(self.zip(ns="6.0.0", comment="6.0.1"))
         self.assertEqual(r.status_code, 422)

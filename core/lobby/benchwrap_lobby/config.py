@@ -237,7 +237,7 @@ LEGAL_KEYS = ("operator", "contact", "imprint", "privacy", "terms", "source", "l
 TOOL_KEYS = ("id", "tool", "label", "tool_version", "versions", "profiles", "addons", "migrates", "image", "memory",
              "cpus", "mode", "env", "podman_args", "default")
 #: the keys of a [[template]] entry: one way into "New model"
-TEMPLATE_KEYS = ("id", "kind", "label", "description", "importer", "tool", "accept", "file_param", "phrase")
+TEMPLATE_KEYS = ("id", "kind", "label", "description", "importer", "tool", "accept", "file_param", "phrase", "choices")
 TOOLS = ("capella", "papyrus")
 
 
@@ -276,6 +276,7 @@ class Template:
     accept: list[str]  # file name endings the drop area routes here (".zip", ".pdf")
     file_param: str | None = None  # the importer's file parameter (default: its only one)
     phrase: str | None = None  # "New model from <phrase>…"
+    choices: bool = True  # offer the importer's choice parameters (e.g. published documents); false: files only
 
 
 def version_key(v: str) -> tuple[int, ...]:
@@ -447,7 +448,8 @@ def _load_templates(data: dict, tools: list[Tool]) -> list[Template]:
             id=tid, kind=kind, importer=importer, tool=tool if kind == "importer" else None, accept=accept,
             label=str(t.get("label") or ("An Eclipse modelling project (.zip)" if kind == "project" else importer)),
             description=str(t.get("description") or ""), file_param=t.get("file_param") or None,
-            phrase=" ".join(str(t["phrase"]).split())[:80] if t.get("phrase") else None))
+            phrase=" ".join(str(t["phrase"]).split())[:80] if t.get("phrase") else None,
+            choices=bool(t.get("choices", True))))
     return out
 
 
