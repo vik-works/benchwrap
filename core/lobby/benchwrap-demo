@@ -8,17 +8,25 @@
   benchwrap-demo on       joins and the proxy work again
   benchwrap-demo off      the lobby reports enabled:false, joins and proxied calls answer 503, running instances stop
   benchwrap-demo status   the switch and, if the lobby answers, its instances
+  benchwrap-demo models   the models visitors made ("New model"): owner, tool, size, created, last used, state
+  benchwrap-demo delete <id> [<id> …]   delete made models (the lobby stops the instance, removes the work)
+  benchwrap-demo audit [N]   the last N (default 30) lines of the upload and deletion audit log
 
 The switch is the file $BENCHWRAP_STATE/enabled (present = on); the lobby checks it on every request. No file = off,
-so a fresh state directory starts switched off. Same environment as the lobby: BENCHWRAP_STATE (default
+so a fresh state directory starts switched off. The operator is the sandbox's administrator: these commands work
+on the state directory directly (a deletion is a request file, state/requests/delete-<id>, that the lobby carries out
+within seconds, or at its next start). Same environment as the lobby: BENCHWRAP_STATE (default
 $XDG_STATE_HOME/benchwrap-lobby or ~/.local/state/benchwrap-lobby), BENCHWRAP_LOBBY_URL (default
 http://127.0.0.1:$BENCHWRAP_LOBBY_PORT, port 8790).
 """
+
+from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
 import sys
+import time
 import urllib.request
 
 
@@ -37,8 +45,101 @@ def lobby() -> dict | None:
         return None
 
 
+def du(d: Path) -> int:
+    total = 0
+    for root, _dirs, files in os.walk(d):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(root, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
+def records() -> list[dict]:
+    try:
+        return json.loads((state_dir() / "models.json").read_text()).get("models") or []
+    except (OSError, ValueError):
+        return []
+
+
+def models() -> int:
+    live = {m["id"]: m for m in (lobby() or {}).get("models", [])}
+    recs = records()
+    if not recs:
+        print("no made models")
+        return 0
+    print(f"{'id':<34} {'state':<9} {'tool':<15} {'size':>8}  {'created':<20} {'last used':<20} owner · title")
+    for r in recs:
+        work = state_dir() / "instances" / r["id"]
+        meta = {}
+        try:
+            meta = json.loads((work / "lobby.json").read_text())
+        except (OSError, ValueError):
+            pass
+        state = (r.get("creation") or {}).get("state") or "ready"
+        m = live.get(r["id"])
+        if state == "ready" and m:
+            state = m.get("state", state)
+        last = "now" if m and m.get("state") == "running" else (
+            time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(meta["stopped"])) if meta.get("stopped") else "-")
+        size = du(work)
+        print(f"{r['id']:<34} {state:<9} {(r.get('toolLabel') or r.get('tool') or '')[:15]:<15} "
+              f"{size / 1048576:>6.1f}MB  {r.get('createdAt') or '-':<20} {last:<20} "
+              f"{r.get('ownerName') or 'anonymous'} · {r.get('title')}")
+    return 0
+
+
+def delete(ids: list[str]) -> int:
+    known = {r["id"] for r in records()}
+    d = state_dir() / "requests"
+    d.mkdir(parents=True, exist_ok=True)
+    rc = 0
+    for mid in ids:
+        if mid not in known:
+            print(f"{mid}: no such made model (catalog entries are edited in the catalog)")
+            rc = 1
+            continue
+        (d / f"delete-{mid}").write_text("operator\n")
+    pending = [mid for mid in ids if mid in known]
+    if pending and lobby() is not None:
+        for _ in range(60):
+            if not any((d / f"delete-{mid}").exists() for mid in pending):
+                break
+            time.sleep(0.5)
+    for mid in pending:
+        print(f"{mid}: {'deleted' if not (d / f'delete-{mid}').exists() else 'requested (the lobby does it when it runs)'}")
+    return rc
+
+
+def audit(n: int) -> int:
+    p = state_dir() / "logs" / "audit.jsonl"
+    try:
+        lines = p.read_text(encoding="utf-8").splitlines()[-n:]
+    except OSError:
+        print(f"no audit log ({p})")
+        return 0
+    for line in lines:
+        try:
+            a = json.loads(line)
+        except ValueError:
+            continue
+        rest = " ".join(f"{k}={a[k]}" for k in a if k not in ("at", "event"))
+        print(f"{a.get('at')} {a.get('event'):<15} {rest}")
+    return 0
+
+
 def main() -> int:
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
+    if cmd == "models":
+        return models()
+    if cmd == "delete":
+        if len(sys.argv) < 3:
+            print("benchwrap-demo delete <id> [<id> …]")
+            return 2
+        return delete(sys.argv[2:])
+    if cmd == "audit":
+        return audit(int(sys.argv[2]) if len(sys.argv) > 2 else 30)
     flag = state_dir() / "enabled"
     if cmd == "on":
         flag.parent.mkdir(parents=True, exist_ok=True)

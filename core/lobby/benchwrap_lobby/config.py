@@ -99,6 +99,17 @@ class Settings:
     upload_limit: int  # an importer's file upload (POST /m/<id>/api/importers/<importer>/jobs) instead of body_limit
     container_prefix: str  # instance containers are <prefix><model id>; leftovers are only those with this prefix
     download_max: int  # a shared model's download from the lobby card: its project's size cap (bytes, uncompressed)
+    models_max: int = 20  # "New model": at most this many created models are stored (until deleted)
+    rl_create: Rate = field(default_factory=lambda: Rate.parse("4/3600"))  # "New model": per client id and per IP
+    archive_max: int = 200 * 1024 * 1024  # a project archive's uncompressed size
+    archive_files: int = 5000  # a project archive's entries
+    archive_ratio: float = 100.0  # a member's uncompressed : compressed (zip bomb)
+    importers_cmd: list[str] = field(default_factory=list)  # lists the backend's installed importers (JSON), for "+"
+    rl_create_global: Rate = field(default_factory=lambda: Rate.parse("20/3600"))  # "New model": all visitors together
+    models_disk_max: int = 20 * 1024 ** 3  # "New model": bytes all made models (work + held uploads) may take
+    worker_memory: int = 1024 ** 3  # the isolated archive check: address space
+    worker_cpu: int = 60  # its CPU seconds
+    worker_wall: float = 90.0  # its wall clock
 
     @property
     def enabled_file(self) -> Path:
@@ -160,6 +171,20 @@ def load_settings() -> Settings:
         # the card's "Download (zip)" of a shared model (the backend's own download has BENCHWRAP_DOWNLOAD_MAX in its
         # environment, which the catalog sets; this is the lobby's)
         download_max=int(_env("BENCHWRAP_DOWNLOAD_MAX", str(200 * 1024 * 1024))),
+        # "New model" (the lobby's "+" card): created models are kept until deleted; how many, how often per visitor
+        models_max=int(_env("BENCHWRAP_MODELS_MAX", "20")),
+        rl_create=Rate.parse(_env("BENCHWRAP_RL_CREATE", "4/3600")),
+        archive_max=int(_env("BENCHWRAP_ARCHIVE_MAX", str(200 * 1024 * 1024))),
+        archive_files=int(_env("BENCHWRAP_ARCHIVE_FILES", "5000")),
+        archive_ratio=float(_env("BENCHWRAP_ARCHIVE_RATIO", "100")),
+        # the importers installed in the backend's environment (their labels and choices for the "+" dialog): run once
+        # at startup in BENCHWRAP_BACKEND_CWD; prints {"importers": [...]} (benchwrap.importers' __main__)
+        importers_cmd=shlex.split(_env("BENCHWRAP_IMPORTERS_CMD", "uv run --frozen python -m benchwrap.importers")),
+        rl_create_global=Rate.parse(_env("BENCHWRAP_RL_CREATE_GLOBAL", "20/3600")),
+        models_disk_max=int(_env("BENCHWRAP_MODELS_DISK_MAX", str(20 * 1024 ** 3))),
+        worker_memory=int(_env("BENCHWRAP_WORKER_MEMORY", str(1024 ** 3))),
+        worker_cpu=int(_env("BENCHWRAP_WORKER_CPU", "60")),
+        worker_wall=float(_env("BENCHWRAP_WORKER_WALL", "90")),
     )
 
 
@@ -193,6 +218,7 @@ class Model:
     empty: bool = False  # start without a model (BENCHWRAP_EMPTY): visitors make one with an importer
     share: bool = False  # "Share in the lobby": the card may show the model the session made (default: with importers)
     listed: bool = True  # on the lobby page; an unlisted entry is reached by its link only (?show=<id>, m/<id>/)
+    dynamic: bool = False  # made with the lobby's "New model" (state/models.json), not a catalog entry
 
 
 #: the keys a [[model]] entry may have (others are reported in the log: a typo must not go unnoticed)
@@ -205,12 +231,222 @@ MODEL_KEYS = ("id", "title", "tool", "tool_version", "description", "image", "so
 LEGAL_KEYS = ("operator", "contact", "imprint", "privacy", "terms", "source", "log_retention", "assistant_host")
 
 
+#: the keys of a [[tool]] entry: a tool image that "New model" may start a project in
+TOOL_KEYS = ("id", "tool", "label", "tool_version", "versions", "profiles", "addons", "migrates", "image", "memory",
+             "cpus", "mode", "env", "podman_args", "default")
+#: the keys of a [[template]] entry: one way into "New model"
+TEMPLATE_KEYS = ("id", "kind", "label", "description", "importer", "tool", "accept", "file_param", "phrase")
+TOOLS = ("capella", "papyrus")
+
+
+@dataclass
+class Tool:
+    """A tool image for created models ("New model"): which projects it opens (``versions`` of the detected version:
+    Capella: the Capella release; Papyrus: the UML2 metamodel version; ``profiles``: the SysML versions it has), which
+    it can migrate (``migrates``, offered in the refusal as a way out), and how its container runs."""
+    id: str
+    tool: str
+    label: str
+    tool_version: str | None
+    versions: list[str]
+    image: str
+    memory: str = "2g"
+    cpus: str | None = None
+    mode: str | None = None
+    profiles: list[str] | None = None  # None: not checked
+    migrates: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    podman_args: list[str] = field(default_factory=list)
+    default: bool = False  # the one an importer template of this tool runs on (else the first of the tool)
+    addons: dict[str, str] | None = None  # Capella: add-on viewpoint (id or its last parts) -> versions; None: unchecked
+
+
+@dataclass
+class Template:
+    """One way into "New model": ``kind`` project (a project archive, .zip: the tool image is picked from [[tool]]) or
+    importer (an importer plugin of the backend, e.g. eulynx: a PDF or a published document, on ``tool``)."""
+    id: str
+    kind: str  # project | importer
+    label: str
+    description: str
+    importer: str  # the backend importer: "project-archive" (built in) for kind project
+    tool: str | None  # importer templates: a [[tool]] id or a tool name (capella | papyrus)
+    accept: list[str]  # file name endings the drop area routes here (".zip", ".pdf")
+    file_param: str | None = None  # the importer's file parameter (default: its only one)
+    phrase: str | None = None  # "New model from <phrase>…"
+
+
+def version_key(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", v))
+
+
+def version_matches(version: str | None, pattern: str) -> bool:
+    """"7.0.1" (also matches 7.0.1.x), "7.0" (7.0 and 7.0.x), "7.0.*", "*", or a range ">=6.0, <6.1"."""
+    pattern = pattern.strip()
+    if pattern == "*":
+        return True
+    if not version:
+        return False
+    if re.match(r"^[<>=!]", pattern):
+        v = version_key(version)
+        for clause in pattern.split(","):
+            m = re.fullmatch(r"\s*(>=|<=|==|!=|>|<|=)\s*([0-9.]+)\s*", clause)
+            if not m:
+                raise ValueError(f"not a version range: {pattern!r}")
+            w = version_key(m[2])
+            n = max(len(v), len(w))
+            a, b = v + (0,) * (n - len(v)), w + (0,) * (n - len(w))
+            ok = {">=": a >= b, "<=": a <= b, "==": a == b, "=": a == b, "!=": a != b, ">": a > b, "<": a < b}[m[1]]
+            if not ok:
+                return False
+        return True
+    base = pattern[:-2] if pattern.endswith(".*") else pattern
+    return version == base or version.startswith(base + ".")
+
+
 @dataclass
 class Catalog:
     models: dict[str, Model]
     backend_env: dict[str, str]
     mtime: float
     legal: dict[str, str] = field(default_factory=dict)  # [legal]: who runs this deployment, its notices
+    tools: list[Tool] = field(default_factory=list)  # [[tool]]: images for "New model"
+    templates: list[Template] = field(default_factory=list)  # [[template]]: the ways into "New model"
+    namespaces: list[dict] = field(default_factory=list)  # [[namespace]]: detection rules before archive.DEFAULT_RULES
+
+    def tool_for(self, tool: str, version: str | None, profiles: list[str] | None = None) -> Tool | None:
+        """The first [[tool]] entry of that tool whose versions match (and that has the profiles), or None."""
+        for t in self.tools:
+            if t.tool != tool or not any(version_matches(version, p) for p in t.versions):
+                continue
+            if t.profiles is not None and any(p not in t.profiles for p in profiles or []):
+                continue
+            return t
+        return None
+
+    def match_tool(self, p: dict) -> tuple[Tool | None, str | None]:
+        """The [[tool]] for a detected project (archive.Project's job data), or (None, the add-on that no entry of the
+        right version has: "the add-on org.polarsys.capella.filtering 1.6", when that was the reason)."""
+        problem = None
+        for t in self.tools:
+            if t.tool != p.get("tool") or not any(version_matches(p.get("version"), v) for v in t.versions):
+                continue
+            if t.profiles is not None and any(x not in t.profiles for x in p.get("profiles") or []):
+                continue
+            bad = _addon_mismatch(t, p.get("addons") or [])
+            if bad:
+                problem = problem or bad
+                continue
+            return t, None
+        return None, problem
+
+    def migrator_for(self, tool: str, version: str | None) -> Tool | None:
+        return next((t for t in self.tools if t.tool == tool and any(version_matches(version, p) for p in t.migrates)),
+                    None)
+
+    def tool_named(self, name: str | None) -> Tool | None:
+        """A [[tool]] by id, or the default (else first) entry of a tool name."""
+        if not name:
+            return None
+        by_id = next((t for t in self.tools if t.id == name), None)
+        if by_id:
+            return by_id
+        of_tool = [t for t in self.tools if t.tool == name]
+        return next((t for t in of_tool if t.default), of_tool[0] if of_tool else None)
+
+    def template(self, tid: str) -> Template | None:
+        return next((t for t in self.templates if t.id == tid), None)
+
+
+def _addon_mismatch(t: Tool, addons: list[dict]) -> str | None:
+    """The first add-on viewpoint of the project whose version the tool's add-ons do not match ("the add-on X 1.6,
+    this image has 1.7"); None when all match or the tool's add-ons are not listed."""
+    if t.addons is None:
+        return None
+    for a in addons:
+        vid, ver = str(a.get("id") or ""), str(a.get("version") or "")
+        key = next((k for k in t.addons if vid == k or vid.endswith("." + k)), None)
+        if key is None:
+            return f"the add-on {vid} {ver}, which {t.label} does not have"
+        if not version_matches(ver, t.addons[key]):
+            return f"the add-on {vid} {ver}, while {t.label} has {t.addons[key]}"
+    return None
+
+
+def _strings(v, what: str) -> list[str]:
+    if isinstance(v, str):
+        v = [v]
+    if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+        raise ValueError(f"catalog: {what} is a list of strings")
+    return [x.strip() for x in v]
+
+
+def _load_tools(data: dict) -> list[Tool]:
+    out: list[Tool] = []
+    for t in data.get("tool", []):
+        tool = t.get("tool")
+        if tool not in TOOLS:
+            raise ValueError(f"catalog: [[tool]] tool must be one of {', '.join(TOOLS)} (got {tool!r})")
+        unknown = sorted(set(t) - set(TOOL_KEYS))
+        if unknown:
+            logging.getLogger("benchwrap.lobby").warning("catalog: [[tool]] %r: unknown key(s) %s (known: %s)",
+                                                         t.get("id") or tool, ", ".join(unknown), ", ".join(TOOL_KEYS))
+        versions = _strings(t.get("versions") or t.get("tool_version") or "*", f"[[tool]] {tool}: versions")
+        migrates = _strings(t["migrates"], f"[[tool]] {tool}: migrates") if t.get("migrates") else []
+        for p in versions + migrates:
+            version_matches("1.0", p)  # raises on a malformed range
+        tv = str(t["tool_version"]) if t.get("tool_version") else None
+        tid = t.get("id") or f"{tool}-{tv or len(out) + 1}"
+        if not ID_RE.fullmatch(tid.replace(".", "-")):
+            raise ValueError(f"catalog: bad [[tool]] id {tid!r}")
+        if any(x.id == tid for x in out):
+            raise ValueError(f"catalog: duplicate [[tool]] id {tid!r}")
+        if not t.get("image"):
+            raise ValueError(f"catalog: [[tool]] {tid!r} needs an image")
+        out.append(Tool(
+            id=tid, tool=tool, label=str(t.get("label") or f"{tool.capitalize()} {tv or ''}".strip()), tool_version=tv,
+            versions=versions, image=str(t["image"]), memory=str(t.get("memory", "2g")),
+            cpus=str(t["cpus"]) if t.get("cpus") else None, mode=t.get("mode") or None,
+            profiles=_strings(t["profiles"], f"[[tool]] {tid}: profiles") if "profiles" in t else None,
+            migrates=migrates,
+            env={k: str(v) for k, v in (t.get("env") or {}).items()},
+            podman_args=[str(a) for a in t.get("podman_args", [])], default=bool(t.get("default", False)),
+            addons={str(k): str(v) for k, v in t["addons"].items()} if isinstance(t.get("addons"), dict) else None))
+    return out
+
+
+def _load_templates(data: dict, tools: list[Tool]) -> list[Template]:
+    out: list[Template] = []
+    for t in data.get("template", []):
+        tid = t.get("id")
+        if not isinstance(tid, str) or not ID_RE.fullmatch(tid):
+            raise ValueError(f"catalog: bad [[template]] id {tid!r}")
+        if any(x.id == tid for x in out):
+            raise ValueError(f"catalog: duplicate [[template]] id {tid!r}")
+        unknown = sorted(set(t) - set(TEMPLATE_KEYS))
+        if unknown:
+            logging.getLogger("benchwrap.lobby").warning("catalog: [[template]] %r: unknown key(s) %s (known: %s)",
+                                                         tid, ", ".join(unknown), ", ".join(TEMPLATE_KEYS))
+        kind = t.get("kind") or ("project" if not t.get("importer") else "importer")
+        if kind not in ("project", "importer"):
+            raise ValueError(f"catalog: [[template]] {tid!r}: kind is project or importer")
+        if kind == "project" and not tools:
+            raise ValueError(f"catalog: [[template]] {tid!r}: a project template needs [[tool]] entries")
+        importer = str(t.get("importer") or ("project-archive" if kind == "project" else ""))
+        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", importer):
+            raise ValueError(f"catalog: [[template]] {tid!r}: importer is an importer id")
+        tool = t.get("tool")
+        if kind == "importer":
+            if not tool or not any(x.id == tool or x.tool == tool for x in tools):
+                raise ValueError(f"catalog: [[template]] {tid!r}: tool names a [[tool]] (id or capella | papyrus)")
+        accept = [a.lower() if a.startswith(".") else "." + a.lower()
+                  for a in _strings(t.get("accept") or ([".zip"] if kind == "project" else []), f"[[template]] {tid}: accept")]
+        out.append(Template(
+            id=tid, kind=kind, importer=importer, tool=tool if kind == "importer" else None, accept=accept,
+            label=str(t.get("label") or ("An Eclipse modelling project (.zip)" if kind == "project" else importer)),
+            description=str(t.get("description") or ""), file_param=t.get("file_param") or None,
+            phrase=" ".join(str(t["phrase"]).split())[:80] if t.get("phrase") else None))
+    return out
 
 
 def load_catalog(path: Path) -> Catalog:
@@ -265,4 +501,18 @@ def load_catalog(path: Path) -> Catalog:
     if unknown:
         raise ValueError(f"catalog: unknown [legal] key(s) {', '.join(unknown)} (known: {', '.join(LEGAL_KEYS)})")
     legal = {k: str(v).strip() for k, v in legal_in.items() if str(v).strip()}
-    return Catalog(models, backend_env, path.stat().st_mtime, legal)
+    tools = _load_tools(data)
+    templates = _load_templates(data, tools)
+    if tools and not templates:  # tool images without templates: "New model" takes project archives
+        templates = _load_templates({"template": [{"id": "project", "kind": "project"}]}, tools)
+    namespaces = []
+    for r in data.get("namespace", []):
+        if r.get("tool") not in TOOLS or r.get("kind", "metamodel") not in ("metamodel", "profile") \
+                or not (r.get("uri") or r.get("pattern")):
+            raise ValueError("catalog: [[namespace]] needs tool (capella | papyrus), kind (metamodel | profile) and "
+                             "uri or pattern")
+        if r.get("pattern"):
+            re.compile(r["pattern"])
+        namespaces.append({k: str(r[k]) for k in ("tool", "kind", "uri", "pattern", "version", "label") if r.get(k)}
+                          | {"kind": r.get("kind", "metamodel")})
+    return Catalog(models, backend_env, path.stat().st_mtime, legal, tools, templates, namespaces)
