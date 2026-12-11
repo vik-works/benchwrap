@@ -18,17 +18,33 @@ project copied to where the puppet imports projects from, imported, opened and s
 post_open(). Every change of a job's state is broadcast to the session's browsers (the "import" event of /api/events).
 main.py wires it to the puppet (``Host``) and mounts the routes.
 
-Off unless BENCHWRAP_IMPORTERS is set: "on" / "all" (every installed importer) or a comma-separated list of ids.
+Off unless BENCHWRAP_IMPORTERS is set: "on" / "all" (every installed plugin) or a comma-separated list of ids. One
+importer is built in, "project-archive" (ProjectArchive: an Eclipse project as a zip, the lobby's "New model"); it is
+offered only when named in the list.
+
+The sandbox split: an importer may have prepare(params, inputs, out_dir, emit) -> {"project": <folder in out_dir>,
+"meta"?: {...}} and apply(ctx) instead of run(). prepare() reads the untrusted input and runs in the sandbox (an
+import-prepare job: benchwrap_jobs.runner, BENCHWRAP_JOB_RUNNER subprocess | container; no secrets, resource limits, a
+wall clock, writes only into out_dir, plus an optional plan.json there); the core validates its output (no links, inside
+out_dir, size and file caps, the project's name), installs and opens the project, then apply(ctx) runs in the backend
+(ctx.out_dir, ctx.plan = plan.json parsed or None, ctx.puppet, ctx.model) to build what needs the open model. An
+importer with run() only runs in the backend's process, as before, with a warning in the log that it is not sandboxed.
+params of prepare() carry "_context": {tool, taken (project names in use), user, spec}. core/docs/security-uploads.md
+has the threat model.
+
+``python -m benchwrap.importers`` prints the installed importers as JSON (the lobby's "+" dialog lists their choices).
 """
 
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -43,6 +59,8 @@ from typing import Any, Callable, Iterator
 import httpx
 
 GROUP = "benchwrap.importers"
+#: importers BenchWrap ships: offered only when BENCHWRAP_IMPORTERS names them
+BUILTINS = {"project-archive": "benchwrap.importers:ProjectArchive"}
 STATUSES = ("running", "done", "failed", "warning")
 PARAM_TYPES = ("choice", "file", "text")
 
@@ -86,17 +104,22 @@ def discover(refresh: bool = False) -> dict[str, Any]:
         if _found is None or refresh:
             found: dict[str, Any] = {}
             _errors.clear()
-            for ep in entry_points(group=GROUP):
+            builtins = [(k, v, None) for k, v in BUILTINS.items()]
+            for name, value, ep in builtins + [(ep.name, ep.value, ep) for ep in entry_points(group=GROUP)]:
                 try:
-                    obj = ep.load()
+                    obj = ep.load() if ep else _load_spec(value, instantiate=False)
                     if inspect.isclass(obj) or (callable(obj) and not hasattr(obj, "run")):
                         obj = obj()
                     describe(obj)  # validates
                     if obj.id in found:
                         raise ValueError(f"duplicate importer id {obj.id!r}")
+                    try:
+                        obj._benchwrap_spec = value  # how an isolated job loads it again (module:attribute)
+                    except (AttributeError, TypeError):
+                        pass
                     found[obj.id] = obj
                 except Exception as e:  # noqa: BLE001 - a broken plugin must not stop the backend
-                    msg = f"importer {ep.name} ({ep.value}): {e}"
+                    msg = f"importer {name} ({value}): {e}"
                     _errors.append(msg)
                     print("importers:", msg)
             _found = found
@@ -109,7 +132,21 @@ def available(tool: str | None = None) -> dict[str, Any]:
     if ids is None:
         return {}
     return {k: v for k, v in discover().items()
-            if (not ids or k in ids) and (tool is None or getattr(v, "tool", None) == tool)}
+            if (k in ids if (ids or k in BUILTINS) else True)
+            and (tool is None or getattr(v, "tool", None) in (tool, "*"))}
+
+
+def _load_spec(spec: str, instantiate: bool = True) -> Any:
+    """"module:attr.path" -> the object (a class instantiated, a factory called, when instantiate)."""
+    import importlib
+
+    mod, _, attr = spec.partition(":")
+    obj: Any = importlib.import_module(mod)
+    for part in attr.split("."):
+        obj = getattr(obj, part)
+    if instantiate and (inspect.isclass(obj) or (callable(obj) and not hasattr(obj, "run"))):
+        obj = obj()
+    return obj
 
 
 def _params(obj: Any) -> list[dict]:
@@ -122,8 +159,8 @@ def describe(obj: Any) -> dict:
     for a in ("id", "label", "tool"):
         if not isinstance(getattr(obj, a, None), str) or not getattr(obj, a):
             raise ValueError(f"an importer needs a string {a!r}")
-    if not callable(getattr(obj, "run", None)):
-        raise ValueError("an importer needs run(params, ctx)")
+    if not callable(getattr(obj, "run", None)) and not callable(getattr(obj, "prepare", None)):
+        raise ValueError("an importer needs run(params, ctx), or prepare(params, inputs, out_dir, emit) and apply(ctx)")
     params = []
     files = 0
     for p in _params(obj):
@@ -143,7 +180,8 @@ def describe(obj: Any) -> dict:
     if files > 1:
         raise ValueError("at most one file parameter")
     return {"id": obj.id, "label": obj.label, "tool": obj.tool, "description": str(getattr(obj, "description", "") or ""),
-            "params": params, "postOpen": callable(getattr(obj, "post_open", None))}
+            "params": params, "postOpen": callable(getattr(obj, "post_open", None)) or callable(getattr(obj, "apply", None)),
+            "sandboxed": callable(getattr(obj, "prepare", None))}
 
 
 def check_params(obj: Any, given: dict, upload: bool) -> dict:
@@ -231,6 +269,9 @@ class ImportContext:
     puppet: PuppetClient | None = None
     model: str | None = None
     project_dir: Path | None = None
+    #: the sandbox split: prepare()'s output directory and its plan.json (parsed), for apply()
+    out_dir: Path | None = None
+    plan: Any = None
     _cancel: threading.Event = field(default_factory=threading.Event)
     _taken: Callable[[], set[str]] = field(default=lambda: set())
 
@@ -242,10 +283,10 @@ class ImportContext:
         if self._cancel.is_set():
             raise Cancelled("cancelled")
 
-    def free_project_name(self, base: str) -> str:
+    def free_project_name(self, base: str, spaces: bool = False) -> str:
         """base, or base-2, base-3 …: an Eclipse project name not yet used in the puppet's workspace or the import
-        directory (two projects of one name cannot be in one workspace)."""
-        base = re.sub(r"[^A-Za-z0-9_.-]+", "", base) or "Model"
+        directory (two projects of one name cannot be in one workspace). spaces: keep spaces (not at either end)."""
+        base = (re.sub(r"[^A-Za-z0-9_. -]+", "", base).strip(" ") if spaces else re.sub(r"[^A-Za-z0-9_.-]+", "", base)) or "Model"
         taken = {t.lower() for t in self._taken()}
         name, n = base, 1
         while name.lower() in taken:
@@ -270,6 +311,8 @@ class Host:
     rsync: str = "rsync"
     history: bool = True  # git-init an imported project (local only), so the historian commits its changes
     public: bool = False
+    limits: Any = None  # benchwrap_jobs.runner.JobLimits of a prepare() job
+    runner: Any = None  # a benchwrap_jobs Runner (default: get_runner(), BENCHWRAP_JOB_RUNNER)
 
 
 class Job:
@@ -401,11 +444,21 @@ class Runner:
         work = Path(tempfile.mkdtemp(prefix=f"benchwrap-import-{job.id}-",
                                      dir=os.environ.get("BENCHWRAP_IMPORT_WORK") or None))
         logger = logging.getLogger(f"benchwrap.importers.{imp.id}")
-        ctx = ImportContext(work_dir=work, log=logger, tool=imp.tool, user=job.user, upload=upload,
+        tool = imp.tool
+        if tool == "*":  # an importer for any tool (the project archive): the puppet's
+            try:
+                tool = self.host.tool().tool
+            except Exception:  # noqa: BLE001
+                tool = "*"
+        ctx = ImportContext(work_dir=work, log=logger, tool=tool, user=job.user, upload=upload,
                             upload_name=upload_name, _cancel=job.cancel, _taken=self._taken)
         self._send(job)
         try:
-            produced = self._drive(job, imp.run(params, ctx), "run")
+            if callable(getattr(imp, "prepare", None)):
+                produced = self._prepare(job, imp, params, ctx)
+            else:
+                log.warning("importer %s is not sandboxed: its run() reads the input in the backend's process", imp.id)
+                produced = self._drive(job, imp.run(params, ctx), "run")
             if job.cancel.is_set():
                 raise Cancelled("cancelled")
             if not produced:
@@ -414,7 +467,8 @@ class Runner:
             job.meta = _clean_meta(ctx.meta)
             model, dest, container = self._install(job, Path(produced))
             ctx.model, ctx.project_dir = model, dest
-            post = getattr(imp, "post_open", None)
+            post = getattr(imp, "apply", None) if callable(getattr(imp, "prepare", None)) else None
+            post = post if callable(post) else getattr(imp, "post_open", None)
             if callable(post):
                 job.state = "post"
                 ctx.puppet = PuppetClient(self.host.http, model, self.host.tool().handle_params, job.user,
@@ -447,6 +501,50 @@ class Runner:
                 except OSError:
                     pass
 
+    def _prepare(self, job: Job, imp: Any, params: dict, ctx: ImportContext) -> Path | None:
+        """prepare() in the sandbox (an import-prepare job): its events emitted as they come, a cancel stops it, its
+        output validated here (it is untrusted)."""
+        from benchwrap_jobs.runner import JobLimits, JobSpec, get_runner
+
+        limits = self.host.limits or JobLimits(memory_mb=6144, cpu_s=1800, wall_s=1830, output_mb=4096, files=20000)
+        out = Path(ctx.work_dir) / "out"
+        context = {"tool": ctx.tool, "taken": sorted(self._taken()), "user": ctx.user,
+                   "spec": getattr(imp, "_benchwrap_spec", None) or f"{type(imp).__module__}:{type(imp).__qualname__}"}
+        spec = JobSpec("import-prepare", imp.id, {**params, "_context": context},
+                       [str(ctx.upload)] if ctx.upload else [], limits)
+
+        def on_event(e):
+            ev = _clean_event(e, "run")
+            self._emit(job, ev)
+            if ev["status"] == "failed":
+                raise ImportFailed(f"{ev['stage']}: {ev.get('message') or 'failed'}")
+
+        runner = self.host.runner or get_runner(sys_path=[p for p in sys.path if p], cancelled=job.cancel.is_set)
+        if getattr(runner, "cancelled", None) is None:
+            runner.cancelled = job.cancel.is_set
+        r = runner.run(spec, out, on_event)
+        if r.cancelled:
+            raise Cancelled("cancelled")
+        if not r.ok:
+            raise ImportFailed(r.reason or "the importer's prepare phase failed")
+        name = r.data.get("project")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-](?:[A-Za-z0-9_. -]{0,78}[A-Za-z0-9_.-])?", name) \
+                or name in (".", ".."):
+            raise ImportFailed("the importer's prepare phase named no usable project folder")
+        project = out / name
+        if not project.is_dir() or project.is_symlink():
+            raise ImportFailed("the importer's prepare phase wrote no project folder")
+        if isinstance(r.data.get("meta"), dict):
+            ctx.meta.update({k: v for k, v in r.data["meta"].items() if isinstance(k, str) and isinstance(v, str)})
+        ctx.out_dir = out
+        plan = out / "plan.json"
+        if plan.is_file() and not plan.is_symlink() and plan.stat().st_size <= 64 * 1024 * 1024:
+            try:
+                ctx.plan = json.loads(plan.read_text(encoding="utf-8"))
+            except ValueError:
+                raise ImportFailed("the importer's plan.json is not JSON") from None
+        return project
+
     def _install(self, job: Job, produced: Path) -> tuple[str, Path, str]:
         """Copy the produced project to the import directory (and to the puppet's host), import it, open it, switch
         the session to it."""
@@ -456,8 +554,11 @@ class Runner:
         if not (produced / ".project").is_file():
             raise ImportFailed(f"the importer's project has no .project file ({produced.name})")
         name = _project_name(produced) or produced.name
-        if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", name):
-            raise ImportFailed(f"project name {name!r}: letters, digits, '_', '.', '-' only")
+        if not re.fullmatch(r"[A-Za-z0-9_.-](?:[A-Za-z0-9_. -]{0,78}[A-Za-z0-9_.-])?", name):
+            raise ImportFailed(f"project name {name!r}: letters, digits, '_', '.', '-' and inner spaces only")
+        for q in [produced, *produced.rglob("*")]:  # files and directories only: a link could point anywhere
+            if q.is_symlink() or not (q.is_file() or q.is_dir()):
+                raise ImportFailed(f"the importer's project has a link or a special file ({q.relative_to(produced)})")
         if name.lower() in {t.lower() for t in self._taken()}:
             raise ImportFailed(f"a project {name!r} is already in the workspace (use ctx.free_project_name)")
         dest = h.import_host / name
@@ -529,3 +630,50 @@ def _git_init(d: Path, user: str | None, message: str) -> None:
         if r.returncode != 0:
             print(f"importers: git {step[0]} in {d}: {r.stderr.strip()}")
             return
+
+
+# ---------------------------------------------------------------------------------------------------- isolated child
+
+# ---------------------------------------------------------------------------------------------------- built in
+
+class ProjectArchive:
+    """An Eclipse modelling project as a zip (Capella or Papyrus, whatever the puppet is): checked (archive.inspect),
+    unpacked as it is (archive.extract), opened; then its diagrams are counted. The lobby's "New model" hands its
+    uploads to it."""
+    id = "project-archive"
+    label = "Eclipse modelling project (.zip)"
+    tool = "*"
+    description = ("A Capella or Papyrus project, zipped (in the tool: File > Export > General > Archive File): "
+                   "checked, unpacked and opened as it is.")
+    params = [{"id": "archive", "type": "file", "label": "Project archive (.zip)", "required": True,
+               "accept": ".zip,application/zip"}]
+
+    @staticmethod
+    def prepare(params: dict, inputs: list, out_dir: Path, emit) -> dict:
+        """In the sandbox (benchwrap_jobs.worker maps "project-archive" to the same function)."""
+        from benchwrap_jobs.archive import prepare_project
+
+        return prepare_project(params, inputs, out_dir, emit)
+
+    def apply(self, ctx: Any):
+        yield from self.post_open(ctx)
+
+    def post_open(self, ctx: Any):
+        yield {"stage": "Diagrams", "status": "running", "message": "the model's diagrams and tables"}
+        try:
+            items = ctx.puppet.call("/diagrams")
+        except Exception as e:  # noqa: BLE001 - the model is open all the same
+            yield {"stage": "Diagrams", "status": "warning", "message": f"not listed: {e}"}
+            return
+        items = items if isinstance(items, list) else (items or {}).get("diagrams") or []
+        diagrams = sum(1 for d in items if isinstance(d, dict) and d.get("diagram", True))
+        yield {"stage": "Diagrams", "status": "done", "counts": {"diagrams": diagrams, "tables": len(items) - diagrams}}
+
+
+if __name__ == "__main__":  # python -m benchwrap.importers: the installed importers, as JSON (the lobby asks)
+    _out, sys.stdout = sys.stdout, sys.stderr  # a plugin's prints while loading go to stderr
+    try:
+        _items = [describe(x) for x in discover().values()]
+    finally:
+        sys.stdout = _out
+    print(json.dumps({"importers": _items, "errors": _errors}))
