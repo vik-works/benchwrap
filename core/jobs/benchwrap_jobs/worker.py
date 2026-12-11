@@ -88,7 +88,7 @@ def run_job(spec: dict, out_dir: Path, emit) -> dict:
         except archive.Rejected as e:
             raise Refused(e.message, {"kind": e.kind, "detected": e.detected}) from None
     if kind == "import-prepare":
-        prepare = importer_prepare(str(spec.get("importer") or ""), (params.get("_context") or {}).get("spec"))
+        prepare = importer_prepare(str(spec.get("importer") or ""), params.get("_spec"))
         try:
             out = prepare(params, inputs, out_dir, emit)
         except archive.Rejected as e:

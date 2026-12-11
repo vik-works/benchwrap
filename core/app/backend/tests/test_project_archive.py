@@ -133,11 +133,12 @@ class ProjectArchive(Base):
         self.assertTrue((dest / "Fleet Demo.uml").is_file())
         self.assertFalse((dest / ".git" / "hooks" / "post-commit").exists())  # the upload's own .git never lands
         stages = [(e["phase"], e["stage"], e["status"]) for e in job.events]
-        self.assertEqual(stages, [("run", "Check the archive", "done"), ("run", "Tool and version", "done"),
+        self.assertEqual(stages, [("run", "Sandbox: checking in an isolated process", "done"),
+                                  ("run", "Check the archive", "done"), ("run", "Tool and version", "done"),
                                   ("run", "Unpack", "done"), ("open", "Open in the modelling tool", "done"),
                                   ("post", "Diagrams", "done")])
         self.assertEqual(job.events[-1]["counts"], {"diagrams": 2, "tables": 1})
-        self.assertIn("SysML 1.6", job.events[1]["message"])
+        self.assertIn("SysML 1.6", job.events[2]["message"])
         self.assertEqual(self.switched[0][2]["title"], "Fleet Demo")
 
     def test_wrong_tool_and_bad_archives(self):
@@ -201,7 +202,7 @@ class Sandbox(Base):
     def test_bad_output_refused(self):
         job = self.run_job(isolated_importers.Escaper())
         self.assertEqual(job.state, "failed")
-        self.assertIn("no usable project folder", job.error)
+        self.assertIn("answered something malformed", job.error)
         job = self.run_job(isolated_importers.Linker())
         self.assertEqual(job.state, "failed")
         self.assertIn("has a link", job.error)

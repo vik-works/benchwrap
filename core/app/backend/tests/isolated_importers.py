@@ -12,6 +12,13 @@ from pathlib import Path
 import time
 
 
+class Applies:
+    """apply(): nothing to build (the split needs both halves)."""
+
+    def apply(self, ctx):
+        return iter(())
+
+
 def project(out_dir, name):
     d = Path(out_dir) / name
     d.mkdir()
@@ -39,7 +46,7 @@ class EnvSpy:
                "message": str(ctx.out_dir)}
 
 
-class Sleeper:
+class Sleeper(Applies):
     id, label, tool = "sleeper", "Sleeps", "papyrus"
     params = []
 
@@ -50,7 +57,7 @@ class Sleeper:
             time.sleep(0.2)
 
 
-class Escaper:
+class Escaper(Applies):
     id, label, tool = "escaper", "Points outside", "papyrus"
     params = []
 
@@ -59,7 +66,7 @@ class Escaper:
         return {"project": "../../etc"}
 
 
-class Linker:
+class Linker(Applies):
     id, label, tool = "linker", "Links out", "papyrus"
     params = []
 
@@ -70,7 +77,7 @@ class Linker:
         return {"project": "Link"}
 
 
-class Hog:
+class Hog(Applies):
     id, label, tool = "hog", "Eats memory", "papyrus"
     params = []
 
@@ -80,7 +87,7 @@ class Hog:
         return {"project": str(len(x))}
 
 
-class Filler:
+class Filler(Applies):
     id, label, tool = "filler", "Writes too much", "papyrus"
     params = []
 
@@ -91,7 +98,7 @@ class Filler:
         return {"project": "Fill"}
 
 
-class Crasher:
+class Crasher(Applies):
     id, label, tool = "crasher", "Crashes", "papyrus"
     params = []
 

@@ -37,9 +37,12 @@ accounts. A model belongs to the browser that made it: its random client id, kep
 
 ## The runner seam
 
-All parsing of untrusted input goes through one interface, `benchwrap_jobs.runner`. A container runner (rootless,
-`--network=none`, read-only, no capabilities, one container per job) can replace the subprocess runner behind it
-without changes in the callers.
+All parsing of untrusted input goes through one interface, `benchwrap_jobs.runner`, with two runners behind it: the
+subprocess runner (the default) and the container runner (`benchwrap_jobs.container`: a rootless podman container per
+job, `--network=none`, read-only root, no capabilities, no new privileges, memory without swap, CPU, process, file size
+and open-file caps, a small noexec `/tmp`, only `/job/in` (read-only) and `/job/out` mounted, killed and removed from
+outside on the wall clock or a cancel; its image is `tools/jobs`, built with `tools/jobs/scripts/image-jobs.sh` with the
+importer plugins in it, not published). The callers do not know which one runs.
 
 - `JobSpec(kind, importer, params, inputs, limits)`.
   - `kind`: `inspect-archive`, `extract-archive` or `import-prepare`.
@@ -59,8 +62,11 @@ without changes in the callers.
   - It writes into `/job/out` (the subprocess runner: `BENCHWRAP_JOB_OUT`).
   - It prints `{"type": "event", …}` lines and exactly one `{"type": "result", "ok", "reason", "data"}`.
 - `validate_output(out_dir, limits)` runs on the trusted side, whatever the runner was.
-- `BENCHWRAP_JOB_RUNNER=subprocess` (the default) or `container`. `container` loads
-  `benchwrap_jobs.container.ContainerRunner`.
+- `BENCHWRAP_JOB_RUNNER=subprocess` (the default) or `container` (`benchwrap_jobs.container.ContainerRunner`; its
+  settings `BENCHWRAP_JOB_IMAGE`, `BENCHWRAP_JOB_MOUNTS`, `BENCHWRAP_JOB_ENV`, … in core/docs/importers.md). `none`
+  runs a split importer's `run()` in the backend (development only).
+- An import's limits: `BENCHWRAP_IMPORT_JOB_MEMORY_MB`, `_CPU_S`, `_WALL_S`, `_OUTPUT_MB`, `_FILES` (4096 MB, 1200 s,
+  1500 s, 1024 MB, 20000 files). The lobby's archive check: `BENCHWRAP_WORKER_MEMORY`, `_CPU`, `_WALL`.
 
 `SubprocessRunner` details:
 
@@ -93,7 +99,12 @@ The jobs:
   backend's permissions (the log says so). Until it has `prepare()`/`apply()`, it is as trusted as the backend.
 - **The subprocess runner is not a container.** It shares the host's kernel, network and file system view: it can
   read what the service account can read, and connect where the egress firewall lets it. RLIMIT_AS is not enforced on
-  macOS (development). The container runner closes most of this gap.
+  macOS (development). A public deployment should run `BENCHWRAP_JOB_RUNNER=container`; the container still shares
+  the host's kernel (a kernel exploit is out of scope here).
+- **The lobby's archive check** runs with the configured runner too (an `inspect-archive` job), so with the container
+  runner it runs in the intake image. The lobby keeps its own `BENCHWRAP_*` settings from the backends it starts:
+  set `BENCHWRAP_JOB_RUNNER` (and `BENCHWRAP_JOB_*`) in the lobby's environment for the archive check, and in the
+  catalog's `[backend.env]` for the importers.
 - **The display name and the client id prove nothing.** Anyone can claim any name. A client id in local storage is
   lost with the browser's site data (the model then belongs to nobody but the operator) and can be copied from the
   browser that holds it.
