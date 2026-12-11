@@ -39,6 +39,8 @@ from typing import IO
 import httpx
 
 from .config import PROTECTED_CONTAINERS, Catalog, Model, Settings, load_catalog
+from benchwrap_jobs.intake import Quarantine
+from .newmodels import NewModels, model_of
 
 log = logging.getLogger("benchwrap.lobby")
 
@@ -178,11 +180,21 @@ class RotatingLog:
             self.f = None
 
 
-class Manager:
+class Manager(NewModels):
     def __init__(self, settings: Settings):
         self.s = settings
         self.catalog: Catalog = load_catalog(settings.catalog)
         self.instances: dict[str, Instance] = {m.id: self._instance(m) for m in self.catalog.models.values()}
+        # "New model" (newmodels.py): the models visitors made, each its own instance, kept until deleted
+        self.records: dict[str, dict] = self._load_records()
+        for mid, rec in self.records.items():
+            if mid in self.instances:
+                log.warning("made model %s has a catalog entry's id: the catalog entry is left out", mid)
+            self.instances[mid] = self._instance(model_of(rec, settings))
+        self.uploads_dir = settings.state / "uploads"  # an accepted upload, held until the backend's importer has it
+        self.requests_dir = settings.state / "requests"  # the operator's requests (benchwrap-demo delete <id>)
+        self.quarantine = Quarantine(settings.state / "quarantine")  # uploads before they are checked
+        self._creating: dict[str, asyncio.Task] = {}
         self.http = httpx.AsyncClient(timeout=httpx.Timeout(10, read=300))
         self.instances_dir = settings.state / "instances"
         self.run_dir = settings.state / "run"
@@ -209,6 +221,8 @@ class Manager:
             return
         self.catalog = cat
         for m in cat.models.values():
+            if m.id in self.records:
+                continue  # a made model's id: it keeps it
             inst = self.instances.get(m.id)
             if inst is None:
                 self.instances[m.id] = self._instance(m)
@@ -218,7 +232,8 @@ class Manager:
 
     def visible(self) -> list[Instance]:
         """Catalog models, plus any instance still running for a model removed from the catalog."""
-        return [i for mid, i in self.instances.items() if mid in self.catalog.models or i.state in ACTIVE]
+        return [i for mid, i in self.instances.items()
+                if mid in self.catalog.models or mid in self.records or i.state in ACTIVE]
 
     def listed(self, show: set[str] | frozenset[str] = frozenset()) -> list[Instance]:
         """What the lobby page lists: the visible instances, an unlisted catalog entry (listed = false) only when the
@@ -231,7 +246,7 @@ class Manager:
     def running_count(self) -> int:
         return sum(1 for i in self.instances.values() if i.state in ACTIVE)
 
-    def describe(self, inst: Instance) -> dict:
+    def describe(self, inst: Instance, client: str | None = None) -> dict:
         m = inst.model
         d = {"id": m.id, "title": m.title, "tool": m.tool, **({"toolVersion": m.tool_version} if m.tool_version else {}),
              "description": m.description, "state": inst.state,
@@ -247,7 +262,7 @@ class Manager:
                 d["idleStopIn"] = max(0, round(left))  # "stopping in N s unless someone is active"
         kept = self.kept(inst)
         if kept:
-            d["kept"] = {"stoppedAt": _iso(kept["stopped"]), "until": _iso(kept["until"])}
+            d["kept"] = {"stoppedAt": _iso(kept["stopped"]), "until": _iso(kept["until"])}  # until: null = until deleted
         if m.share and (inst.state in ACTIVE or kept):
             shared = self.shared(inst)
             if shared:
@@ -255,7 +270,11 @@ class Manager:
                 # the card's "Download (zip)": the shared model's project, from the work directory (download())
                 if m.download and (inst.state == RUNNING or kept):
                     d["download"] = True
-        if m.importers:
+        if m.dynamic:
+            self.describe_made(inst, d, client)
+            if m.download and (inst.state == RUNNING or kept) and self.shared_project(inst):
+                d["download"] = True
+        elif m.importers:
             d["importers"] = self.importers(inst)
         return d
 
@@ -294,17 +313,9 @@ class Manager:
         self._importers_cache[mid] = (mtime, out)
         return out
 
-    async def learn_importers(self, inst: Instance) -> None:
-        """Remember what the running backend offers (GET /api/importers): each importer's label and its choice
-        parameters (id, label, the choices' values and labels), as plain short text, for the card."""
-        m = inst.model
-        try:
-            r = await self.http.get(f"http://127.0.0.1:{inst.backend_port}/api/importers", timeout=20)
-            items = r.json().get("importers") if r.status_code == 200 else None
-        except (httpx.HTTPError, ValueError, AttributeError):
-            items = None
-        if not isinstance(items, list):
-            return
+    def _remember_importers(self, items: list, mid: str = "_all") -> list:
+        """Importer descriptions (as GET /api/importers lists them) as plain short text into importers/<mid>.json;
+        everything learned also goes into importers/_all.json (the "+" dialog's choices)."""
         out = []
         for it in items[:20]:
             if not isinstance(it, dict) or not isinstance(it.get("id"), str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", it["id"]):
@@ -318,16 +329,34 @@ class Manager:
                            if isinstance(c, dict) and isinstance(c.get("value"), str) and c["value"]]
                 if choices:
                     params.append({"id": p["id"][:80], "label": _text(p.get("label"), 80) or p["id"][:80],
-                                   "required": bool(p.get("required")), "choices": choices})
+                                   "required": bool(p.get("required")), "choices": choices,
+                                   **({"default": p["default"][:120]} if isinstance(p.get("default"), str) else {})})
             out.append({"id": it["id"], **({"label": _text(it.get("label"), 80)} if _text(it.get("label"), 80) else {}),
                         **({"params": params} if params else {})})
+        merged = {x["id"]: x for x in self._learned("_all") if isinstance(x, dict) and "id" in x}
+        merged.update({x["id"]: x for x in out})
         try:
             self.importers_dir.mkdir(parents=True, exist_ok=True)
-            tmp = self.importers_dir / f"{m.id}.json.tmp"
-            tmp.write_text(json.dumps(out), encoding="utf-8")
-            tmp.replace(self.importers_dir / f"{m.id}.json")
+            for name, data in ((mid, out), ("_all", list(merged.values()))) if mid != "_all" else (("_all", list(merged.values())),):
+                tmp = self.importers_dir / f"{name}.json.tmp"
+                tmp.write_text(json.dumps(data), encoding="utf-8")
+                tmp.replace(self.importers_dir / f"{name}.json")
         except OSError as e:
-            log.warning("importers id=%s not recorded: %s", m.id, e)
+            log.warning("importers %s not recorded: %s", mid, e)
+        return out
+
+    async def learn_importers(self, inst: Instance) -> None:
+        """Remember what the running backend offers (GET /api/importers): each importer's label and its choice
+        parameters (id, label, the choices' values and labels), as plain short text, for the card."""
+        m = inst.model
+        try:
+            r = await self.http.get(f"http://127.0.0.1:{inst.backend_port}/api/importers", timeout=20)
+            items = r.json().get("importers") if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError, AttributeError):
+            items = None
+        if not isinstance(items, list):
+            return
+        self._remember_importers(items, m.id)
 
     # ------------------------------------------------------------ the card's "Download (zip)"
 
@@ -338,13 +367,15 @@ class Manager:
         own) the copy <work>/<project>. Never anything else of the work directory (backend-state, the lobby's
         records), and no symbolic link on the way."""
         m = inst.model
-        if not m.share or not self.shared(inst):
+        if not m.dynamic and (not m.share or not self.shared(inst)):
             return None
         work = self.work_dir(inst)
         try:
             rec = json.loads((work / "backend-state" / SESSION).read_text(encoding="utf-8"))
             share = rec.get("share") or {}
             handle = share.get("model") if isinstance(share.get("model"), str) else None
+            if m.dynamic:  # a made model: the model its import made (the session's open one)
+                handle = rec.get("current") if isinstance(rec.get("current"), str) else None
             imported = rec.get("imported") or {}
             entry = imported.get(handle) if handle and isinstance(imported, dict) else None
         except (OSError, ValueError, AttributeError):
@@ -418,7 +449,7 @@ class Manager:
 
     def kept(self, inst: Instance, now: float | None = None) -> dict | None:
         """The stopped instance's work that the next join resumes ({stopped, until, created}), or None (fresh)."""
-        if inst.state not in (STOPPED, ERROR) or inst.fresh_next or self.s.retain <= 0:
+        if inst.state not in (STOPPED, ERROR) or inst.fresh_next or (self.s.retain <= 0 and not inst.model.dynamic):
             return None
         return self._resumable(self.work_dir(inst), inst.model, now)
 
@@ -428,6 +459,8 @@ class Manager:
         if not meta or not meta.get("stopped") or not self._has_model(work, m):
             return None
         stopped, created = float(meta["stopped"]), float(meta.get("created") or meta["stopped"])
+        if m.dynamic:  # a made model's work is kept until it is deleted
+            return {"stopped": stopped, "until": None, "created": created}
         until = stopped + self.s.retain
         if self.s.max_age:
             until = min(until, created + self.s.max_age)  # a copy lives max_age at most, resumed or not
@@ -448,12 +481,21 @@ class Manager:
     async def startup(self) -> None:
         for d in (self.instances_dir, self.run_dir, self.log_dir):
             d.mkdir(parents=True, exist_ok=True)
+        swept = self.quarantine.sweep()  # what an interrupted upload left
+        if swept:
+            log.info("quarantine: %s leftover file(s) removed", swept)
         await self.cleanup_leftovers()
+        await self.resume_making()
+        await self.operator_requests()
         self._reaper = asyncio.create_task(self._reap_loop())
+        self._discovery = asyncio.create_task(self.discover_importers())
 
     async def shutdown(self) -> None:
         if self._reaper:
             self._reaper.cancel()
+        for t in list(self._creating.values()) + [getattr(self, "_discovery", None)]:
+            if t and not t.done():
+                t.cancel()
         await asyncio.gather(*(self.stop(i, "lobby shutdown") for i in self.instances.values()
                                if i.state in ACTIVE or i.proc), return_exceptions=True)
         await self.http.aclose()
@@ -520,7 +562,8 @@ class Manager:
             except BaseException:
                 pass
         # a start that is cut short keeps the work it would have resumed (with its old stop time), not a new copy
-        keep = keep and self.s.retain > 0 and not inst.fresh_next and not (was == STARTING and inst.copy == FRESH)
+        keep = keep and (self.s.retain > 0 or inst.model.dynamic) and not inst.fresh_next \
+            and not (was == STARTING and inst.copy == FRESH)
         await self._cleanup(inst, keep=keep, stopped=was != STARTING)
         log.info("stopped id=%s (work %s)", inst.model.id, "kept" if keep else "wiped")
         inst.state = STOPPED
@@ -815,6 +858,8 @@ class Manager:
             inst = self.instances.get(d.name)
             if inst and (inst.state in ACTIVE or inst.state == STOPPING):
                 continue
+            if inst and inst.model.dynamic and d.name in self.records:
+                continue  # a made model's work stays until it is deleted
             res = self._resumable(d, inst.model, now) if inst and self.s.retain > 0 else None
             if res:
                 kept.append((res["stopped"], d.name))
@@ -855,6 +900,8 @@ class Manager:
             try:
                 await asyncio.sleep(2)
                 await self.reap()
+                await self.operator_requests()
+                await self.expire_failed()
                 self.write_sessions()
                 if time.monotonic() - last_prune > 60:
                     last_prune = time.monotonic()
@@ -878,7 +925,7 @@ class Manager:
                 continue
             if now - inst.last_activity > self.s.idle:
                 asyncio.create_task(self.stop(inst, f"idle {now - inst.last_activity:.0f}s"))
-            elif self.s.max_age and inst.created_at and time.time() - inst.created_at > self.s.max_age:
+            elif self.s.max_age and not inst.model.dynamic and inst.created_at and time.time() - inst.created_at > self.s.max_age:
                 asyncio.create_task(self.stop(inst, "max age", keep=False))
             elif inst.proc is None or inst.proc.returncode is not None:
                 await self._fail(inst, f"backend exited ({inst.proc.returncode if inst.proc else '?'})")
