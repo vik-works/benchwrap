@@ -4,7 +4,7 @@
 
 [project]
 name = "benchwrap"
-version = "0.4.0"
+version = "0.4.1"
 description = "benchwrap backend: interaction surface for a headless modelling-tool puppet: model tree, properties, diagrams, ELK layout"
 requires-python = ">=3.11"
 dependencies = [
