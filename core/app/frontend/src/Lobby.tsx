@@ -11,6 +11,8 @@ import { getUser, setUser } from './identity'
 import { LEGAL_HASH } from './Legal'
 import { ReportIssue } from './ReportIssue'
 import { keptTime, noteCopy } from './InstanceNotice'
+import { MadeBody, MadeMenu, NewModelDialog, PlusCard, type Creation, type NewInfo } from './NewModelLobby'
+import { lobbyHeaders } from './lobbyNew'
 import { APP_VERSION } from './version'
 import splash from './assets/lobby-splash.webp'
 
@@ -25,8 +27,8 @@ export type LobbyModel = {
   users: number
   startedAt?: number | string | null
   error?: string | null
-  /** a stopped instance's work that the next join resumes (until then) */
-  kept?: { stoppedAt: string; until: string }
+  /** a stopped instance's work that the next join resumes (until then; null: a made model's, until it is deleted) */
+  kept?: { stoppedAt: string; until: string | null }
   /** the model the session made and chose to show here ("Share in the lobby"): title, importer, source document */
   shared?: { title: string; source?: string; importer?: string; at?: string }
   /** the shared model's project can be downloaded from the card (catalog download = true): GET models/<id>/download */
@@ -34,6 +36,15 @@ export type LobbyModel = {
   /** "New model from …" on the card: the entry's importers (catalog importers; label and choice parameters as its
    *  backend reported them when it last ran) */
   importers?: LobbyImporter[]
+  /** made with "New model" (not a catalog entry): its maker, when, from what, and its making's steps */
+  dynamic?: boolean
+  owner?: string | null
+  createdAt?: string
+  source?: string | null
+  detected?: string | null
+  /** this browser made it (its "Delete") */
+  mine?: boolean
+  creation?: Creation
 }
 export type LobbyImporter = {
   id: string
@@ -42,7 +53,7 @@ export type LobbyImporter = {
   label?: string
   params?: { id: string; label: string; required?: boolean; choices: { value: string; label: string }[] }[]
 }
-export type LobbyModels = { enabled: boolean; capacity: { running: number; max: number }; models: LobbyModel[] }
+export type LobbyModels = { enabled: boolean; capacity: { running: number; max: number }; models: LobbyModel[]; new?: NewInfo }
 
 const POLL_MS = 4000
 const START_POLL_MS = 2000
@@ -144,7 +155,7 @@ function CardImport({
   )
 }
 
-const who = (name: string | null): Record<string, string> => (name ? { 'X-User': encodeURIComponent(name) } : {})
+const who = (name: string | null): Record<string, string> => lobbyHeaders(name)
 
 type Joining = { id: string; since: number; error?: string }
 type Problem = { kind: 'disabled' | 'capacity' | 'full' | 'rate' | 'other'; text: string; id?: string }
@@ -159,13 +170,13 @@ async function readJson(r: Response): Promise<Record<string, unknown>> {
 
 /** One model's current entry: GET models/<id>, or the list when the lobby has no per-model route. */
 async function modelNow(id: string): Promise<LobbyModel | null> {
-  const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(id)}`)
+  const r = await fetch(`${lobbyApi}/models/${encodeURIComponent(id)}`, { headers: lobbyHeaders() })
   if (r.ok) {
     const d = (await r.json()) as LobbyModel | LobbyModels
     if ('models' in d) return d.models.find((m) => m.id === id) ?? null
     return d
   }
-  const all = (await fetch(modelsUrl(lobbyApi)).then((x) => x.json())) as LobbyModels
+  const all = (await fetch(modelsUrl(lobbyApi), { headers: lobbyHeaders() }).then((x) => x.json())) as LobbyModels
   return all.models.find((m) => m.id === id) ?? null
 }
 
@@ -181,6 +192,8 @@ export function Lobby() {
   /** a join that waits for a name: asked in a dialog in the middle of a shaded page (the header field is easy to miss on
    *  a very wide screen) */
   const [askName, setAskName] = useState<{ m: LobbyModel; fresh: boolean; hash?: string } | null>(null)
+  /** "New model": the dialog, with the file dropped on the "+" card */
+  const [newOpen, setNewOpen] = useState<{ file: File | null } | null>(null)
 
   useEffect(() => {
     document.title = 'BenchWrap · Sandbox'
@@ -191,7 +204,7 @@ export function Lobby() {
   }, [])
 
   const load = useCallback(() => {
-    fetch(modelsUrl(lobbyApi))
+    fetch(modelsUrl(lobbyApi), { headers: lobbyHeaders() })
       .then(async (r) => {
         if (r.status === 429) throw new Error('rate limited, retrying')
         if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)
@@ -203,11 +216,13 @@ export function Lobby() {
       })
       .catch((e) => setLoadError(String(e).replace(/^Error: /, '')))
   }, [])
+  useEffect(() => load(), [load])
+  // while a model is being made, its card's steps update every 2 s
+  const making = !!data?.models.some((m) => m.creation?.state === 'creating')
   useEffect(() => {
-    load()
-    const t = window.setInterval(() => !document.hidden && load(), POLL_MS)
+    const t = window.setInterval(() => !document.hidden && load(), making ? START_POLL_MS : POLL_MS)
     return () => window.clearInterval(t)
-  }, [load])
+  }, [load, making])
 
   // the "starting…" clock
   useEffect(() => {
@@ -372,6 +387,79 @@ export function Lobby() {
             const joinBlocked = !canStart || !!(joining && !joining.error)
             // an entry with importers offers the import first; once its session shares a model, joining that comes first
             const importFirst = !!m.importers?.length && !m.shared
+            if (m.dynamic) {
+              const making = m.creation?.state === 'creating'
+              const failedMaking = m.creation?.state === 'failed'
+              const workbench = () => (location.href = `${lobbyRoot}m/${encodeURIComponent(m.id)}/`)
+              return (
+                <article
+                  key={m.id}
+                  className={`lobby-card made${making ? ' creating' : ''}${failedMaking ? ' failed' : ''}${busy ? ' busy' : ''}`}
+                  onClick={making ? workbench : undefined}
+                  title={making ? 'Being made: click to watch it in the workbench' : undefined}
+                >
+                  <div className="lobby-card-top">
+                    <span className={`tool-badge ${toolLabel(m.tool).toLowerCase()}`}>
+                      {toolLabel(m.tool)}
+                      {m.toolVersion ? ` ${m.toolVersion}` : ''}
+                    </span>
+                    <span className={`lobby-state ${making ? 'starting' : failedMaking ? 'error' : m.state}`}>
+                      ● {making ? 'being made…' : failedMaking ? 'failed' : (stateLabel[m.state] ?? m.state)}
+                    </span>
+                    <MadeMenu m={m} onDeleted={load} />
+                  </div>
+                  <MadeBody
+                    m={m}
+                    actions={
+                      making || failedMaking ? null : (
+                        <>
+                          {m.state === 'error' && m.error && <p className="lobby-err small">{m.error}</p>}
+                          <div className="lobby-shared-actions">
+                            {m.download && (
+                              <a
+                                className="button-like"
+                                href={`${lobbyApi}/models/${encodeURIComponent(m.id)}/download`}
+                                download
+                                title="Download this model's project (a zip) to open in your own modelling tool"
+                              >
+                                <Download size={14} /> Download (zip)
+                              </a>
+                            )}
+                            <CopyJoinLink id={m.id} />
+                          </div>
+                          <div className="lobby-card-foot">
+                            <span className="muted small" title="people in this model now">
+                              <Users size={13} /> {m.users} {m.users === 1 ? 'person' : 'people'} here
+                            </span>
+                            <span style={{ flex: 1 }} />
+                            <button className="primary" disabled={joinBlocked} onClick={() => void join(m)}>
+                              {busy ? (
+                                <>
+                                  <Loader2 size={14} className="spin" /> {running ? 'Joining…' : 'Starting…'}
+                                </>
+                              ) : (
+                                <>
+                                  <LogIn size={14} /> {m.users > 0 ? `Join (${m.users} here)` : 'Open'}
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          {busy && (
+                            <div className="lobby-progress">
+                              <div className="bar">
+                                <span style={{ width: `${Math.min(95, (elapsed / 90) * 100)}%` }} />
+                              </div>
+                              <div className="muted small">{running ? 'opening…' : `starting ${toolLabel(m.tool)} and opening the model · ${elapsed} s`}</div>
+                            </div>
+                          )}
+                          {failed && <p className="lobby-err small">Could not open it: {joining.error}</p>}
+                        </>
+                      )
+                    }
+                  />
+                </article>
+              )
+            }
             return (
               <article key={m.id} className={`lobby-card${busy ? ' busy' : ''}`}>
                 <div className="lobby-card-top">
@@ -418,7 +506,7 @@ export function Lobby() {
                 )}
                 {m.kept && !busy && (
                   <p className="muted small">
-                    The work from its last session is kept until {keptTime(m.kept.until)}: opening it resumes there.{' '}
+                    The work from its last session is kept until {keptTime(m.kept.until ?? m.kept.stoppedAt)}: opening it resumes there.{' '}
                     <button disabled={joinBlocked} onClick={() => void join(m, true)}>
                       Start from a fresh copy
                     </button>
@@ -462,6 +550,7 @@ export function Lobby() {
               </article>
             )
           })}
+          {data?.new && <PlusCard info={data.new} maxInstances={data.capacity.max} onOpen={(file) => setNewOpen({ file })} />}
         </div>
 
         <div className="lobby-foot dim small">
@@ -473,6 +562,22 @@ export function Lobby() {
           <a href={LEGAL_HASH}>Legal</a>
         </div>
       </div>
+      {newOpen && data?.new && (
+        <NewModelDialog
+          info={data.new}
+          initialFile={newOpen.file}
+          name={identity}
+          onClose={() => setNewOpen(null)}
+          onCreated={(n) => {
+            if (!me && n) {
+              setUser(n)
+              setName(n)
+            }
+            load()
+          }}
+          onOpenModel={(id) => (location.href = `${lobbyRoot}m/${encodeURIComponent(id)}/`)}
+        />
+      )}
       {askName && (
         <NameAsk
           model={askName.m.title}

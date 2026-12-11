@@ -20,7 +20,7 @@ type Described = {
   startedAt?: string;
   copy?: "fresh" | "resumed" | null;
   idleStopIn?: number;
-  kept?: { stoppedAt: string; until: string };
+  kept?: { stoppedAt: string; until: string | null };
 };
 
 const POLL_MS = 15000;
