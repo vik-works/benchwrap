@@ -37,7 +37,6 @@ import elk_layout  # noqa: E402  (the same builder the round-trip test scripts u
 from .historian import Historian  # noqa: E402
 from . import adapters, agent, download, gitundo, importers, persist, requestlog, scenario_dsl, workflow  # noqa: E402
 from benchwrap_jobs import intake  # noqa: E402  (core/jobs, on sys.path by benchwrap/__init__.py)
-from benchwrap_jobs.runner import JobLimits  # noqa: E402
 from .adapters.base import NOT_HANDLED, Adapter, http_error, no_route  # noqa: E402
 from .router import affected_edges, router, router_input, subtree  # noqa: E402
 
@@ -1749,10 +1748,6 @@ IMPORT_MAX_UPLOAD = int(os.environ.get("BENCHWRAP_IMPORT_MAX_UPLOAD", str((20 if
 #: jobs per backend (a public session): each one adds a project to the puppet's workspace
 IMPORT_LIMIT = int(os.environ.get("BENCHWRAP_IMPORT_LIMIT", "5" if PUBLIC else "0"))
 IMPORT_TIMEOUT = float(os.environ.get("BENCHWRAP_IMPORT_TIMEOUT", "1800"))
-#: an importer's prepare phase (it reads the untrusted file) runs in the job sandbox with these limits (importers.py)
-IMPORT_LIMITS = JobLimits(memory_mb=int(os.environ.get("BENCHWRAP_IMPORT_MEMORY_MB", "6144")), cpu_s=int(IMPORT_TIMEOUT),
-                          wall_s=IMPORT_TIMEOUT + 30, output_mb=int(os.environ.get("BENCHWRAP_IMPORT_OUTPUT_MB", "4096")),
-                          files=int(os.environ.get("BENCHWRAP_IMPORT_FILES", "20000")))
 
 
 def _switch_imported(target: str, host_dir: Path | None, container: str, meta: dict | None = None) -> dict:
@@ -1872,7 +1867,7 @@ import_runner = importers.Runner(importers.Host(
     save=lambda: puppet("POST", "/save"), import_host=IMPORT_HOST, import_container=IMPORT_CONTAINER,
     sync=IMPORT_SYNC, rsync=os.environ.get("BENCHWRAP_RSYNC", "rsync"),
     history=os.environ.get("BENCHWRAP_IMPORT_HISTORY", "1").strip().lower() not in ("0", "false", "no", "off"),
-    public=PUBLIC, limits=IMPORT_LIMITS))
+    public=PUBLIC))
 
 
 def _importers() -> dict:

@@ -203,7 +203,7 @@ the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disab
 | `BENCHWRAP_RL_CREATE`, `BENCHWRAP_RL_CREATE_GLOBAL` | `4/3600`, `20/3600` | "New model": per client id and per IP; all visitors together |
 | `BENCHWRAP_ARCHIVE_MAX`, `BENCHWRAP_ARCHIVE_FILES`, `BENCHWRAP_ARCHIVE_RATIO` | `209715200`, `5000`, `100` | a project archive: uncompressed bytes (also per member), entries, compression ratio per member (half of it for the whole archive) |
 | `BENCHWRAP_WORKER_MEMORY`, `BENCHWRAP_WORKER_CPU`, `BENCHWRAP_WORKER_WALL` | 1 GB, `60`, `90` | the archive inspection's sandbox: memory (bytes), CPU seconds, wall-clock seconds |
-| `BENCHWRAP_JOB_RUNNER` | `subprocess` | the job sandbox: `subprocess` or `container` (core/docs/security-uploads.md) |
+| `BENCHWRAP_JOB_RUNNER` | `subprocess` | the archive check's sandbox: `subprocess` or `container` (core/docs/security-uploads.md); the backends' importers take theirs from the catalog's `[backend.env]` |
 | `BENCHWRAP_IMPORTERS_CMD` | `uv run --frozen python -m benchwrap.importers` | run once at startup in `BENCHWRAP_BACKEND_CWD`: the importers installed in the backend (labels, choices) for the "+" dialog |
 | `BENCHWRAP_CONTAINER_PREFIX` | `bw-` | instance containers are `<prefix><id>`; on startup only leftovers with this prefix are removed (two lobbies on one host: different prefixes) |
 

@@ -36,6 +36,10 @@ own card and instance. Uploads and the parsing of untrusted files go through lay
   - the browser that made a model deletes it from the card's "…" menu, after an in-app confirmation (ownership is
     the lobby's client id kept in local storage, plus the display name; there are no accounts);
   - the operator has `benchwrap-demo models`, `delete <id>` and `audit`.
+- **Container sandbox:** `BENCHWRAP_JOB_RUNNER=container` runs every job on untrusted input (the lobby's archive
+  check, an importer's `prepare()`) in a rootless podman container of its own: no network, read-only root, no
+  capabilities, memory, CPU, process and file caps, killed from outside on its wall clock. Its image is built from
+  `tools/jobs` with the importer plugins in it (not published). The default stays the subprocess sandbox.
 - **Built-in importer `project-archive`:** a zipped Capella or Papyrus project, checked and opened as it is.
 - **Importers in a sandbox:**
   - an importer may split into `prepare()`, which reads the input in the job sandbox, and `apply()`, which builds in

@@ -338,7 +338,7 @@ class Intake(unittest.IsolatedAsyncioTestCase):
 
     def prepare(self, cls, params=None, cancelled=None, inputs=(), **limits):
         lim = JobLimits(**{"memory_mb": 1024, "cpu_s": 60, "wall_s": 20.0, "output_mb": 8, "files": 10, **limits})
-        spec = JobSpec("import-prepare", "test", {**(params or {}), "_context": {"spec": f"sandbox_tasks:{cls}"}},
+        spec = JobSpec("import-prepare", "test", {**(params or {}), "_spec": f"sandbox_tasks:{cls}"},
                        list(inputs), lim)
         events = []
         r = self.runner(cancelled).run(spec, self.d / f"out-{time.monotonic_ns()}", events.append)

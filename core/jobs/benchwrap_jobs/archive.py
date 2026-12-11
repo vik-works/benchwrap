@@ -535,8 +535,8 @@ PROJECT_FILE = """<?xml version="1.0" encoding="UTF-8"?>
 
 def prepare_project(params: dict, inputs: list, out_dir: Path, emit) -> dict:
     """The built-in "project-archive" importer's prepare phase (in the sandbox): check the archive, unpack the project
-    into out_dir. params: limits and rules (else BENCHWRAP_ARCHIVE_* and the defaults), _context: tool (the session's:
-    a project of another tool is refused), taken (project names in use: the project gets "<name>-2" then)."""
+    into out_dir. params: limits and rules (else BENCHWRAP_ARCHIVE_* and the defaults), and the core's reserved ones:
+    _tool (the session's: a project of another tool is refused), _taken (project names in use: "<name>-2" then)."""
     upload = Path(inputs[0]) if inputs else None
     emit({"stage": "Check the archive", "status": "running"})
     if upload is None:
@@ -545,17 +545,16 @@ def prepare_project(params: dict, inputs: list, out_dir: Path, emit) -> dict:
         if not f.read(4).startswith((b"PK\x03\x04", b"PK\x05\x06")):
             raise Rejected("broken", "The file is not a zip archive.")
     limits = Limits(**params["limits"]) if params.get("limits") else Limits.from_env()
-    context = params.get("_context") or {}
     p = inspect(upload, limits, params.get("rules") or None)
     emit({"stage": "Check the archive", "status": "done", "counts": {"files": p.files, "MB": round(p.bytes / 1048576, 1)}})
     emit({"stage": "Tool and version", "status": "running"})
-    tool = context.get("tool")
+    tool = params.get("_tool")
     if tool and tool not in (p.tool, "*"):
         raise Rejected("unsupported", f"This is a {p.label} project; this session runs {tool}.")
     emit({"stage": "Tool and version", "status": "done",
           "message": p.label + (f" ({p.release})" if p.release else "") + (f" ({p.note})" if p.note else "")})
     emit({"stage": "Unpack", "status": "running", "message": p.name})
-    taken = {str(t).lower() for t in context.get("taken") or ()}
+    taken = {str(t).lower() for t in params.get("_taken") or ()}
     name, n = p.name, 1
     while name.lower() in taken:
         n += 1

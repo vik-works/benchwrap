@@ -22,15 +22,11 @@ Off unless BENCHWRAP_IMPORTERS is set: "on" / "all" (every installed plugin) or 
 importer is built in, "project-archive" (ProjectArchive: an Eclipse project as a zip, the lobby's "New model"); it is
 offered only when named in the list.
 
-The sandbox split: an importer may have prepare(params, inputs, out_dir, emit) -> {"project": <folder in out_dir>,
-"meta"?: {...}} and apply(ctx) instead of run(). prepare() reads the untrusted input and runs in the sandbox (an
-import-prepare job: benchwrap_jobs.runner, BENCHWRAP_JOB_RUNNER subprocess | container; no secrets, resource limits, a
-wall clock, writes only into out_dir, plus an optional plan.json there); the core validates its output (no links, inside
-out_dir, size and file caps, the project's name), installs and opens the project, then apply(ctx) runs in the backend
-(ctx.out_dir, ctx.plan = plan.json parsed or None, ctx.puppet, ctx.model) to build what needs the open model. An
-importer with run() only runs in the backend's process, as before, with a warning in the log that it is not sandboxed.
-params of prepare() carry "_context": {tool, taken (project names in use), user, spec}. core/docs/security-uploads.md
-has the threat model.
+The sandbox split (import_sandbox.py): an importer with prepare(params, inputs, out_dir, emit) and apply(ctx) has its
+prepare() run in the job sandbox (benchwrap_jobs; BENCHWRAP_JOB_RUNNER subprocess, the default, or container), its
+output validated here, its project installed and opened, then apply(ctx) here. An importer with run() only runs in the
+backend's process, as before, with a warning in the log that it is not sandboxed. core/docs/security-uploads.md has
+the threat model.
 
 ``python -m benchwrap.importers`` prints the installed importers as JSON (the lobby's "+" dialog lists their choices).
 """
@@ -311,7 +307,7 @@ class Host:
     rsync: str = "rsync"
     history: bool = True  # git-init an imported project (local only), so the historian commits its changes
     public: bool = False
-    limits: Any = None  # benchwrap_jobs.runner.JobLimits of a prepare() job
+    limits: Any = None  # benchwrap_jobs.runner.JobLimits of a prepare() job (default: import_sandbox.limits())
     runner: Any = None  # a benchwrap_jobs Runner (default: get_runner(), BENCHWRAP_JOB_RUNNER)
 
 
@@ -373,6 +369,7 @@ class Runner:
             if self.busy:
                 raise ImportFailed("an import is already running in this session")
             job = Job(importer, user, client)
+            job.timeout = timeout
             self.job = job
             self.count += 1
         threading.Thread(target=self._run, args=(job, params, upload, upload_name), daemon=True,
@@ -454,10 +451,15 @@ class Runner:
                             upload_name=upload_name, _cancel=job.cancel, _taken=self._taken)
         self._send(job)
         try:
-            if callable(getattr(imp, "prepare", None)):
-                produced = self._prepare(job, imp, params, ctx)
+            from . import import_sandbox
+
+            sandboxed = import_sandbox.wanted(imp)  # prepare() in the job sandbox, apply() here
+            if sandboxed:
+                produced, out, data = import_sandbox.prepare_in_sandbox(self, job, imp, params, ctx,
+                                                                        getattr(job, "timeout", None))
             else:
-                log.warning("importer %s is not sandboxed: its run() reads the input in the backend's process", imp.id)
+                log.warning("importer %s is not sandboxed (no prepare()/apply(), or BENCHWRAP_JOB_RUNNER=none): its run() "
+                            "reads the input in the backend's process, not in the job sandbox", imp.id)
                 produced = self._drive(job, imp.run(params, ctx), "run")
             if job.cancel.is_set():
                 raise Cancelled("cancelled")
@@ -467,9 +469,18 @@ class Runner:
             job.meta = _clean_meta(ctx.meta)
             model, dest, container = self._install(job, Path(produced))
             ctx.model, ctx.project_dir = model, dest
-            post = getattr(imp, "apply", None) if callable(getattr(imp, "prepare", None)) else None
-            post = post if callable(post) else getattr(imp, "post_open", None)
-            if callable(post):
+            post = getattr(imp, "post_open", None)
+            if sandboxed:
+                job.state = "post"
+                ctx.puppet = PuppetClient(self.host.http, model, self.host.tool().handle_params, job.user,
+                                          f"importer-{job.id}", job.cancel.is_set)
+                self._send(job)
+                import_sandbox.apply(self, job, imp, ctx, out, data)
+                try:
+                    self.host.save()
+                except Exception as ex:  # noqa: BLE001
+                    print("importers: save after apply:", ex)
+            elif callable(post):
                 job.state = "post"
                 ctx.puppet = PuppetClient(self.host.http, model, self.host.tool().handle_params, job.user,
                                           f"importer-{job.id}", job.cancel.is_set)
@@ -500,50 +511,6 @@ class Runner:
                     upload.unlink()
                 except OSError:
                     pass
-
-    def _prepare(self, job: Job, imp: Any, params: dict, ctx: ImportContext) -> Path | None:
-        """prepare() in the sandbox (an import-prepare job): its events emitted as they come, a cancel stops it, its
-        output validated here (it is untrusted)."""
-        from benchwrap_jobs.runner import JobLimits, JobSpec, get_runner
-
-        limits = self.host.limits or JobLimits(memory_mb=6144, cpu_s=1800, wall_s=1830, output_mb=4096, files=20000)
-        out = Path(ctx.work_dir) / "out"
-        context = {"tool": ctx.tool, "taken": sorted(self._taken()), "user": ctx.user,
-                   "spec": getattr(imp, "_benchwrap_spec", None) or f"{type(imp).__module__}:{type(imp).__qualname__}"}
-        spec = JobSpec("import-prepare", imp.id, {**params, "_context": context},
-                       [str(ctx.upload)] if ctx.upload else [], limits)
-
-        def on_event(e):
-            ev = _clean_event(e, "run")
-            self._emit(job, ev)
-            if ev["status"] == "failed":
-                raise ImportFailed(f"{ev['stage']}: {ev.get('message') or 'failed'}")
-
-        runner = self.host.runner or get_runner(sys_path=[p for p in sys.path if p], cancelled=job.cancel.is_set)
-        if getattr(runner, "cancelled", None) is None:
-            runner.cancelled = job.cancel.is_set
-        r = runner.run(spec, out, on_event)
-        if r.cancelled:
-            raise Cancelled("cancelled")
-        if not r.ok:
-            raise ImportFailed(r.reason or "the importer's prepare phase failed")
-        name = r.data.get("project")
-        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-](?:[A-Za-z0-9_. -]{0,78}[A-Za-z0-9_.-])?", name) \
-                or name in (".", ".."):
-            raise ImportFailed("the importer's prepare phase named no usable project folder")
-        project = out / name
-        if not project.is_dir() or project.is_symlink():
-            raise ImportFailed("the importer's prepare phase wrote no project folder")
-        if isinstance(r.data.get("meta"), dict):
-            ctx.meta.update({k: v for k, v in r.data["meta"].items() if isinstance(k, str) and isinstance(v, str)})
-        ctx.out_dir = out
-        plan = out / "plan.json"
-        if plan.is_file() and not plan.is_symlink() and plan.stat().st_size <= 64 * 1024 * 1024:
-            try:
-                ctx.plan = json.loads(plan.read_text(encoding="utf-8"))
-            except ValueError:
-                raise ImportFailed("the importer's plan.json is not JSON") from None
-        return project
 
     def _install(self, job: Job, produced: Path) -> tuple[str, Path, str]:
         """Copy the produced project to the import directory (and to the puppet's host), import it, open it, switch
