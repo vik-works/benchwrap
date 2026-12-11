@@ -13,14 +13,17 @@ for everyone in the session; then an optional post-open step builds what needs t
 which the browsers see appear live through the change feed. "Download model" then hands the result to people who
 want it in their own desktop tool.
 
-BenchWrap ships no importer. A plugin is an ordinary Python distribution installed into the backend's environment;
-without one, or without the switch below, the UI shows nothing of this.
+BenchWrap ships one importer, `project-archive`: an Eclipse modelling project as a zip (Capella or Papyrus, for
+whatever tool the puppet is). It checks the archive, unpacks it as it is and counts the diagrams. It is offered only
+when `BENCHWRAP_IMPORTERS` names it; the lobby's "New model" uses it for project archives. Every other importer is a
+plugin: an ordinary Python distribution installed into the backend's environment. Without one, or without the switch
+below, the UI shows nothing of this.
 
 ## Switching it on
 
 | Variable | |
 |---|---|
-| `BENCHWRAP_IMPORTERS` | `on` (every installed importer) or a comma-separated list of importer ids. Off by default. |
+| `BENCHWRAP_IMPORTERS` | `on` (every installed plugin) or a comma-separated list of importer ids (the built-in `project-archive` only when listed). Off by default. |
 | `BENCHWRAP_EMPTY=1` | start without a model: the session opens nothing until an importer makes one (or someone switches to a model of the workspace) |
 | `BENCHWRAP_IMPORT_UPLOADS=1` | allow file parameters in a public sandbox (`BENCHWRAP_PUBLIC`); always allowed otherwise |
 | `BENCHWRAP_IMPORT_MAX_UPLOAD` | largest upload in bytes (default 100 MB, 20 MB in public) |
@@ -29,6 +32,9 @@ without one, or without the switch below, the UI shows nothing of this.
 | `BENCHWRAP_IMPORT_HISTORY=0` | do not give an imported project a git history (by default it gets one, so the historian commits its changes) |
 | `BENCHWRAP_IMPORT_WORK` | where scratch directories and uploads go (default: the system's temporary directory) |
 | `BENCHWRAP_IMPORT_KEEP_WORK=1` | keep a job's scratch directory (debugging) |
+| `BENCHWRAP_IMPORT_MEMORY_MB`, `BENCHWRAP_IMPORT_OUTPUT_MB`, `BENCHWRAP_IMPORT_FILES` | the sandbox limits of a `prepare()` job (default 6144 MB of memory, 4096 MB and 20000 files of output; CPU and wall clock follow `BENCHWRAP_IMPORT_TIMEOUT`) |
+| `BENCHWRAP_JOB_RUNNER` | `subprocess` (default) or `container`: the sandbox `prepare()` runs in (core/docs/security-uploads.md) |
+| `BENCHWRAP_ARCHIVE_MAX`, `BENCHWRAP_ARCHIVE_FILES`, `BENCHWRAP_ARCHIVE_RATIO` | `project-archive`'s caps (as the lobby's) |
 | `BENCHWRAP_LOBBY_SHARE=1` | offer "Share in the lobby" (the lobby sets it for catalog entries with `share`) |
 
 The models an importer made are recorded in the backend's state directory (`session.json`): a backend of an empty
@@ -51,6 +57,33 @@ A puppet on another machine (development: the backend on a laptop, the puppet on
 copy: the project is sent with `rsync -a` (ssh) before the puppet imports it, and fetched back before a download
 (the puppet saves on the server). Such a project has no git history (it would be the stale local copy). The
 destination's parent must exist; `BENCHWRAP_RSYNC` names another rsync binary.
+
+## Sandboxed: prepare() and apply()
+
+The part of an importer that reads the untrusted input should run in the job sandbox, not in the backend. For that,
+an importer has two methods instead of `run()`.
+
+**`prepare(params, inputs, out_dir, emit) -> dict`** runs in the sandbox (`benchwrap_jobs`, an `import-prepare` job;
+core/docs/security-uploads.md). The sandbox has no secrets in its environment and has limits on memory, CPU, time,
+output size and file count.
+- `inputs` is the list of input file paths (read-only copies).
+- `out_dir` is empty, and the only place it may write.
+- `emit(event)` reports progress, with the same events as `run()`.
+- It returns at least `{"project": "<folder in out_dir>"}`, and optionally `"meta": {"title", "source"}`.
+- It may write a `plan.json` next to the project folder.
+- `params` carry the parameters as entered and `"_context": {tool, taken, user, spec}`. `taken` holds the project names
+  in use: choose another name then, e.g. `<name>-2`.
+- Raising an exception fails the job. Its text is shown only if it is the plugin's own `ImportFailed`;
+  anything else becomes "an internal error", and the trace goes to the server log.
+
+**`apply(ctx)`** runs in the backend after the core has validated the output, installed and opened the project.
+- Validation means: no links or special files, everything inside `out_dir`, size and file caps, a usable folder name.
+- `ctx` has `out_dir`, `plan` (`plan.json` parsed, or None), `puppet`, `model` and `check()`, as for `post_open()`.
+- It is a generator of events, like `post_open()`.
+
+The sandbox loads the plugin by its entry point (or the backend's record of its `module:class`). It does not import
+BenchWrap's backend. An importer with only `run()` still works: it runs in the backend's process, and the log warns
+that it is not sandboxed.
 
 ## Writing one
 
@@ -174,15 +207,16 @@ once more at the end).
 
 A directory with an Eclipse `.project` whose name is the project name (letters, digits, `_ . -`), holding the model
 files the tool opens (Papyrus: `.di` with its `.uml` and `.notation`; Capella: `.aird`, `.capella`, `.afm`). The model
-whose file name matches the project name is opened (else the first the puppet lists). Put a `NOTICE` (or `CREDITS`)
+whose file name matches the project name is opened (else the first the puppet lists). The name may contain inner
+spaces (Capella's samples do); the project may contain no symbolic links or special files. Put a `NOTICE` (or `CREDITS`)
 in it when the source asks for attribution: it travels with the project, into "Download model" too.
 
 ## Routes
 
 | Route | |
 |---|---|
-| `GET /api/importers` | `{importers: [{id, label, tool, description, params, postOpen}], uploads, maxUpload, job}` |
-| `POST /api/importers/{id}/jobs` | start: JSON `{params}`; with a file, the file is the body (any content type but JSON), the other parameters JSON in `?params=`, the file parameter's id in `?file=`, its name in `X-Upload-Name` (percent-encoded). 409 while a job runs (one per session), 429 past the limit. |
+| `GET /api/importers` | `{importers: [{id, label, tool, description, params, postOpen, sandboxed}], uploads, maxUpload, job}` (`tool` `"*"`: any tool) |
+| `POST /api/importers/{id}/jobs` | start: JSON `{params}`; with a file, the file is the body (any content type but JSON), the other parameters JSON in `?params=`, the file parameter's id in `?file=`, its name in `X-Upload-Name` (percent-encoded). The file's type is sniffed from its first bytes and must fit the parameter's `accept` (415 otherwise); its size and sha256 are logged. 409 while a job runs (one per session), 429 past the limit. |
 | `GET /api/importers/job` | `{job}`: the current or last job |
 | `POST /api/importers/job/cancel` | cancel the running job |
 | `GET /api/model/download` | the open model's project as a zip (`BENCHWRAP_DOWNLOAD`) |

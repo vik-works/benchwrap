@@ -22,9 +22,11 @@ The lobby is prefix-agnostic: it serves at its root, and a proxy in front strips
 | Path | |
 |---|---|
 | `GET /`, `GET /m/<id>/…` | the built SPA (`BENCHWRAP_DIST`, `index.html` for any non-file path); its files at `/<file>` and `/m/<id>/<file>`; a placeholder page without a build |
-| `GET /lobby/api/models[/<id>]` | `{enabled, capacity:{running,max}, models:[{id,title,tool,description,state,users,startedAt?,error?,copy?,idleStopIn?,kept?,shared?,download?,importers?}]}`; state = stopped, starting, running, stopping, error; `copy` (running) = fresh \| resumed; `idleStopIn` = seconds to an idle stop, only within `BENCHWRAP_IDLE_WARN` of it; `kept:{stoppedAt,until}` = a stopped instance's work that the next join resumes; `shared:{title,source?,importer?,at?}` = the model the session made and shares (below); `download: true` = that model can be downloaded from the card; `importers:[{id,phrase?,label?,params?}]` = the card's "New model from …" actions (below) |
+| `GET /lobby/api/models[/<id>]` | `{enabled, capacity:{running,max}, models:[{id,title,tool,description,state,users,startedAt?,error?,copy?,idleStopIn?,kept?,shared?,download?,importers?, dynamic?,owner?,createdAt?,source?,detected?,mine?,creation?}], new?}`; a made model (below) has `dynamic`, `owner` (display name), `mine` (this `X-Client-Id` made it), `creation:{state: creating\|ready\|failed, steps?, error?}`; `new` = what the "+" card offers (`templates`, `maxUpload`, `count`, `max`, `available`, `reason?`: disabled \| capacity \| models); state = stopped, starting, running, stopping, error; `copy` (running) = fresh \| resumed; `idleStopIn` = seconds to an idle stop, only within `BENCHWRAP_IDLE_WARN` of it; `kept:{stoppedAt,until}` = a stopped instance's work that the next join resumes; `shared:{title,source?,importer?,at?}` = the model the session made and shares (below); `download: true` = that model can be downloaded from the card; `importers:[{id,phrase?,label?,params?}]` = the card's "New model from …" actions (below) |
 | `GET /lobby/api/models/<id>/download` | the shared model's project as a zip (`<project>.zip`, as the workbench's "Download model" packs it); 403 without `download = true`, 404 when the session shares no model (or its work is gone), 409 while it starts or stops, 413 past `BENCHWRAP_DOWNLOAD_MAX`, 429 while another download is being packed |
 | `POST /lobby/api/models/<id>/join[?fresh=1]` | 202 `{state:"starting",path,copy}` (starts it if stopped, resuming its kept work unless `fresh`; concurrent joins share one start), 200 `{state:"running",path}`, 409 `{error:"in use"}` (fresh while others are in it), 503 `{error: capacity\|disabled\|full}`, 429 + Retry-After |
+| `POST /lobby/api/new?template=<id>[&title=]` | "New model": the body is the file (a project .zip or a PDF; any content type but JSON; its name in `X-Upload-Name`), or JSON `{params}` (an importer's choice); `X-Client-Id` (required), `X-User`. 201 `{model, detected?}`; 400 / 413 / 415 / 422 (`no-image`, `unsafe`, `too-large`, `projects`, `unsupported`, `no-model`, `broken`, `timeout`) / 429 / 503 (`capacity`, `disabled`) / 507 (`models`, `disk`), each `{error, message}` |
+| `DELETE /lobby/api/models/<id>` | delete a made model: only with the `X-Client-Id` that made it (403 otherwise, and for catalog entries) |
 | `POST /lobby/api/models/<id>/keepalive` | "I'm still here": activity for the idle reaper; 409 when not running |
 | `GET /lobby/api/me` | `{user}`: `X-Forwarded-Email` from a trusted proxy, else null |
 | `GET /lobby/api/legal` | the catalog's `[legal]` entries that are set (`operator`, `contact`, `imprint`, `privacy`, `terms`, `source`, `log_retention`, `assistant_host`) plus `idle_minutes`, `retain_hours`, `tools`, `assistant:{offered,label}` (from the backends' `BENCHWRAP_PUBLIC_AGENT` / `AGENT_LABEL`) |
@@ -92,8 +94,71 @@ stopped entry offers the same choice (e.g. the specification) after the first st
 card the import is its primary action and Open the secondary one; with a shared model, opening it comes first and the
 import stays offered (the new model opens in the same session, for everyone in it; the shared one stays there).
 
-The lobby has one instance per catalog entry: on a public sandbox, two groups who want their own
-imports need two entries (e.g. `eulynx-1`, `eulynx-2`).
+The lobby has one instance per catalog entry; "New model" (below) gives each made model an instance of its own.
+
+## "New model": models the visitors make
+
+With `[[tool]]` entries in the catalog (and `[[template]]` entries, the ways in; `catalog.example.toml`), the lobby
+page ends with a "+" card. A click, or a file dropped on it, opens a dialog with one drop area for a project archive
+(.zip) or a specification (.pdf). It can also offer a published document to choose: the choice parameter of an
+importer template, which the lobby learns from the backend's importer listing at startup (`BENCHWRAP_IMPORTERS_CMD`)
+and from every running backend.
+
+Each made model becomes **its own card and instance**:
+
+1. The upload goes through the checks in core/docs/security-uploads.md. For a project archive, the inspection reads
+   the tool and version (Capella: the `.afm`, else the version comment, the `.aird`'s Sirius level, the namespaces;
+   Papyrus: the UML2 version and the SysML profile; data-driven rules, `[[namespace]]`). The first `[[tool]]` entry
+   whose `versions`, `profiles` and `addons` match picks the image.
+2. Without one, the dialog says so. For example: "This is a Capella 6.1.0 project. This sandbox has Capella 7.0.1,
+   Capella 6.0.0: ask an administrator to install a Capella 6.1.0 tool image". It adds "or migrate the model to …"
+   only when an entry's `migrates` covers the version. Other tools (Cameo, Enterprise Architect, …) and unsafe or
+   broken archives get their own messages.
+3. The lobby records the model in `$BENCHWRAP_STATE/models.json`: id, title, owner, tool, image, how it was made. The
+   record survives a lobby restart. The upload is held in `state/uploads/`.
+4. The lobby starts the model's instance as an empty session with that template's importer. Projects use the
+   built-in `project-archive` importer; PDFs use e.g. `eulynx`. Once the instance is up, the lobby hands the upload
+   to the backend (`POST /api/importers/<id>/jobs`) and follows the job.
+5. While the model is made, its card is greyed and pulsating and shows the steps live: upload, checks, tool and
+   version, starting the tool, import (the importer's stages), opening, diagrams. A click opens the workbench, which
+   shows the same steps and the importer's own dialog.
+6. Once ready, the card looks like any model card: title (the importer's, e.g. the document's subject, unless one was
+   given), tool badge with version, Open, Download (zip), Copy link.
+7. If the making fails, the instance and its work are removed at once. The card says why for 10 minutes, then goes.
+
+**Visible for all, kept until deleted.** A made model is listed for every visitor at once. The usual rules apply to
+its instance: the instance limit, the idle stop, and resume on Open. Its work is exempt from `BENCHWRAP_RETAIN`,
+`BENCHWRAP_MAX_AGE` and `BENCHWRAP_RETAIN_MAX`, and a "fresh copy" join is refused (there is no original).
+
+**Ownership.** There are no accounts. A model belongs to the browser that made it: the lobby page sends a random
+`X-Client-Id` kept in local storage, and the lobby stores its hash with the display name given. That browser sees
+"Delete" in the card's "…" menu, with an in-app confirmation. Delete stops the instance and removes its work, the
+upload and the record. Another browser, a private window or cleared site data counts as someone else.
+
+**The operator** is the administrator:
+- `benchwrap-demo models` lists the made models (owner, tool, size, created, last used, state);
+- `benchwrap-demo delete <id>` deletes any of them (a request file in `state/requests/` that the lobby carries out
+  within seconds, or at its next start);
+- `benchwrap-demo audit [N]` shows the audit log (`state/logs/audit.jsonl`: every upload, refusal, made model and
+  deletion, with the hashed client id, display name, size, sha256, detected tool and verdict).
+
+**Adding a tool image** is a catalog change plus an image build. Example: a Capella 6.0 image.
+1. Build the image with `TAG=capella-puppet:6.0.0 tools/capella/scripts/image.sh --build-arg CAPELLA_VERSION=6.0.0`.
+   The build needs `tools/capella/docker/6.0.0/sources.txt` and the puppet's Capella 6 sources.
+2. Add an entry to the catalog:
+   ```toml
+   [[tool]]
+   id = "capella-6.0"
+   tool = "capella"
+   label = "Capella 6.0.0"
+   tool_version = "6.0.0"
+   versions = ["6.0.*", "6.0"]
+   image = "capella-puppet:6.0.0"
+   ```
+   Capella opens only its own major.minor, so `versions` names it. `addons` (optional) lists the add-on viewpoints
+   the image has, so that a project using another add-on version gets an honest refusal.
+
+The lobby re-reads the catalog while it runs; a made model keeps the image it was made with.
 
 Uploads: an importer's file (`POST /m/<id>/api/importers/<importer>/jobs`, the body is the file) may be up to
 `BENCHWRAP_UPLOAD_LIMIT` bytes; every other request body stays under `BENCHWRAP_BODY_LIMIT`. The backend caps the
@@ -115,7 +180,7 @@ the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disab
 | Variable | Default | |
 |---|---|---|
 | `BENCHWRAP_CATALOG` | `core/lobby/catalog.toml` | models (`catalog.example.toml` documents the fields); re-read when it changes |
-| `BENCHWRAP_STATE` | `~/.local/state/benchwrap-lobby` | `enabled`, `instances/`, `run/`, `logs/`, `sessions.json` |
+| `BENCHWRAP_STATE` | `~/.local/state/benchwrap-lobby` | `enabled`, `instances/`, `run/`, `logs/` (with `audit.jsonl`), `sessions.json`, `models.json`, `uploads/`, `quarantine/`, `requests/` |
 | `BENCHWRAP_DIST` | `core/app/frontend/dist` | the built web UI |
 | `BENCHWRAP_LOBBY_HOST`, `_PORT` | `127.0.0.1`, `8790` | |
 | `BENCHWRAP_PUPPET_PORTS`, `BENCHWRAP_BACKEND_PORTS` | `8800-8849`, `8850-8899` | instance ports (127.0.0.1 only; the rig's fixed stack ports are never used) |
@@ -133,6 +198,12 @@ the list says `enabled:false`, joins and proxied calls answer 503 `{error:"disab
 | `BENCHWRAP_SSE_PER_IP`, `BENCHWRAP_BODY_LIMIT` | `6`, `2097152` | open event streams per IP; request body bytes |
 | `BENCHWRAP_UPLOAD_LIMIT` | `26214400` (25 MB) | an importer's file upload (the one route that takes a file), instead of `BENCHWRAP_BODY_LIMIT` |
 | `BENCHWRAP_DOWNLOAD_MAX` | `209715200` (200 MB) | the card's download of a shared model: the project's size cap (uncompressed) |
+| `BENCHWRAP_MODELS_MAX`, `BENCHWRAP_MODELS_DISK_MAX` | `20`, `21474836480` (20 GB) | "New model": stored made models; bytes they may use (work directories and held uploads) |
+| `BENCHWRAP_RL_CREATE`, `BENCHWRAP_RL_CREATE_GLOBAL` | `4/3600`, `20/3600` | "New model": per client id and per IP; all visitors together |
+| `BENCHWRAP_ARCHIVE_MAX`, `BENCHWRAP_ARCHIVE_FILES`, `BENCHWRAP_ARCHIVE_RATIO` | `209715200`, `5000`, `100` | a project archive: uncompressed bytes (also per member), entries, compression ratio per member (half of it for the whole archive) |
+| `BENCHWRAP_WORKER_MEMORY`, `BENCHWRAP_WORKER_CPU`, `BENCHWRAP_WORKER_WALL` | 1 GB, `60`, `90` | the archive inspection's sandbox: memory (bytes), CPU seconds, wall-clock seconds |
+| `BENCHWRAP_JOB_RUNNER` | `subprocess` | the job sandbox: `subprocess` or `container` (core/docs/security-uploads.md) |
+| `BENCHWRAP_IMPORTERS_CMD` | `uv run --frozen python -m benchwrap.importers` | run once at startup in `BENCHWRAP_BACKEND_CWD`: the importers installed in the backend (labels, choices) for the "+" dialog |
 | `BENCHWRAP_CONTAINER_PREFIX` | `bw-` | instance containers are `<prefix><id>`; on startup only leftovers with this prefix are removed (two lobbies on one host: different prefixes) |
 
 Deployment: rootless podman with the puppet images, uv, the backend synced (`uv sync` in `core/app/backend`) and the
