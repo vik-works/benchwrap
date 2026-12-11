@@ -18,6 +18,9 @@
 !core/app/
 !core/scripts/
 !tools/*/adapter/
+# the intake image (tools/jobs/Dockerfile): the job worker and the image's own helper
+!core/jobs/benchwrap_jobs/
+!tools/jobs/contents.py
 core/app/**/node_modules
 core/app/**/.venv
 core/app/**/dist
