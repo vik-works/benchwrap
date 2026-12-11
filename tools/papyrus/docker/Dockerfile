@@ -35,11 +35,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && echo "${CROSCORE_SHA256}  /tmp/croscore.tar.bz2" | sha256sum -c - \
     && mkdir -p /usr/share/fonts/truetype/croscore \
     && tar -xjf /tmp/croscore.tar.bz2 -C /usr/share/fonts/truetype/croscore --strip-components=1 \
+      --no-same-owner --no-same-permissions \
+    && chmod 755 /usr/share/fonts/truetype/croscore && chmod 644 /usr/share/fonts/truetype/croscore/* \
     && rm /tmp/croscore.tar.bz2
 # "Liberation Sans/Mono/Serif", which older models' style sheets name, are drawn with their metric twins Arimo,
 # Cousine and Tinos: fontconfig for SWT, the puppet for the figures' fonts (FontAliases).
 COPY tools/papyrus/docker/fonts-aliases.conf /etc/fonts/conf.d/30-benchwrap-aliases.conf
-RUN fc-cache -f && fc-list : family | grep -qx Arimo && fc-list : family | grep -qx Cousine
+# The archive's files are owner-only (uid 39805, mode 640): the hardened container runs the puppet as an unprivileged
+# user, which then cannot read them and Pango falls back to DejaVu Sans (wider: labels overflow). Hence the modes
+# above and this check as a user other than root.
+RUN fc-cache -f && fc-list : family | grep -qx Arimo && fc-list : family | grep -qx Cousine \
+    && su nobody -s /bin/sh -c 'cat /usr/share/fonts/truetype/croscore/*.ttf > /dev/null'
 
 FROM runtime AS papyrus
 ARG PAPYRUS_VERSION
