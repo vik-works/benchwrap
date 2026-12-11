@@ -296,6 +296,7 @@ class NewModels:
             job = await self._follow(inst, rec)
             if (job or {}).get("state") != "done":
                 raise CreateFailed((job or {}).get("error") or f"the import ended: {(job or {}).get('state') or 'unknown'}")
+            await self._count_diagrams(inst, rec)
             meta = job.get("meta") or {}
             if not c.get("titleGiven") and isinstance(meta.get("title"), str) and meta["title"].strip():
                 rec["title"] = " ".join(meta["title"].split())[:120]
@@ -406,12 +407,33 @@ class NewModels:
             failed = [e for e in evs if e.get("status") == "failed"]
             last = (running or evs)[-1]
             status = "failed" if failed else "running" if running else "done"
+            counts = last.get("counts") if status != "running" else None
             if phase == "post" and len(evs) > 1:
+                # several stages (one per diagram, say): their progress; a stage's own counts are not the step's (the
+                # final count comes from the model when the job is done: _count_diagrams)
                 done = sum(1 for e in evs if e.get("status") in ("done", "warning"))
                 msg = f"{last.get('stage')} · {done} of {len(evs)} done"
+                counts = None
             else:
                 msg = str(last.get("stage") or "") + (f": {last['message']}" if last.get("message") else "")
-            self._step(rec, sid, status, msg.split("\n")[0][:300], last.get("counts") if status != "running" else None)
+            self._step(rec, sid, status, msg.split("\n")[0][:300], counts)
+
+    async def _count_diagrams(self, inst, rec: dict) -> None:
+        """The made model's diagrams and tables as the backend lists them, once the job is done: the Diagrams step's
+        final count (whatever stages the importer reported)."""
+        try:
+            r = await self.http.get(f"http://127.0.0.1:{inst.backend_port}/api/diagrams", timeout=60)
+            items = r.json() if r.status_code == 200 else None
+        except (httpx.HTTPError, ValueError):
+            return
+        items = items.get("diagrams") if isinstance(items, dict) else items
+        if not isinstance(items, list):
+            return
+        diagrams = sum(1 for d in items if isinstance(d, dict) and d.get("diagram", True))
+        tables = len(items) - diagrams
+        st = next(x for x in rec["creation"]["steps"] if x["id"] == "diagrams")
+        st["counts"] = {"diagrams": diagrams, **({"tables": tables} if tables else {})}
+        st["message"] = f"{diagrams} diagram{'s' if diagrams != 1 else ''}" + (f", {tables} table{'s' if tables != 1 else ''}" if tables else "")
 
     # ------------------------------------------------------------ deleting
 
