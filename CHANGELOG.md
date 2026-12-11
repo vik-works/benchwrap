@@ -9,6 +9,16 @@ SPDX-License-Identifier: Apache-2.0
 What changed from one release to the next. Versions follow `VERSION`; a release is the tag `v<version>` (see
 `core/docs/licensing-and-releases.md`).
 
+## 0.4.1
+
+### Fixed
+
+- **Papyrus image: label fonts unreadable in hardened containers.** The Croscore archive's files are owner-only
+  (mode 640, a foreign uid). A puppet run as an unprivileged user (the lobby's hardened containers, `--userns=keep-id`)
+  could not read Arimo and Cousine, so Pango fell back to DejaVu Sans: wider glyphs, labels overflowing and shapes
+  misplaced on every diagram. The fonts are now extracted world-readable, and the image build checks them as a user
+  other than root. Rebuild the Papyrus image; the Capella image is not affected.
+
 ## 0.4.0
 
 The Papyrus puppet grows from browsing and simple edits into a diagram tool: layout, state machine notation and
