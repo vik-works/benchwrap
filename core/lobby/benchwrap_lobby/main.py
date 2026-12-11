@@ -288,6 +288,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     title = title or str((body or {}).get("title") or "")
                 except ValueError:
                     return refuse(400, "params", "The request is not JSON.")
+                if tpl.kind == "importer" and not tpl.choices:
+                    return refuse(400, "params", "Drop a file: this sandbox takes files here, no choice of documents.")
                 if tpl.kind == "project":
                     return refuse(400, "file", "A project archive (.zip) is needed.")
                 if not isinstance(params, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in params.items()):

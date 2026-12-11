@@ -147,6 +147,7 @@ memory = "3g"
 #   tool         kind importer: the [[tool]] it runs on (an id, or capella | papyrus for that tool's default)
 #   accept       file name endings the drop area routes here ([".zip"] for project, e.g. [".pdf"])
 #   label, description, phrase   the dialog's wording
+#   choices      offer the importer's choice parameters, e.g. published documents (default true); false: files only
 #   file_param   the importer's file parameter (default: its only one)
 # The dialog offers an importer's first choice parameter (e.g. a published specification) as it learned it from the
 # backend (BENCHWRAP_IMPORTERS_CMD at startup, and every running backend).
